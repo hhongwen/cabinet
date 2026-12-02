@@ -11,6 +11,8 @@
 > 1A 的三处 schema 补丁和「Agent 分配 = 用户选」的钉死（§三）。
 > 起因是一次边界自查：确认 Cabinet 不该向项目管理平台膨胀。
 
+> 2026-12-02 评审补充：具体授权、证据版本链、能力模型、协作协议、审理规则和恢复见[协作与事务审理架构](architecture/collaboration-governance.md)。按[分阶段实施计划](plans/2026-12-02-collaboration-delivery.md)先补 1B-0 门禁，再进入 1B-1/1B-2/1C-1/1C-2。
+
 ## 一、最终目标与第一条用户路径
 
 Cabinet 是**个人的 Agent 协作与审理工作台**。用户设定事务目标、验收标准与授权。Cabinet 维护跨会话的协作记录，由各 Agent 执行、审阅和验证。
@@ -36,12 +38,12 @@ Cabinet 是**个人的 Agent 协作与审理工作台**。用户设定事务目�
 | Agent | 外部执行产品，如 Codex / OpenCode | 各有独立 API、CLI 和 Session 存储 |
 | AgentSession | Task 里一个角色实例的持久会话 | 多轮发消息必须复用外部 Session ID |
 | Turn | Session 中的一次实际执行 | Turn 完成 ≠ Session 关闭 ≠ Task 验收通过 |
-| Artifact | 某一轮产生的证据引用（事件流/Diff/日志等） | 关联来源 `turn_id` |
+| Artifact | 一次执行或独立查证产生的证据（事件流/Diff/日志/引用等） | 来源为 Turn 或 Verification，带哈希、快照及核验状态 |
 | Handoff | A 某轮向 B 传递的固定信息快照 | 正文、证据和来源版本固定，另记录投递状态和回执 |
 | TaskContext | 独立于 Agent 的当前共识 | 可更新但有来源与版本，不改写已发送 Handoff |
 | Collaboration | 一件事务的参与会话、交接和审理轨迹 | 先从现有事务、Session、Turn 和 Handoff 关联表达 |
 | Decision | 需拍板的问题、所选选项、依据和处理结果 | 可回查对应事务、证据版本与执行结果 |
-| Policy | 用户授权的动作、停止与上报条件 | 阶段 2 先表达为首条流程的明确规则 |
+| Policy | 用户授权的目录、模型、动作、停止与上报条件 | 1B-0 最小查证授权先实施，1C 强制交接复核，2A 扩至有限审理 |
 
 `Collaboration`、`Decision` 和 `Policy` 是产品概念。持久化结构随首条真实流程所需的查询和记录确定。
 
@@ -128,9 +130,13 @@ ALTER TABLE projects ADD COLUMN archived_at TEXT;
 - 摘要失败不丢原始数据；可重生成新版本，但不能静默替换已经发给下游的历史快照。
 - 本阶段自动采集、总结、展示，并从已完成的 OpenCode Turn 生成交接预览。首个样本用原始事件、Diff 和测试日志，实际投递在 1C 接入。
 
+1B-1/1B-2 的新增交付：证据版本与来源核验、实际发送材料快照、最小能力登记、结构化 outcome 协作意图。协议与 Prompt 分离，Agent 只能建议下一步，阶段 1 仍需用户确认交接。参考[协议设计](architecture/collaboration-governance.md#6-角色材料协作协议与证据可信度)。
+
 ### 项目需求查证
 
 当前 `classify.mjs` 使用需求、附件和项目提示生成 `dev_ready` / `dev_gaps`，`brief.mjs` 将目录路径作为文字传给模型。1B 在这两步之间加入对项目仓库的实际查证。
+
+**当前实现与目标差异（97ca256 静态评审）**：shouldVerify 按目录和类别触发，尚无项目查证 opt-in；requirementHash 未完整覆盖附件内容、仓库快照和正式补充，Brief 取最近记录而非有效版本；解析事实 path 不等于核验引用；查证队列未接入 Runtime close/drain。以下为目标契约，门禁未完成前不宣称满足。
 
 #### 触发与开工判断
 
@@ -171,11 +177,11 @@ ALTER TABLE projects ADD COLUMN archived_at TEXT;
 
 ```sql
 artifacts(
-  id, turn_id,            -- 必须挂在某一轮上，否则说不清「这条证据是哪次跑出来的」
-  kind,                   -- jsonl | diff | log | file | screenshot
-  path,                   -- 落盘位置（data 目录下，不进仓库）
-  media_type, bytes,
-  created_at
+  id, source_type, source_id, -- Turn 或 Verification，必须能定位来源
+  kind,                      -- jsonl | diff | log | file | excerpt（按需扩展）
+  path,                      -- 落盘位置（data 目录下，不进仓库）
+  media_type, bytes, sha256,
+  snapshot_ref, check_state, created_at
 )
 ```
 
@@ -270,6 +276,8 @@ task_context(
 3. 确认后由用户点「继续」，Cabinet 将决定和必要证据送回原先等待决定的 Session。发送前再次核对版本、接收方和已有权限。关键材料改变时标记原决策卡需复核，用户已提交的历史决定仍可追溯。
 4. 重启后恢复决定和投递状态。重复提交和重复点击继续各只生效一次。投递结果未知时保留待核对，核实后再继续。
 
+决策生命周期遵循[审理与决策契约](architecture/collaboration-governance.md#8-审理与决策)：确认与 Context 更新原子或可恢复；决定记录不可重写。已决定、已投递、已恢复是不同事实；需要重新核对材料则生成新卡。投递采用持久意图、幂等键、外部回执与 unknown 人工核对，不能保证外部 exactly-once 时不宣称保证。
+
 **1C 联合验收**：从任务详情完成真实的 OpenCode → Codex → 原 OpenCode 会话接力，人工复制粘贴为零，原开发外部 ID 不变。用户能从一张决策卡了解问题、提交决定、手动继续并看到后续进展。隔离环境覆盖重启、重复点击、材料变更和投递待核对。
 
 ## 六、Agent Adapter、事件和恢复边界
@@ -326,6 +334,8 @@ Task ── AgentSession (Role / Agent / ExternalSessionID)
 | 恢复 | 重启后读取交接及决策记录，核对未确认投递，避免重复触发有副作用的动作。 |
 
 **验收**：至少覆盖一件可在授权内结案的事务和一件必须由用户决定的事务。后一件能从全局入口打开原任务的同一张决策卡，答复后按授权续办。记录上报是否必要、是否有遗漏、返工次数和结案依据。直接委派仍适用于简单事务。并行审阅、动态分工与通用编排根据真实案例再扩展。
+
+2A 先运行确定性规则再按需使用 AI 审理，最终再次核权；2B 聚合同一 Decision 对象，不建立另一套全局记录。直接委派、串行接力和有限审阅迭代优先；其他协作模式与 Agent 主动请求归阶段 3。
 
 ## 九、暂时保持开放的问题
 

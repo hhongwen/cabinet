@@ -6,6 +6,8 @@
 > 产品基线：[ROADMAP.md](../../ROADMAP.md)、[阶段 1A 实施计划](2026-11-24-session-1a-implementation.md)、[Session 与协作规划](../session-collaboration.md)  
 > 产品里程碑以 [ROADMAP.md](../../ROADMAP.md) 为准。本文跟踪桌面宿主、运行时和分发对产品路线的支持。
 
+> 2026-12-02 补充：产品阶段细分见[协作交付计划](2026-12-02-collaboration-delivery.md)，新增授权、版本、证据与查证生命周期门禁。D1B 随 1B-0/1C 联合验收；D2 按新增模块维护成本拆分，D3 后置。
+
 ## 0. 摘要
 
 采用 **B′：先验证 Electron 桌面化，保留现有 Node.js、SQLite 和原生前端；再按实际维护问题进行文件级拆分，框架升级按需另行决策**。
@@ -462,6 +464,14 @@ sequenceDiagram
 恢复不等于重跑：Agent 可能已经修改代码，只是最后一条事件未送达。必须区分成功、失败、取消、未知/待核对，不能仅凭进程退出判为完成。异常中止后不得自动重复有副作用的 Turn；如果旧 Agent 仍在运行，不允许无条件启动同一 Session 的新 Turn。
 
 D1B 与 1C 联合验收 OpenCode → Codex → 原 OpenCode 会话。先在隔离测试库覆盖投递中断及 Runtime 重启，确认来源证据、任务内决定、投递状态和原会话 ID 一致，重复触发不会重复送达。随后覆盖关窗再开、Renderer 崩溃、壳或 Runtime 异常退出、休眠恢复及模拟异常断电。阶段 2 启用前，验证首条审理流程所需的恢复和暂停路径。
+
+#### 2026-12-02 D1B 联合交付补充（待实施）
+
+- 1B-0：Verification Queue / 分类后台活动纳入停止、落盘、恢复；未完成查证不得被旧版本复用。查证数据目录纳入备份与清理。
+- 1B-1：证据整理失败不丢原始结果；已发送材料不可变，备份恢复保持 DB 与必要证据文件一致。
+- 1C-1/1C-2：持久化投递意图与回执、决定与 Context 更新、原 Session 续办。外部结果不明则 unknown，不自动重发。
+- Renderer 仅展示与请求；授权、版本、幂等、状态转移在业务 Runtime；退出时停止新请求、drain/cancel、落盘、关库、释放锁。
+- 优先新增独立业务模块；协作动态和决策视图按需提取，不为 D2 全量重构。验收详见[运行时契约](../architecture/desktop-runtime-contracts.md#9-d1b-新增契约待实施)与[交付计划](2026-12-02-collaboration-delivery.md)。
 
 ### 6.4 D2：低成本前端工程化
 

@@ -9,6 +9,32 @@
 
 ---
 
+## 协作审理前置问题（2026-12-02）
+
+静态评审基线：[97ca256](https://github.com/hhongwen/cabinet/commit/97ca256b53b95ab014e5e919c7290505b8629f85)。本节均待实施/复现，不是修复记录。优先级指对安全、证据一致性和真实协作验收的影响；不改变下方历史编号。设计见[协作架构](../docs/architecture/collaboration-governance.md)、[交付计划](../docs/plans/2026-12-02-collaboration-delivery.md)。
+
+| ID | 优先级 | 问题与代码依据 | 修复验收 |
+|---|---|---|---|
+| CG-01 | P0 | verification.mjs shouldVerify 只判目录和类别；storage.mjs projects 无查证 opt-in；server.mjs 自动和手动入口未见显式授权边界。路径过滤不能发现源码内密钥。 | 老项目默认关闭，自动/手动均验证授权与模型，撤销/目录越界/敏感内容负向测试；无权不降级到通用执行。 |
+| CG-02 | P0 | requirementHash 仅项目/目录/原文/URL/附件路径；prepare 以 hash 去重；server.mjs Brief 使用 latestVerification(id) 不匹配当前版本；异步结果可能过期。 | 需求/附件/正式补充及仓库快照双版本；V1 晚返回只进历史；dirty 变化使旧依据失效；生成 Brief 期间用户手改不被覆盖。 |
+| CG-03 | P0 | parseVerificationOutput 以 claim/path 过滤；runOne 用 parsed.ok 决定 done/partial，未充分核对底层执行终态；临时快照默认清理。 | 真实文件/引用/快照核验；CLI 非成功或缺终态不得标成功；假路径、错行、截断和失败保存原始记录及未核实状态。 |
+| CG-04 | P1（1B/1C 前置） | runtime.stop 关闭 server/runner/core，verifyQueue 未见 close/drain；运行中退出可能导致子进程、事件和 DB 生命周期竞争。静态风险，待复现。 | 隔离库覆盖排队/在途关闭、取消、等待落盘、重启状态、无受控孤儿进程；失败不阻断安全重试。 |
+| CG-05 | P1 | 查证新发现业务取舍不会自动影响 dev_ready；现有首轮 seed 也不更新已发送的任务上下文。 | 区分初判、确认、阻塞问题与跳过；版本化材料发送、过期提示与人工复核，不让模型随意覆盖用户决定。 |
+
+### 规划缺口（不是现有功能回归）
+
+| ID | 阶段 | 缺口 | 验收 |
+|---|---|---|---|
+| CG-06 | 1B-1 | Artifact、版本化 TaskContext 与实际 dispatch 材料 | 可核验来源、历史版本、备份恢复、失败不丢原始结果 |
+| CG-07 | 1B-2 | 角色 Prompt、能力登记、协作协议及动态 | 无效意图不执行；陌生 Session 能独立接手 |
+| CG-08 | 1C-1 | Codex 持久 Adapter、Handoff、回执与去重 | A→B→原 A；unknown 不盲目重发 |
+| CG-09 | 1C-2 | Decision 独立生命周期及续办 | 确认和共识一致；过期卡与重复点击安全 |
+| CG-10 | 2A/2B | 规则审理、有限退回、全局待决与结案 | 自主结案与人工上报各一条真实路径；授权、预算、停止可检验 |
+
+复现与实施记录应追加实际提交、测试命令、结果及未覆盖范围。不要因设计文档写完就勾选问题。
+
+---
+
 ## P0 — 会丢数据或功能已经坏了
 
 ### ✅ P0-1 线上跑的是旧进程，改了代码没生效

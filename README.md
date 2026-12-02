@@ -7,6 +7,22 @@
 
 每张任务卡承载一件事务。收件箱用于录入，看板和表格用于查看进展，持久会话保留各个 Agent 的工作现场。
 
+**任务是事务载体，协作与审理是核心。** 人负责目标和必要决策；Cabinet 负责协调、核验、上报和结案；Agents 负责执行。当前仍是 1B 阶段，不具备自主多 Agent 审理闭环。
+
+```mermaid
+flowchart LR
+    H["人：目标/授权"] --> C["Cabinet：协作与审理"]
+    C <--> A["独立 Agents"]
+    A --> E["结果和证据"]
+    E --> C
+    C --> D["授权内继续 / 结案"]
+    C --> Q["需要人决定"]
+    Q --> H
+```
+
+- [协作与事务审理架构](docs/architecture/collaboration-governance.md)：分层、对象关系、授权、版本链、协作协议、审理与恢复
+- [2026-12-02 实施计划](docs/plans/2026-12-02-collaboration-delivery.md)：阶段拆分、优先级、验收门禁与真实任务对照
+
 - 路线图与技术判断 → [ROADMAP.md](ROADMAP.md)
 - Electron 桌面客户端重构规划（B′）→ [docs/plans/desktop-migration.md](docs/plans/desktop-migration.md)
 - 桌面运行时契约（D1A：Runtime / Data / Instance / Agent / Security）→ [docs/architecture/desktop-runtime-contracts.md](docs/architecture/desktop-runtime-contracts.md)
@@ -35,7 +51,7 @@
 | **交接与决策** | ⬜ 1C | OpenCode 开发 → Codex 审阅 → 原 OpenCode 会话继续；用任务内决策卡确认并手动继续 |
 | **审理** | ⬜ 阶段 2 | 全局「待你决策」汇总跨任务待办，Cabinet 在授权内继续处理或结案 |
 
-下一步先验收需求审阅 Prompt、材料预览和任务内协作动态，再用一个带回归测试的真实小改动验证双向交接与人工决策。相似交接在日常工作里重复出现后，再验证阶段 2 的受控续办。
+下一步先补 1B-0 查证授权、版本一致性、证据核验与退出恢复门禁，再推进 1B-1 共享共识和证据、1B-2 协作协议与动态、1C-1 双向交接、1C-2 人工决策。真实闭环及对照验证后才推进 2A 有限审理、2B 全局待决策；具体见[实施计划](docs/plans/2026-12-02-collaboration-delivery.md)。
 1A 的实施与验收见 [docs/plans/2026-11-24-session-1a-implementation.md](docs/plans/2026-11-24-session-1a-implementation.md)。
 具体缺陷与修复进度由 [ISSUES.md](task-inbox/ISSUES.md) 单独维护。
 
@@ -112,7 +128,7 @@ Cabinet/
 
 - `node server.mjs` 能单独跑，Alma 关了也不影响
 - 插件只是它的一个宿主，换掉 Alma 也不用改代码
-- 数据在 `~/.config/alma/task-inbox/tasks.db`（SQLite，WAL），不属于任何应用
+- 数据在 `~/.config/cabinet/tasks.db`（SQLite，WAL），不属于任何应用
 
 ## 关于旧的 Cabinet
 

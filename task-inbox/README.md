@@ -363,6 +363,12 @@ session_turns    每一轮：status / user_text / result_text / error / events_f
 每轮的原始 JSONL 事件落在数据目录的 `sessions/<turn_id>.jsonl`，删任务时一起清掉。
 目前只有 OpenCode 一个 Adapter；Codex 留到 1C。Agent 会话暂不支持图片 / 文件附件。
 
+## 需求查证（1B 已有本地实现）
+
+开发/运维任务在分类后、有项目目录时目前会自动排队只读查证，也可在任务详情手动触发；抽屉展示事实、建议、仍需确认和未核实项。查证使用快照与独立只读 Agent，记录原始事件与元数据。**当前版本尚无独立项目 opt-in，配置客户项目目录前注意模型传输与敏感内容风险。** 路径过滤不是内容脱敏；不得将此说明理解为已满足细粒度权限或 OS 沙箱。
+
+显式授权、需求/仓库快照版本绑定、引用核验、退出恢复和阻塞性取舍处理是 1B-0 待办。见[本地验证](../docs/plans/2026-11-30-verification-1b.md)与[问题清单](ISSUES.md#协作审理前置问题2026-12-02)。
+
 ## 模型接入：三条通道自动降级
 
 按顺序探测，第一个能用的就走：
@@ -517,7 +523,7 @@ T-014  表父卡       未开始  P2 常规  Cabinet   张工    8     6.5   11-
 在跑（`cli.mjs` 每次执行都是一个新进程）。JSON 全量重写会互相覆盖，
 WAL + `busy_timeout` 不会。
 
-八张表：
+九张表（v11）：
 
 | 表 | 装什么 |
 |---|---|
@@ -527,10 +533,11 @@ WAL + `busy_timeout` 不会。
 | `links` | 卡片之间的关系边：`kind` + `from_id` + `to_id`，`UNIQUE(kind,from,to)`，两端都 `ON DELETE CASCADE` |
 | `agent_sessions` | 一张卡下的外部 Agent 会话：角色 / Agent / 外部 Session ID / 工作目录 / 模型 / 状态 / `context_seeded_at`（任务上下文是否已随首轮发送） |
 | `session_turns` | 每一轮的输入、结果、错误、事件文件、外部 messageID、起止时间；同一会话用部分唯一索引保证只有一轮没结束 |
+| `verifications` | 需求查证记录、requirement_hash、结构化结果、运行状态、Session、事件与快照元数据 |
 | `settings` | 通道、模型、`archive_after_days` 这类键值 |
 | `meta` | 库版本号，迁移用 |
 
-**schema 版本**：现在 **v10**。加字段时 `SCHEMA_VERSION +1` 并在 `MIGRATIONS` 里补一条，
+**schema 版本**：现在 **v11**。加字段时 `SCHEMA_VERSION +1` 并在 `MIGRATIONS` 里补一条，
 **一次改动只占一个号** —— 分两次加字段时，后落地的那条会被
 `fromVersion < SCHEMA_VERSION` 跳过，字段永远补不上。
 
@@ -544,6 +551,7 @@ v7  tasks.parent_id + idx_tasks_parent（层级）
 v8  seq_no / plan_start_at / plan_end_at / owner / estimate_hours / actual_hours（表格）
 v9  agent_sessions / session_turns + projects.default_agent / default_model / archived_at（1A 会话）
 v10 agent_sessions.context_seeded_at（任务上下文随首轮发送一次）
+v11 verifications / tasks.brief_source（需求查证与 Brief 来源）
 ```
 
 老数据自动迁移：建库时如果目录里还有 `tasks.json` 而且 `tasks` 表是空的，
@@ -688,7 +696,7 @@ node style-audit.mjs        # 界面样式规范
 ## 下一步
 
 **1A 已完成**：OpenCode 持久 Session、Turn 记录、重启恢复、项目默认 Agent / 模型。
-下一步按[产品路线图](../ROADMAP.md)推进。1B 在任务详情提供协作动态和按角色整理的证据材料。1C 验证 OpenCode → Codex → 原 OpenCode 的双向交接，并在同一任务内用决策卡确认和手动继续。阶段 2 汇总全局「待你决策」，按授权续办。具体缺陷和验收记录见 [ISSUES.md](ISSUES.md)。
+下一步按[产品路线图](../ROADMAP.md)和[协作交付计划](../docs/plans/2026-12-02-collaboration-delivery.md)推进：先补 1B-0 授权、版本、核验、生命周期门禁；1B-1 共享证据、1B-2 协议与动态；1C-1 双向交接、1C-2 决策续办；2A 有限审理、2B 全局待你决策。均为待实施。具体缺陷和验收记录见 [ISSUES.md](ISSUES.md)，架构见[协作与事务审理设计](../docs/architecture/collaboration-governance.md)。
 
 1A 的持久执行适配器目前为 OpenCode，Agent 会话的输入为文本。1C 由用户选择接收会话和确认投递，阶段 2 按明确授权的规则推进。
 

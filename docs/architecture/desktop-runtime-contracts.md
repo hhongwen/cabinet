@@ -124,3 +124,32 @@ server.lock           Runtime 数据锁
 2. 任何新增 IPC 能力必须同时：语义化命名、sender 校验、参数收敛、本文表格登记。
 3. 任何新增数据目录或文件必须登记到 Data Contract，并明确是否进备份。
 4. 任何绕过数据锁的路径（端口回退、直接 `start()`）视为回归。
+
+
+## 9. D1B 新增契约（待实施）
+
+2026-12-02 静态评审发现：runtime.stop 目前关闭 HTTP、Runner 和 DB；Verification Queue 缺少同等 close/cancel/drain，需验证查证中退出与子进程清理。本节为待验收目标，不修改 D1A 已有历史结论。
+
+```mermaid
+flowchart TD
+    S["退出 / 暂停 Runtime"] --> N["拒绝新工作"]
+    N --> Q["分类 / 查证 / Turn / 摘要 / Handoff"]
+    Q --> C["停止排队或安全持久化；取消在途"]
+    C --> D["等待落盘与子进程收尾"]
+    D --> DB["关闭 SQLite / checkpoint"]
+    DB --> L["释放数据锁"]
+    R["重启"] --> A["获取锁、迁移、检查证据"]
+    A --> B["核对未完成 Turn / 查证 / 投递"]
+    B --> U["未知保持 unknown；禁止盲目重放"]
+```
+
+| 约束 | 验收 |
+|---|---|
+| 后台 worker 生命周期 | 明确 stop/drain/reconcile；关闭后不接受工作、不写已关闭 DB、不残留受控进程 |
+| 查证 | 记录待处理、在途和来源；失败保留原始材料；仅安全重试，无权或过期不运行 |
+| 证据数据 | 当前 verifications/ 目录含查证事件与元数据，临时工作区默认清理；后续 Artifact 保存必要内容、哈希与来源；备份/恢复含引用文件，清理不破坏引用 |
+| 投递/决定 | DB 先持久化意图；版本、权限、接收方、幂等键；回执与 Turn 分开；unknown 阻断自动续办 |
+| 安全 | 目录关联非授权；只读 PoC 非 OS 沙箱；模型与数据范围受控；执行路径不能靠 Prompt 扩权或降级 |
+| 通知 | 2B 只提醒待人决策的必要事项，稳定 Decision ID 去重；D1A Turn 通知历史不等于新行为已上线 |
+
+与[协作架构](collaboration-governance.md)及[实施计划](../plans/2026-12-02-collaboration-delivery.md)联合验收。中断测试覆盖发送前/后、回执前/后、确认后未续办；无法证明外部送达时不承诺 exactly-once。
