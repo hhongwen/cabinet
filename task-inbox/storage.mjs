@@ -154,7 +154,7 @@ export function openSqlite(file) {
 // ---------- schema ----------
 
 // 版本号存在 meta 里。加字段时：把 SCHEMA_VERSION +1，在 MIGRATIONS 里补一条。
-export const SCHEMA_VERSION = 10;
+export const SCHEMA_VERSION = 11;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (
@@ -189,6 +189,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   source          TEXT NOT NULL DEFAULT 'chat',
   brief           TEXT NOT NULL DEFAULT '',
   brief_at        TEXT,
+  brief_source    TEXT NOT NULL DEFAULT '',   -- 'auto' | 'user' | ''（老数据）
   classify_state  TEXT NOT NULL DEFAULT 'off',
   classify_reason TEXT NOT NULL DEFAULT '',
   classify_model  TEXT NOT NULL DEFAULT '',
@@ -293,6 +294,30 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_turns_one_open
 
 CREATE INDEX IF NOT EXISTS idx_turns_session ON session_turns(session_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_sessions_task  ON agent_sessions(task_id, updated_at);
+
+-- 需求查证（1B）：同一任务、同一需求版本只保留一条结果。
+-- findings 是结构化 JSON：facts / suggestions / questions / unverified；
+-- raw_text 保留模型原话，解析失败时不丢原始结果。
+CREATE TABLE IF NOT EXISTS verifications (
+  id                TEXT PRIMARY KEY,
+  task_id           TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  requirement_hash  TEXT NOT NULL,
+  state             TEXT NOT NULL DEFAULT 'pending',  -- pending | running | done | partial | failed
+  findings          TEXT NOT NULL DEFAULT '{}',
+  raw_text          TEXT NOT NULL DEFAULT '',
+  error             TEXT NOT NULL DEFAULT '',
+  model             TEXT NOT NULL DEFAULT '',
+  session_id        TEXT,
+  events_file       TEXT,
+  snapshot_meta     TEXT NOT NULL DEFAULT '{}',
+  created_at        TEXT NOT NULL,
+  started_at        TEXT,
+  finished_at       TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_verifications_task
+  ON verifications(task_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_verifications_hash
+  ON verifications(task_id, requirement_hash, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS settings (
   key   TEXT PRIMARY KEY,
@@ -520,6 +545,41 @@ CREATE INDEX IF NOT EXISTS idx_sessions_task  ON agent_sessions(task_id, updated
     if (!cols.includes('context_seeded_at')) {
       db.exec('ALTER TABLE agent_sessions ADD COLUMN context_seeded_at TEXT');
     }
+  },
+
+  // v10 → v11：需求查证（1B）
+  //
+  // 一条「任务 + 需求版本」只保留一条结果；需求文本/项目/目录变了才会产生
+  // 新的 hash，旧结果仍可追溯到原来的 hash，不会被覆盖。
+  // 新库由 SCHEMA 直接建表，这里写一遍是给老库和手工降级兜底。
+  10: (db) => {
+    const addColumn = (table, column, ddl) => {
+      const cols = db.all('PRAGMA table_info(' + table + ')').map((c) => c.name);
+      if (!cols.includes(column)) db.exec('ALTER TABLE ' + table + ' ADD COLUMN ' + ddl);
+    };
+    addColumn('tasks', 'brief_source', "brief_source TEXT NOT NULL DEFAULT ''");
+
+    db.exec(`
+CREATE TABLE IF NOT EXISTS verifications (
+  id                TEXT PRIMARY KEY,
+  task_id           TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  requirement_hash  TEXT NOT NULL,
+  state             TEXT NOT NULL DEFAULT 'pending',
+  findings          TEXT NOT NULL DEFAULT '{}',
+  raw_text          TEXT NOT NULL DEFAULT '',
+  error             TEXT NOT NULL DEFAULT '',
+  model             TEXT NOT NULL DEFAULT '',
+  session_id        TEXT,
+  events_file       TEXT,
+  snapshot_meta     TEXT NOT NULL DEFAULT '{}',
+  created_at        TEXT NOT NULL,
+  started_at        TEXT,
+  finished_at       TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_verifications_task
+  ON verifications(task_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_verifications_hash
+  ON verifications(task_id, requirement_hash, created_at DESC);`);
   }
 };
 

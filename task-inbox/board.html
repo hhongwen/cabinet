@@ -1702,6 +1702,21 @@ body.col-resizing .drawer{transition:none}
 /* 「还缺这些」：内容层，实底，逐条列 */
 .dr-gaps{margin:0;padding-left:16px;font-size:12px;line-height:1.75;color:var(--text-2)}
 .dr-gaps li{margin:2px 0}
+/* 1B 需求查证：事实 / 建议 / 待确认三组。事实必须带出处，建议不能伪装成结论 */
+.ver-status{font-size:12px;color:var(--text-2);line-height:1.7}
+.ver-status b{color:var(--text-1)}
+.ver-group{margin-top:10px}
+.ver-group:first-child{margin-top:0}
+.ver-h{font-size:11px;font-weight:750;letter-spacing:.3px;color:var(--text-3);margin-bottom:4px}
+.ver-list{margin:0;padding-left:16px;font-size:12px;line-height:1.7;color:var(--text-2)}
+.ver-list li{margin:3px 0}
+.ver-src{font:10.5px var(--font-mono);color:var(--text-3);margin-left:4px;word-break:break-all}
+.ver-quote{display:block;margin-top:2px;padding-left:8px;border-left:2px solid var(--line);
+  color:var(--text-3);font:10.5px var(--font-mono);white-space:pre-wrap}
+.ver-q{font-size:12px;line-height:1.7;color:var(--text-1)}
+.ver-opt{margin:2px 0 0 14px;color:var(--text-2);font-size:11.5px}
+.ver-foot{margin-top:10px;font:10.5px var(--font-mono);color:var(--text-3);word-break:break-all}
+.ver-err{margin-top:8px;font-size:11.5px;color:var(--p0);line-height:1.6}
 /* 原文编辑：textarea 高度自适应内容（JS 写 height），这里只给范围 */
 .sect-edit{width:100%;min-height:64px;font-size:12px;line-height:1.72;padding:8px 10px;resize:vertical}
 /* 抽屉里的待发附件：复用底栏 .thumb 的材质，只差在排布 */
@@ -3054,7 +3069,12 @@ function buildSels(root = document){
     });
     menu.addEventListener('click', (e) => {
       const opt = e.target.closest('.sel-opt');
-      if (opt) pickSel(rec, opt.dataset.value);
+      if (!opt) return;
+      // pickSel 会 dispatch change → selSync 重建 menu，把当前点击的节点从
+      // DOM 里摘掉。事件继续冒泡到 document 时，relEl.contains(e.target)
+      // 对已脱离节点为 false，弹窗会被误判成「点外面」而关闭（实测）。
+      e.stopPropagation();
+      pickSel(rec, opt.dataset.value);
     });
     wrap.addEventListener('keydown', (e) => {
       if (!wrap.classList.contains('open')) return;
@@ -4210,6 +4230,31 @@ async function watchClassify(id){
   }
 }
 
+/* 1B：查证是后台异步的。抽屉打开时如果还在查，轮询到终态再刷新；
+   不显示假百分比，只说「查证中」。 */
+let drVerifyWatchId = null;
+async function watchVerify(id){
+  if (drVerifyWatchId === id) return;
+  drVerifyWatchId = id;
+  try {
+    for (let i = 0; i < 120; i++) {
+      await new Promise(r => setTimeout(r, 1500));
+      if (drTaskId !== id) return;
+      let v = null;
+      try {
+        const r = await api('GET', '/api/tasks/' + encodeURIComponent(id));
+        v = r.verification || null;
+      } catch { return; }
+      if (!v || !['pending', 'running'].includes(v.state)) {
+        if (drTaskId === id) await drLoad();
+        return;
+      }
+    }
+  } finally {
+    if (drVerifyWatchId === id) drVerifyWatchId = null;
+  }
+}
+
 /* ---------------- 事件绑定 ---------------- */
 
 initLayout();
@@ -4323,6 +4368,7 @@ let drMessages = [];
 
 function drOpen(id){
   drTaskId = id;
+  drVerifyWatchId = null;
   drLinks = { asFrom: [], asTo: [] };
   drSessions = { sessions: [] };
   drActiveSessionId = null;
@@ -4356,6 +4402,7 @@ function drRestoreWidth(){
 
 function drClose(){
   drTaskId = null;
+  drVerifyWatchId = null;
   drLinks = { asFrom: [], asTo: [] };
   drSessions = { sessions: [] };
   drActiveSessionId = null;
@@ -4395,6 +4442,9 @@ async function drLoad(){
       drActiveSessionId = drSessions.sessions[0].id;
     }
     const t = r.task || r;
+    // 1B：查证结果单独挂在任务上，不混进 brief —— 手改的 brief 和仓库事实
+    // 各自有来源，合并成一个字段就说不清哪句是人写的、哪句是模型查的。
+    if (r.verification !== undefined) t.verification = r.verification;
     drRenderHead(t);
     drRenderDetail(t);
     drRenderThread(drMessages);
@@ -4402,6 +4452,9 @@ async function drLoad(){
     drRenderTabs();
     drSyncTabs();
     drDocRender();          // 预览栏开着就跟着换文档；关着时这里是空操作
+    if (t.verification && ['pending', 'running'].includes(t.verification.state)) {
+      watchVerify(id);
+    }
 
     // 抽屉可能是在一轮执行中重新打开的。轮询不能只由「发送」启动，
     // 否则关掉再打开后界面会永远停在「执行中」，结果不会自己出现。
@@ -4750,7 +4803,12 @@ function buildSections(t){
       : '<span style="color:var(--text-3)">还没有整理。点右上角生成一份能直接派给 agent 的需求说明。</span>'
   });
 
-  // 5. 关系（合并 / 拆分 / 依赖 / 层级）放在需求后面：
+  // 5. 仓库查证：放在需求后面、关系前面。它回答「现在是什么」，
+  //    关系回答「和别的卡怎么组织」，先事实后结构。
+  const verify = verificationSection(t);
+  if (verify) secs.push(verify);
+
+  // 6. 关系（合并 / 拆分 / 依赖 / 层级）放在需求后面：
   //    原文 → 需求 → 关系，是一条从「要什么」到「怎么组织」的顺序；
   //    以前夹在原文和需求之间，读需求时会被整块关系打断。
   const rel = relSection(t);
@@ -4850,6 +4908,82 @@ function gapsSection(t){
       + t.dev_gaps.map(g => '<li>' + esc(g) + '</li>').join('')
       + '</ul>'
   };
+}
+
+/* 1B：需求查证。三组分开显示，事实带出处，建议和待确认不能混成结论。
+   没有结果时只对「开发 / 运维 + 项目有目录」的卡露出入口，避免每张卡都多一块。 */
+function verificationSection(t){
+  const v = t.verification || null;
+  const project = (store.projects || []).find(p =>
+    (t.project_id && p.id === t.project_id) || (!t.project_id && p.name === t.project));
+  const canVerify = !!(project && (project.dirs || []).length
+    && ['开发', '运维'].includes(String(t.category || '').trim()));
+  if (!v && !canVerify) return null;
+
+  const btn = '<button class="mini-btn" data-verify="1">' + (v ? '重新查证' : '查仓库') + '</button>';
+  if (!v) {
+    return {
+      key: 'verify',
+      title: '仓库查证',
+      action: btn,
+      body: '<div class="ver-status">还没有查证。会把项目目录做成只读快照，'
+        + '在独立会话里查事实、建议和仍需你确认的问题。</div>'
+    };
+  }
+
+  const f = v.findings || {};
+  const parts = [];
+  if (v.state === 'pending' || v.state === 'running') {
+    parts.push('<div class="ver-status"><b>查证中…</b> 只读分析会话正在读项目仓库，'
+      + '不会修改文件，也不会执行项目脚本。</div>');
+  } else if (v.state === 'failed') {
+    parts.push('<div class="ver-status"><b>查证失败</b>，原需求和缺口都保留。</div>');
+    if (v.error) parts.push('<div class="ver-err">' + esc(v.error) + '</div>');
+  } else {
+    if (f.facts?.length) {
+      parts.push('<div class="ver-group"><div class="ver-h">仓库已回答</div><ul class="ver-list">'
+        + f.facts.map(x => '<li>' + esc(x.claim)
+          + (x.path ? '<span class="ver-src">' + esc(x.path + (x.line ? ':' + x.line : '')) + '</span>' : '')
+          + (x.quote ? '<span class="ver-quote">' + esc(x.quote) + '</span>' : '')
+          + '</li>').join('')
+        + '</ul></div>');
+    }
+    if (f.suggestions?.length) {
+      parts.push('<div class="ver-group"><div class="ver-h">建议方案（未确认）</div><ul class="ver-list">'
+        + f.suggestions.map(x => '<li>' + esc(x.text)
+          + (x.basis ? '<span class="ver-quote">' + esc(x.basis) + '</span>' : '')
+          + '</li>').join('')
+        + '</ul></div>');
+    }
+    if (f.questions?.length) {
+      parts.push('<div class="ver-group"><div class="ver-h">仍需确认</div>'
+        + f.questions.map(x => '<div class="ver-q">· ' + esc(x.question)
+          + (x.options?.length ? x.options.map(o => '<div class="ver-opt">' + esc(o) + '</div>').join('') : '')
+          + (x.impact ? '<div class="ver-opt">影响：' + esc(x.impact) + '</div>' : '')
+          + '</div>').join('')
+        + '</div>');
+    }
+    if (f.unverified?.length) {
+      parts.push('<div class="ver-group"><div class="ver-h">运行环境未核实</div><ul class="ver-list">'
+        + f.unverified.map(x => '<li>' + esc(x) + '</li>').join('')
+        + '</ul></div>');
+    }
+    if (!parts.length) {
+      parts.push('<div class="ver-status">查证完成，但没有解析出可展示的结论。'
+        + '原始回答已保留，可重新查证。</div>');
+    }
+    if (v.state === 'partial') {
+      parts.push('<div class="ver-err">模型返回的结构不完整，以上是能解析的部分。</div>');
+    }
+  }
+
+  if (v.session_id) {
+    parts.push('<div class="ver-foot">来源会话：' + esc(v.session_id)
+      + (v.finished_at ? ' · ' + esc(ago(v.finished_at)) : '') + '</div>');
+  }
+  // 查证中不给「重新查证」，否则同一版本会被用户手动叠出第二条。
+  const action = ['pending', 'running'].includes(v.state) ? '' : btn;
+  return { key: 'verify', title: '仓库查证', action, body: parts.join('') };
 }
 
 /* ---------- Agent 会话（阶段 1A） ----------
@@ -5349,6 +5483,30 @@ function drRenderDetail(t){
         await drLoad();
         await refresh();
       } catch (err) { toast('清不掉：' + err.message); }
+    });
+  }
+
+  // 1B：手动查证 / 重新查证。自动触发只覆盖开发、运维类任务；
+  // 这里是用户对任何有项目目录的卡强制跑一次的入口。
+  const verifyBtn = host.querySelector('[data-verify]');
+  if (verifyBtn) {
+    verifyBtn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const old = verifyBtn.textContent;
+      verifyBtn.textContent = '排队中…';
+      verifyBtn.disabled = true;
+      try {
+        const r = await api('POST', '/api/tasks/' + encodeURIComponent(drTaskId) + '/verify',
+          { force: true });
+        if (r.error) throw new Error(r.error);
+        await drLoad();
+        if (r.verification) watchVerify(drTaskId);
+        toast(r.queued ? '已提交查证' : (r.reason || '已有查证结果'));
+      } catch (err) {
+        toast('查证失败：' + err.message);
+        verifyBtn.textContent = old;
+        verifyBtn.disabled = false;
+      }
     });
   }
 

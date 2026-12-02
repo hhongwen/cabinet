@@ -26,6 +26,7 @@ const { createClassifier } = await loadLocal('classify.mjs');
 const { listRoots, listDir } = await loadLocal('browse.mjs');
 const { createChat } = await loadLocal('chat.mjs');
 const { createBriefWriter } = await loadLocal('brief.mjs');
+const { createVerificationQueue, shouldVerify } = await loadLocal('verification.mjs');
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -46,7 +47,10 @@ export const FALLBACK_PORTS = [46002, 46003, 46004, 46005];
 // 两份不一样 = 磁盘代码比正在跑的进程新 = 需要重启。
 // 只 stat 不读内容，4 个文件的成本可以忽略。
 
-const WATCH_FILES = ['core.mjs', 'storage.mjs', 'server.mjs', 'board.html', 'classify.mjs', 'chat.mjs', 'brief.mjs', 'backend.mjs'];
+const WATCH_FILES = [
+  'core.mjs', 'storage.mjs', 'server.mjs', 'board.html', 'classify.mjs', 'chat.mjs', 'brief.mjs', 'backend.mjs',
+  'verification.mjs', 'readonly-analysis.mjs', 'readonly-workspace.mjs', 'opencode-agent.mjs'
+];
 
 function codeFingerprint() {
   const parts = [];
@@ -266,8 +270,9 @@ export function createClassifyQueue(core, opts = {}) {
     const st = core.loadSettings();
     const key = st.backend + '|' + st.model;
     if (classifier && key === classifierKey) return classifier;
-    const { createClassifier: make } = opts._classifyMod || {};
-    classifier = createClassifier({
+    // 测试可以注入假分类器；没注入时用 classify.mjs 的真实现。
+    const make = (opts._classifyMod && opts._classifyMod.createClassifier) || createClassifier;
+    classifier = make({
       ...opts,
       imagesDir: core.imagesDir,
       filesDir: core.filesDir,
@@ -504,6 +509,7 @@ async function listModels() {
 export function createHandler(core, opts = {}) {
   const webDir = opts.webDir || HERE;
   const queue = opts.queue || null;
+  const verifyQueue = opts.verifyQueue || null;
   const runner = opts.runner || null;
   const authToken = opts.authToken || '';
   const listenPort = Number(opts.port) || 0;
@@ -1046,14 +1052,52 @@ export function createHandler(core, opts = {}) {
         }
       }
 
-      // 单条任务 + 它的对话
+      // 需求查证（1B）：手动触发 / 历史列表
+      {
+        const vm = p.match(/^\/api\/tasks\/([^/]+)\/(verify|verifications)$/);
+        if (vm) {
+          const id = decodeURIComponent(vm[1]);
+          const t = core.getTask(id);
+          if (!t) return json(res, 404, { error: '任务不存在' });
+          if (!verifyQueue) return json(res, 400, { error: '查证未启用' });
+
+          if (vm[2] === 'verifications' && req.method === 'GET') {
+            return json(res, 200, {
+              verification: core.latestVerification(id),
+              verifications: core.listVerifications(id, 20)
+            });
+          }
+
+          if (vm[2] === 'verify' && req.method === 'POST') {
+            const b = await readBody(req);
+            const r = verifyQueue.enqueue(id, { force: b.force === true });
+            const { done, task, project, dirs, ...rest } = r;
+            // 后台跑，不等结果；先返回 pending 记录，前端轮询。
+            if (!r.skipped && done && typeof done.catch === 'function') {
+              done.catch(() => { /* runOne 内部已经落 failed */ });
+            }
+            return json(res, r.skipped ? 200 : 202, {
+              ...rest,
+              queued: !r.skipped,
+              verification: r.verification || core.latestVerification(id)
+            });
+          }
+          return json(res, 405, { error: '用 GET /verifications 或 POST /verify' });
+        }
+      }
+
+      // 单条任务 + 它的对话 + 最近一次查证
       {
         const dm = p.match(/^\/api\/tasks\/([^/]+)$/);
         if (dm && req.method === 'GET') {
           const id = decodeURIComponent(dm[1]);
           const t = core.getTask(id);
           if (!t) return json(res, 404, { error: '任务不存在' });
-          return json(res, 200, { task: t, messages: core.listMessages(id) });
+          return json(res, 200, {
+            task: t,
+            messages: core.listMessages(id),
+            verification: core.latestVerification(id)
+          });
         }
       }
 
@@ -1064,9 +1108,15 @@ export function createHandler(core, opts = {}) {
         const t = core.getTask(b.taskId);
         if (!t) return json(res, 404, { error: '任务不存在' });
 
-        // 用户手改过的说明，不覆盖
-        if (t.brief && b.force !== true) {
-          return json(res, 200, { brief: t.brief, brief_at: t.brief_at, cached: true });
+        const verification = core.latestVerification(t.id);
+        // 用户手改过的说明，不覆盖；自动稿如果比最新查证旧，可以静默刷新。
+        const staleAuto = !!(t.brief && t.brief_source === 'auto'
+          && verification && verification.finished_at
+          && String(t.brief_at || '') < String(verification.finished_at));
+        if (t.brief && b.force !== true && !staleAuto) {
+          return json(res, 200, {
+            brief: t.brief, brief_at: t.brief_at, brief_source: t.brief_source, cached: true
+          });
         }
 
         const project = t.project_id
@@ -1085,8 +1135,8 @@ export function createHandler(core, opts = {}) {
         });
 
         try {
-          const r = await writer.write({ task: briefTask, project });
-          const updated = core.setBrief(t.id, r.brief);
+          const r = await writer.write({ task: briefTask, project, verification });
+          const updated = core.setBrief(t.id, r.brief, { source: 'auto' });
           return json(res, 200, { brief: updated.brief, brief_at: updated.brief_at, from: r.backend });
         } catch (e) {
           return json(res, 500, { error: '生成失败：' + String(e.message || e).slice(0, 200) });
@@ -1249,7 +1299,31 @@ export function createHandler(core, opts = {}) {
 // 起服务。返回 { server, port } 或 null（所有端口都被占）
 export function start(core, opts = {}) {
   const preferred = opts.port || DEFAULT_PORT;
-  const queue = opts.queue || createClassifyQueue(core, opts);
+  // 分类的 onDone 和查证的 onDone 不是同一个回调；不能把 opts.onDone
+  // 原样传给查证队列，否则查证完成会拿一个 verification 去调分类监听者。
+  const verifyOpts = { ...opts };
+  delete verifyOpts.onDone;
+  const verifyQueue = opts.verifyQueue || createVerificationQueue(core, verifyOpts);
+  const classifyOpts = {
+    ...opts,
+    onDone: (t) => {
+      // 先把分类完成交给原来的监听者（桌面通知 / 测试），再决定要不要查仓库。
+      try { if (typeof opts.onDone === 'function') opts.onDone(t); } catch { /* 监听器失败不影响查证 */ }
+      if (!t || !verifyQueue) return;
+      try {
+        const project = t.project_id
+          ? core.getProject(t.project_id)
+          : core.findProject(t.project);
+        if (!shouldVerify(t, project)) return;
+        // 自动查证不阻塞分类；结果落库后由前端轮询拿到。
+        const r = verifyQueue.enqueue(t.id);
+        if (r && r.done && typeof r.done.catch === 'function') r.done.catch(() => {});
+      } catch (e) {
+        console.warn('[task-inbox] 自动查证排队失败：' + String(e.message || e).slice(0, 200));
+      }
+    }
+  };
+  const queue = opts.queue || createClassifyQueue(core, classifyOpts);
   // 服务启动时先把上次没跑完的 Turn 收成 unknown，再后台核对。
   // 必须在 listen 之前做：先让端口可用、再标状态，会有一段「页面能打开、
   // 但卡片显示 running」的假运行窗口。
@@ -1260,7 +1334,9 @@ export function start(core, opts = {}) {
     timeoutMs: opts.agentTimeoutMs
   });
   const recoveredTurns = runner.recover();
-  const handler = createHandler(core, { ...opts, queue, runner });
+  // 上次退出时还没跑完的查证不能留成 pending —— 否则同一版本会一直被去重挡住。
+  const recoveredVerifications = core.recoverOpenVerifications();
+  const handler = createHandler(core, { ...opts, queue, runner, verifyQueue });
   const portQueue = opts.ports || [preferred, ...FALLBACK_PORTS.filter((x) => x !== preferred)];
 
   return new Promise((resolve) => {
@@ -1272,7 +1348,9 @@ export function start(core, opts = {}) {
         if (e && e.code === 'EADDRINUSE') return tryNext(i + 1);
         resolve(null);
       });
-      s.listen(p, '127.0.0.1', () => resolve({ server: s, port: p, queue, runner, recoveredTurns }));
+      s.listen(p, '127.0.0.1', () => resolve({
+        server: s, port: p, queue, verifyQueue, runner, recoveredTurns, recoveredVerifications
+      }));
     };
     tryNext(0);
   });

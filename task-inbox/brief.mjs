@@ -34,6 +34,8 @@ const SYSTEM = `你是一个需求分析师。用户用一句话记下了一个�
 
 要求：
 - 只用原文和给定信息，不要编造需求
+- 有「仓库已回答」时，把它当作背景事实，保留文件与行号；「建议方案」不能写成已确认的验收目标
+- 「仍需用户确认」里的业务取舍必须保留在「风险 / 待确认」，不要替用户选
 - 原文没说的关键信息（比如具体指标、截止时间），在「待确认」里提问，不要假设
 - 不要写"综上所述"之类的废话
 - 中文，简洁`;
@@ -67,7 +69,38 @@ export function createBriefWriter(opts = {}) {
     return fs.existsSync(s) ? path.resolve(s) : null;
   }
 
-  async function write({ task, project }) {
+  function formatVerification(v) {
+    if (!v || !['done', 'partial'].includes(v.state)) return '';
+    const f = v.findings || {};
+    const lines = [];
+    if (f.facts?.length) {
+      lines.push('仓库已回答（有出处，可直接作为背景）：');
+      for (const x of f.facts) {
+        const at = x.path ? '（' + x.path + (x.line ? ':' + x.line : '') + '）' : '';
+        lines.push('- ' + x.claim + at + (x.quote ? ' 原文：' + x.quote : ''));
+      }
+    }
+    if (f.suggestions?.length) {
+      lines.push('\n建议方案（未确认，不能写成验收目标）：');
+      for (const x of f.suggestions) lines.push('- ' + x.text + (x.basis ? '（依据：' + x.basis + '）' : ''));
+    }
+    if (f.questions?.length) {
+      lines.push('\n仍需用户确认的业务取舍：');
+      for (const x of f.questions) {
+        lines.push('- ' + x.question);
+        if (x.options?.length) lines.push('  选项：' + x.options.join('；'));
+        if (x.impact) lines.push('  影响：' + x.impact);
+      }
+    }
+    if (f.unverified?.length) {
+      lines.push('\n运行环境未核实：');
+      for (const x of f.unverified) lines.push('- ' + x);
+    }
+    if (v.session_id) lines.push('\n查证来源会话：' + v.session_id);
+    return lines.join('\n');
+  }
+
+  async function write({ task, project, verification }) {
     const lines = [];
 
     lines.push('原始记录：\n' + String(task.payload?.text || task.title || '').slice(0, 3000));
@@ -99,6 +132,10 @@ export function createBriefWriter(opts = {}) {
       }
       lines.push(parts.join('\n'));
     }
+
+    // 1B：仓库查证结果。事实有出处，建议和待确认分开，避免把推测写成目标。
+    const verified = formatVerification(verification);
+    if (verified) lines.push('仓库查证结果：\n' + verified);
 
     // 已有的对话也带上，里面可能有补充信息
     if (task.messages?.length) {

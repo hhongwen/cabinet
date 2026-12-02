@@ -32,6 +32,8 @@ export const AGENT_ROLES = ['plan', 'dev', 'review', 'test'];
 export const AGENT_TYPES = ['opencode', 'codex'];
 export const SESSION_STATUSES = ['idle', 'busy', 'unavailable', 'unknown'];
 export const TURN_STATUSES = ['queued', 'running', 'completed', 'failed', 'interrupted', 'unknown'];
+// 1B：需求查证。partial = 查到了，但模型输出没能完整解析成三类结构。
+export const VERIFICATION_STATES = ['pending', 'running', 'done', 'partial', 'failed'];
 
 export const PRIORITY_LABEL = {
   p0: 'P0 阻塞', p1: 'P1 紧急', p2: 'P2 常规', p3: 'P3 低', p4: 'P4 待定'
@@ -133,6 +135,7 @@ export function createCore(dataDir) {
   const newMessageId = () => shortId('m_');
   const newSessionId = () => shortId('ags_');
   const newTurnId = () => shortId('turn_');
+  const newVerificationId = () => shortId('ver_');
 
   function normalizeKind(k) { return KINDS.includes(k) ? k : 'text'; }
 
@@ -260,6 +263,7 @@ export function createCore(dataDir) {
       source: r.source,
       brief: r.brief,
       brief_at: r.brief_at,
+      brief_source: r.brief_source || '',
       classify_state: r.classify_state,
       classify_reason: r.classify_reason,
       classify_model: r.classify_model,
@@ -2054,14 +2058,16 @@ export function createCore(dataDir) {
     return getTask(id);
   }
 
-  function setBrief(id, text) {
+  function setBrief(id, text, opts = {}) {
     const d = conn();
     requireTask(id);
     const brief = String(text || '').slice(0, 20000);
     const briefAt = brief ? nowIso() : null;
+    // 自动生成和手改要能分开：查证完成后只刷新自动稿，不碰用户手改的说明。
+    const source = brief ? (opts.source === 'auto' ? 'auto' : 'user') : '';
     d.run(
-      'UPDATE tasks SET brief = ?, brief_at = ?, updated_at = ? WHERE id = ?',
-      [brief, briefAt, nowIso(), id]
+      'UPDATE tasks SET brief = ?, brief_at = ?, brief_source = ?, updated_at = ? WHERE id = ?',
+      [brief, briefAt, source, nowIso(), id]
     );
     return getTask(id);
   }
@@ -2425,6 +2431,165 @@ export function createCore(dataDir) {
     return rows.length;
   }
 
+  // ---------- 需求查证（1B） ----------
+
+  function emptyFindings() {
+    return { facts: [], suggestions: [], questions: [], unverified: [] };
+  }
+
+  function rowToVerification(r) {
+    if (!r) return null;
+    const f = parseJson(r.findings, null);
+    const findings = (f && typeof f === 'object') ? {
+      facts: Array.isArray(f.facts) ? f.facts : [],
+      suggestions: Array.isArray(f.suggestions) ? f.suggestions : [],
+      questions: Array.isArray(f.questions) ? f.questions : [],
+      unverified: Array.isArray(f.unverified) ? f.unverified : []
+    } : emptyFindings();
+    return {
+      id: r.id,
+      task_id: r.task_id,
+      requirement_hash: r.requirement_hash,
+      state: r.state,
+      findings,
+      raw_text: r.raw_text || '',
+      error: r.error || '',
+      model: r.model || '',
+      session_id: r.session_id ?? null,
+      events_file: r.events_file ?? null,
+      snapshot_meta: parseJson(r.snapshot_meta, {}) || {},
+      created_at: r.created_at,
+      started_at: r.started_at ?? null,
+      finished_at: r.finished_at ?? null
+    };
+  }
+
+  function getVerification(id) {
+    if (!id) return null;
+    return rowToVerification(conn().get('SELECT * FROM verifications WHERE id = ?', [id]));
+  }
+
+  function latestVerification(taskId, hash = null) {
+    if (!taskId) return null;
+    const d = conn();
+    const row = hash
+      ? d.get(
+        'SELECT * FROM verifications WHERE task_id = ? AND requirement_hash = ? ORDER BY created_at DESC, rowid DESC LIMIT 1',
+        [taskId, hash])
+      : d.get(
+        'SELECT * FROM verifications WHERE task_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1',
+        [taskId]);
+    return rowToVerification(row);
+  }
+
+  function listVerifications(taskId, limit = 20) {
+    if (!taskId) return [];
+    const n = Math.max(1, Math.min(100, Number(limit) || 20));
+    return conn().all(
+      'SELECT * FROM verifications WHERE task_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?',
+      [taskId, n]
+    ).map(rowToVerification);
+  }
+
+  /**
+   * 同一任务、同一需求版本只跑一次。
+   * force=true 时明确再跑一次，旧结果保留（不覆盖），列表按时间倒序。
+   */
+  function ensureVerification(input = {}) {
+    const taskId = String(input.taskId || '').trim();
+    requireTask(taskId);
+    const hash = String(input.requirementHash || '').trim();
+    if (!hash) throw new Error('缺少需求版本 hash');
+    const d = conn();
+
+    if (input.force !== true) {
+      const existing = latestVerification(taskId, hash);
+      if (existing && existing.state !== 'failed') return existing;
+    }
+
+    const id = newVerificationId();
+    const now = nowIso();
+    d.run(
+      `INSERT INTO verifications
+         (id, task_id, requirement_hash, state, findings, raw_text, error, model,
+          session_id, events_file, snapshot_meta, created_at, started_at, finished_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [id, taskId, hash, 'pending', JSON.stringify(emptyFindings()), '', '', '',
+        null, null, '{}', now, null, null]
+    );
+    return getVerification(id);
+  }
+
+  function markVerificationRunning(id, fields = {}) {
+    requireVerification(id);
+    const sets = ["state = 'running'", 'started_at = ?'];
+    const args = [nowIso()];
+    if (fields.model !== undefined) { sets.push('model = ?'); args.push(String(fields.model || '')); }
+    if (fields.sessionId !== undefined) { sets.push('session_id = ?'); args.push(fields.sessionId || null); }
+    if (fields.eventsFile !== undefined) { sets.push('events_file = ?'); args.push(fields.eventsFile || null); }
+    args.push(id);
+    conn().run('UPDATE verifications SET ' + sets.join(', ') + ' WHERE id = ?', args);
+    return getVerification(id);
+  }
+
+  function finishVerification(id, fields = {}) {
+    requireVerification(id);
+    const state = VERIFICATION_STATES.includes(fields.state) ? fields.state : 'done';
+    const findings = fields.findings && typeof fields.findings === 'object'
+      ? fields.findings : emptyFindings();
+    const sets = ['state = ?', 'findings = ?', 'raw_text = ?', 'error = ?', 'finished_at = ?'];
+    const args = [
+      state,
+      JSON.stringify({
+        facts: Array.isArray(findings.facts) ? findings.facts : [],
+        suggestions: Array.isArray(findings.suggestions) ? findings.suggestions : [],
+        questions: Array.isArray(findings.questions) ? findings.questions : [],
+        unverified: Array.isArray(findings.unverified) ? findings.unverified : []
+      }),
+      String(fields.rawText || '').slice(0, 60000),
+      String(fields.error || '').slice(0, 4000),
+      nowIso()
+    ];
+    if (fields.model !== undefined) { sets.push('model = ?'); args.push(String(fields.model || '')); }
+    if (fields.sessionId !== undefined) { sets.push('session_id = ?'); args.push(fields.sessionId || null); }
+    if (fields.eventsFile !== undefined) { sets.push('events_file = ?'); args.push(fields.eventsFile || null); }
+    if (fields.snapshotMeta !== undefined) {
+      sets.push('snapshot_meta = ?');
+      args.push(JSON.stringify(fields.snapshotMeta || {}));
+    }
+    args.push(id);
+    conn().run('UPDATE verifications SET ' + sets.join(', ') + ' WHERE id = ?', args);
+    return getVerification(id);
+  }
+
+  function requireVerification(id) {
+    const v = getVerification(id);
+    if (!v) throw new Error('查证记录不存在: ' + id);
+    return v;
+  }
+
+  /**
+   * 进程退出时还在 pending / running 的查证，不能当作完成。
+   * 收成 failed，保留原始记录；下次触发会自动新建一条（同版本 failed 不挡）。
+   */
+  function recoverOpenVerifications() {
+    const d = conn();
+    const rows = d.all("SELECT id FROM verifications WHERE state IN ('pending','running')");
+    if (!rows.length) return 0;
+    const now = nowIso();
+    d.tx(() => {
+      for (const r of rows) {
+        d.run(
+          `UPDATE verifications
+              SET state = 'failed', error = ?, finished_at = ?
+            WHERE id = ? AND state IN ('pending','running')`,
+          ['Cabinet 重启，查证状态待核对', now, r.id]
+        );
+      }
+    });
+    return rows.length;
+  }
+
   // ---------- 列表 / 看板 ----------
 
   // 查询参数是从 URL 上原样透传下来的，全是字符串：
@@ -2750,6 +2915,9 @@ export function createCore(dataDir) {
     markContextSeeded,
     startTurn, markTurnRunning, finishTurn, getTurn, listTurns, openTurn,
     recoverOpenTurns, refreshSessionStatus, setSessionStatus, openTurnsForTask,
+    // 1B：需求查证
+    getVerification, latestVerification, listVerifications, ensureVerification,
+    markVerificationRunning, finishVerification, recoverOpenVerifications,
     pushMessage, listMessages, recentMessages, clearMessages, setBrief,
     listProjects, getProject, addProject, updateProject, deleteProject, findProject, ensureProject,
     reorderProjects,
