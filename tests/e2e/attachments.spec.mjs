@@ -31,6 +31,9 @@ test('文件：卡片显示附件数量，抽屉能看到文件名', async ({ pa
     mimeType: 'text/plain',
     buffer: Buffer.from('e2e attachment\n', 'utf8')
   });
+  // 文件上传是异步的；缩略图出现才说明 pending 已归零，否则 Enter 会被
+  // 「还有文件正在上传…」拦下，任务根本不会创建（实测会随机失败）。
+  await expect(page.locator('#thumbs [data-k="file"]')).toHaveCount(1);
   await page.press('#text', 'Enter');
 
   await page.locator('#navProjects .nav-link', { hasText: '默认' }).click();

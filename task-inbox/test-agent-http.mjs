@@ -60,7 +60,13 @@ const fake = {
 };
 
 const runner = createAgentRunner({ core, dataDir: tmp, adapters: [fake], timeoutMs: 5000 });
-const handler = createHandler(core, { runner, queue: null });
+const httpVerification = core.ensureVerification({ taskId: task.id, requirementHash: 'http-hash' });
+const verifyQueue = {
+  enqueue() {
+    return { skipped: false, verification: httpVerification, queued: true };
+  }
+};
+const handler = createHandler(core, { runner, queue: null, verifyQueue });
 const server = http.createServer((req, res) => {
   handler(req, res).catch((e) => {
     res.writeHead(500, { 'content-type': 'application/json' });
@@ -198,6 +204,21 @@ console.log('\n=== 6. 运行中任务 / 会话的删除保护 ===');
   eq('会话已不存在', gone.status, 404);
   const okTask = await call('DELETE', '/api/tasks/' + host.id);
   eq('结束后任务删除 200', okTask.status, 200);
+}
+
+console.log('\n=== 6b. 需求查证接口 ===');
+{
+  const r = await call('POST', '/api/tasks/' + encodeURIComponent(task.id) + '/verify', { force: true });
+  eq('POST verify 202', r.status, 202);
+  eq('返回 queued', r.data.queued, true);
+  eq('返回 pending 记录', r.data.verification.state, 'pending');
+
+  const one = await call('GET', '/api/tasks/' + encodeURIComponent(task.id));
+  eq('单条任务带查证', one.data.verification.id, httpVerification.id);
+
+  const list = await call('GET', '/api/tasks/' + encodeURIComponent(task.id) + '/verifications');
+  eq('查证列表 200', list.status, 200);
+  eq('列表含当前记录', list.data.verifications[0].id, httpVerification.id);
 }
 
 console.log('\n=== 7. 同一数据目录单实例锁 ===');

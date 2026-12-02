@@ -100,6 +100,10 @@ const okExport = {
 eq('导出成功识别 succeeded', summarizeExport(okExport).outcome, 'succeeded');
 eq('非 busy 时状态 idle', summarizeExport(okExport).status, 'idle');
 eq('导出取最后一段助手正文', summarizeExport(okExport).lastText, '收到');
+eq('导出保留项目目录', summarizeExport({
+  info: { outcome: 'succeeded', directory: '/x/project', time: { busy: 10, idle: 20 } },
+  messages: []
+}).directory, '/x/project');
 eq('导出带消息索引', summarizeExport(okExport).messages[0].id, 'msg_1');
 eq('消息 completed 标记', summarizeExport(okExport).messages[0].completed, true);
 
@@ -255,6 +259,21 @@ console.log('\n=== 10. OpenCode Adapter：真实 spawn 假 CLI ===');
   eq('事件里有两个 step_start', events.filter((e) => e.type === 'step_start').length, 2);
   eq('工具调用的 step_finish 也保留', events.filter((e) => e.type === 'step_finish').length, 2);
 
+  // OpenCode 用 PWD 判定项目目录；spawn 的 cwd 不一定会改 PWD。
+  // 回归：普通 Session 也必须把 PWD 指到自己的工作目录。
+  const pwdAdapter = createOpenCodeAdapter({
+    command: process.execPath,
+    args: [FIXTURE],
+    env: { ...process.env, FAKE_OPENCODE_MODE: 'pwd', PWD: '/definitely-not-the-session-dir' }
+  });
+  const pwdRun = await pwdAdapter.runTurn({
+    session: { working_directory: tmp, external_session_id: 'ses_fixture', model: null },
+    text: '看看 PWD',
+    onEvent: () => {},
+    signal: new AbortController().signal
+  });
+  eq('普通 Session 的 PWD 指向工作目录', pwdRun.resultText, 'PWD=' + tmp);
+
   const exportAdapter = createOpenCodeAdapter({
     command: process.execPath,
     args: [FIXTURE],
@@ -280,6 +299,31 @@ console.log('\n=== 10. OpenCode Adapter：真实 spawn 假 CLI ===');
   });
   eq('非零退出码保留', failed.exitCode, 1);
   ok('stderr 通过 onEvent 出来', failed.stderr.includes('boom'), failed.stderr);
+}
+
+console.log('\n=== 10b. 旧会话项目目录不符：发消息前拦下 ===');
+{
+  const sess = newSession('dev');
+  core.bindExternalSession(sess.id, 'ses_wrong_project');
+  let ran = false;
+  const mismatch = {
+    kind: 'opencode',
+    async available() { return true; },
+    async ensureSession() {
+      return { externalSessionId: 'ses_wrong_project', created: false };
+    },
+    async runTurn() { ran = true; return { resultText: '不该跑', exitCode: 0 }; },
+    async exportSession() {
+      return { outcome: 'idle', status: 'idle', directory: '/definitely/wrong', messages: [] };
+    }
+  };
+  const runner = createAgentRunner({ core, dataDir: tmp, adapters: [mismatch], timeoutMs: 2000 });
+  const { done } = runner.start({ sessionId: sess.id, text: '继续' });
+  const turn = await done;
+  eq('目录不符时 Turn failed', turn.status, 'failed');
+  ok('错误说清两个目录', /创建在.*不在当前工作目录/.test(turn.error), turn.error);
+  eq('没有真的执行', ran, false);
+  runner.close();
 }
 
 console.log('\n=== 11. 核心：显式设置会话状态 ===');

@@ -65,6 +65,12 @@ process.stdin.on('end', () => {
     process.exit(0);
   }
 
+  // 验证 Adapter 真的把 PWD 指到 Session 工作目录，而不是继承 Cabinet 的。
+  if (mode === 'pwd') {
+    start('msg_pwd'); text('PWD=' + String(process.env.PWD || '')); finish('stop');
+    process.exit(0);
+  }
+
   if (mode === 'no-finish') {
     start('msg_1'); text('半截');
     process.exit(0);

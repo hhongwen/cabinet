@@ -165,6 +165,9 @@ ok('state 带 message_count', typeof core.getTask(t.id).message_count === 'numbe
 core.setBrief(t.id, '## 目标\n测试');
 ok('setBrief 写入', core.getTask(t.id).brief.startsWith('## 目标'));
 ok('brief_at 已填', !!core.getTask(t.id).brief_at);
+eq('手改 Brief 标 user', core.getTask(t.id).brief_source, 'user');
+core.setBrief(t.id, '## 目标\n自动稿', { source: 'auto' });
+eq('自动 Brief 标 auto', core.getTask(t.id).brief_source, 'auto');
 
 console.log('\n=== 5. 项目操作 ===');
 const proj = core.addProject('临时项目', { aliases: ['temp'], dirs: [{ path: 'D:\\x', note: 'n' }] });
@@ -1047,7 +1050,7 @@ console.log('\n=== 21. 表格字段（v8：seq_no / plan_* / owner / *_hours） 
   // v7 老库会被一路升到当前版本（现在包含 v9）；这一节只验 v8 那 6 个列，
   // 版本号跟着 SCHEMA_VERSION 走，别再写死。
   eq('版本升到当前版本', v8.conn().get("SELECT value FROM meta WHERE key='schema_version'").value, String(SCHEMA_VERSION));
-  eq('SCHEMA_VERSION 就是 10', SCHEMA_VERSION, 10);
+  eq('SCHEMA_VERSION 就是 11', SCHEMA_VERSION, 11);
   eq('迁移不动任务条数', Number(v8.conn().get('SELECT COUNT(*) AS c FROM tasks').c), totalBefore);
 
   // ---- 21.2 老任务的 seq_no 回填 ----
@@ -1230,7 +1233,7 @@ console.log('\n=== 22. Agent Session（v9） ===');
   ok('agent_sessions 表回来了', !!v9.conn().get("SELECT name FROM sqlite_master WHERE type='table' AND name='agent_sessions'"));
   ok('session_turns 表回来了', !!v9.conn().get("SELECT name FROM sqlite_master WHERE type='table' AND name='session_turns'"));
   ok('projects 三个列回来了', ['default_agent', 'default_model', 'archived_at'].every((c) => cols('projects').includes(c)));
-  eq('SCHEMA_VERSION 就是 10', SCHEMA_VERSION, 10);
+  eq('SCHEMA_VERSION 就是 11', SCHEMA_VERSION, 11);
   v9.close();
 
   // 22.2 项目默认 Agent / 模型与归档
@@ -1378,8 +1381,56 @@ console.log('\n=== 24. 任务上下文种子（v10） ===');
   core.remove(host.id);
 }
 
+console.log('\n=== 25. 需求查证（v11） ===');
+{
+  // v10 → v11：加 verifications 表
+  core.conn().exec('DROP TABLE IF EXISTS verifications');
+  core.conn().run("UPDATE meta SET value='10' WHERE key='schema_version'");
+  const v11 = createCore(tmp);
+  v11.init();
+  const tables = v11.conn().all("SELECT name FROM sqlite_master WHERE type='table'").map((x) => x.name);
+  ok('verifications 表回来了', tables.includes('verifications'));
+  const taskCols = v11.conn().all('PRAGMA table_info(tasks)').map((x) => x.name);
+  ok('brief_source 回来了', taskCols.includes('brief_source'));
+  eq('版本升到当前版本', v11.conn().get("SELECT value FROM meta WHERE key='schema_version'").value, String(SCHEMA_VERSION));
+  v11.close();
+
+  const t = core.add({ title: '查证测试任务', project: 'Cabinet', category: '开发' });
+  const first = core.ensureVerification({ taskId: t.id, requirementHash: 'hash-a' });
+  eq('新建是 pending', first.state, 'pending');
+  eq('findings 有四个空数组', Object.keys(first.findings).sort(), ['facts', 'questions', 'suggestions', 'unverified']);
+  const running = core.markVerificationRunning(first.id, {
+    model: 'fake/model', sessionId: 'ses_fake', eventsFile: 'verifications/x/events.jsonl'
+  });
+  eq('状态 running', running.state, 'running');
+  ok('started_at 已填', !!running.started_at);
+  const done = core.finishVerification(first.id, {
+    state: 'done',
+    findings: { facts: [{ claim: '有调度', path: 'src/a.py', line: 12 }], suggestions: [], questions: [], unverified: [] },
+    rawText: '{"facts":[]}',
+    model: 'fake/model',
+    sessionId: 'ses_fake',
+    snapshotMeta: { files: 1 }
+  });
+  eq('状态 done', done.state, 'done');
+  eq('事实落库', done.findings.facts[0].path, 'src/a.py');
+  eq('latest 取到同一条', core.latestVerification(t.id, 'hash-a').id, first.id);
+  eq('同版本不重复排队', core.ensureVerification({ taskId: t.id, requirementHash: 'hash-a' }).id, first.id);
+  const second = core.ensureVerification({ taskId: t.id, requirementHash: 'hash-a', force: true });
+  ok('force 产生新记录', second.id !== first.id);
+  eq('旧记录仍可查', core.getVerification(first.id).state, 'done');
+  eq('历史列表保留两条', core.listVerifications(t.id, 10).length, 2);
+  const open = core.ensureVerification({ taskId: t.id, requirementHash: 'hash-open' });
+  core.markVerificationRunning(open.id);
+  eq('重启前是 running', core.getVerification(open.id).state, 'running');
+  ok('恢复未完成查证（含未跑的 pending）', core.recoverOpenVerifications() >= 1);
+  eq('不能留成 running', core.getVerification(open.id).state, 'failed');
+  ok('恢复原因可读', /重启/.test(core.getVerification(open.id).error));
+  core.remove(t.id);
+}
+
 // Windows 上 SQLite 文件被打开时 rmSync 会 EPERM。第 1 节建的 core
-// 一直用到第 24 节，最后统一关掉再删临时目录。
+// 一直用到最后一节，最后统一关掉再删临时目录。
 core.close();
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log('\n────────────────────────');
