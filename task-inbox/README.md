@@ -688,11 +688,9 @@ node style-audit.mjs        # 界面样式规范
 ## 下一步
 
 **1A 已完成**：OpenCode 持久 Session、Turn 记录、重启恢复、项目默认 Agent / 模型。
-下一步按 [ROADMAP.md](../ROADMAP.md) 的 **1B 摘要与证据 → 1C 双向交接** 推进；
-具体问题清单和验收记录见 [ISSUES.md](ISSUES.md)。
+下一步按[产品路线图](../ROADMAP.md)推进。1B 在任务详情提供协作动态和按角色整理的证据材料。1C 验证 OpenCode → Codex → 原 OpenCode 的双向交接，并在同一任务内用决策卡确认和手动继续。阶段 2 汇总全局「待你决策」，按授权续办。具体缺陷和验收记录见 [ISSUES.md](ISSUES.md)。
 
-1A 的已知限制：只有 OpenCode 一个 Adapter、Agent 会话不支持图片/文件附件、
-不做自动选下游和自动路由 —— 这些不影响单 Agent 连续对话，但要等 1B/1C 再补。
+1A 的持久执行适配器目前为 OpenCode，Agent 会话的输入为文本。1C 由用户选择接收会话和确认投递，阶段 2 按明确授权的规则推进。
 
 ---
 
