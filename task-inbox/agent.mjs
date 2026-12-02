@@ -69,6 +69,37 @@ export function createAgentRunner(opts = {}) {
 
   // turnId -> { turnId, sessionId, controller, timedOut, done }
   const running = new Map();
+  // 已核对过项目目录的 Session。OpenCode 的 session.directory 在创建时固定，
+  // 改 PWD 不会迁移旧会话；旧会话必须在发消息前拦下来。
+  const verifiedDirs = new Set();
+
+  async function assertSessionDirectory(adapter, session) {
+    if (!adapter || typeof adapter.exportSession !== 'function') return;
+    if (!session || !session.external_session_id) return;
+    const key = session.id + '|' + session.external_session_id;
+    if (verifiedDirs.has(key)) return;
+    let info;
+    try {
+      info = await adapter.exportSession({ session });
+    } catch {
+      // 导出失败可能只是会话还没落盘；不阻断，等下一轮再核对。
+      return;
+    }
+    if (!info || !info.directory) return;
+    const norm = (p) => {
+      const s = path.resolve(p).replace(/\\/g, '/');
+      return process.platform === 'win32' ? s.toLowerCase() : s;
+    };
+    const want = norm(session.working_directory);
+    const got = norm(info.directory);
+    if (got !== want) {
+      throw new Error(
+        '这个 Agent 会话创建在「' + got + '」，不在当前工作目录「' + want + '」。'
+        + '请先删除这个会话，再重新挂载；继续运行会读错项目。'
+      );
+    }
+    verifiedDirs.add(key);
+  }
 
   function adapterFor(agent) {
     return adapters.find((a) => a.kind === agent) || null;
@@ -175,6 +206,11 @@ export function createAgentRunner(opts = {}) {
 
         const ensured = await adapter.ensureSession({ session });
         core.bindExternalSession(sessionId, ensured.externalSessionId);
+        // 新建的会话这一轮还没落盘，等下一轮再核对；已有会话必须先核对，
+        // 防止「会话在 Cabinet、工作目录写 novartis」继续跑。
+        if (!ensured.created) {
+          await assertSessionDirectory(adapter, core.getSession(sessionId));
+        }
         core.markTurnRunning(turn.id, { eventsFile });
 
         // 不要 unref：超时计时器本身就是「这一轮还在跑」的最后一个句柄。

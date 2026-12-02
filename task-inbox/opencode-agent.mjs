@@ -76,6 +76,9 @@ export function summarizeExport(json) {
   return {
     outcome: info.outcome || null,
     status,
+    // 会话创建时所属的项目目录。用来防止把「Cabinet 项目下创建、工作目录
+    // 却写 novartis」的会话继续拿来跑（PWD 修复只对新建会话生效）。
+    directory: info.directory || null,
     lastText,
     messageCount: messages.length,
     messages
@@ -110,6 +113,30 @@ function killTree(child) {
 function baseCommand(opts = {}) {
   if (opts.command) return { command: opts.command, args: opts.args || [] };
   return resolveCliBin('opencode');
+}
+
+/**
+ * 拼 `opencode run` 参数。
+ *
+ * 写模式保持原来的 `--auto`；只读模式不能加 `--auto`，而是：
+ *   --standalone  私有 server，确保 OPENCODE_CONFIG 的只读 Agent 真的生效
+ *   --agent       只放行 read/glob/grep 的专用 Agent
+ *   --archived    分析会话不挤进正常会话列表
+ *
+ * `--standalone` 是实测出来的：不加它时 CLI 连的是后台共享 server，
+ * 环境里的 OPENCODE_CONFIG 不会被加载，专用 Agent 会直接「不存在」。
+ */
+export function buildOpenCodeRunArgs({ session, baseArgs = [], readOnlyAgent = 'cabinet-readonly' } = {}) {
+  if (!session || !session.external_session_id) throw new Error('会话还没绑定外部 Session ID');
+  const args = [...baseArgs, 'run', '--format', 'json'];
+  if (session.read_only) {
+    args.push('--standalone', '--archived', '--agent', readOnlyAgent);
+  } else {
+    args.push('--auto');
+  }
+  args.push('--session', session.external_session_id);
+  if (session.model) args.push('--model', session.model);
+  return args;
 }
 
 export function createOpenCodeAdapter(opts = {}) {
@@ -152,16 +179,27 @@ export function createOpenCodeAdapter(opts = {}) {
     }
     if (!session.working_directory) throw new Error('会话没有工作目录');
 
-    const args = [
-      ...base.args,
-      'run', '--format', 'json', '--auto',
-      '--session', session.external_session_id
-    ];
-    if (session.model) args.push('--model', session.model);
+    const args = buildOpenCodeRunArgs({
+      session, baseArgs: base.args, readOnlyAgent: opts.readOnlyAgent
+    });
+    const configPath = session.readonly_config || opts.readOnlyConfig || '';
+    if (session.read_only && !configPath) {
+      throw new Error('只读会话缺少 OpenCode 权限配置');
+    }
+    // OpenCode 判定项目位置时看 PWD，不是 spawn 的 cwd。只设置 cwd 时，
+    // Electron/Node 进程继承的 PWD 仍是 Cabinet 仓库，Normal Agent 会话
+    // 会被创建到 Cabinet 项目下，哪怕工作目录写的是 novartis（已实测）。
+    // 所以所有 Session 都必须把 PWD 指到它自己的工作目录；只读模式再加
+    // 专用权限配置。
+    const runEnv = {
+      ...env,
+      PWD: session.working_directory,
+      ...(session.read_only ? { OPENCODE_CONFIG: configPath } : {})
+    };
 
     const child = spawn(base.command, args, {
       cwd: session.working_directory,
-      env,
+      env: runEnv,
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe']
     });
@@ -264,10 +302,17 @@ export function createOpenCodeAdapter(opts = {}) {
       throw new Error('会话还没绑定外部 Session ID');
     }
     const args = [...base.args, 'session', 'export', session.external_session_id];
+    if (session.read_only) args.unshift('--standalone');
+    const configPath = session.readonly_config || opts.readOnlyConfig || '';
+    const runEnv = {
+      ...env,
+      PWD: session.working_directory,
+      ...(session.read_only && configPath ? { OPENCODE_CONFIG: configPath } : {})
+    };
     const out = await new Promise((resolve, reject) => {
       execFile(base.command, args, {
         cwd: session.working_directory,
-        env,
+        env: runEnv,
         windowsHide: true,
         maxBuffer: 32 * 1024 * 1024,
         timeout: exportTimeoutMs,
