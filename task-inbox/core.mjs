@@ -12,8 +12,11 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 
 import { openSqlite, applySchema, migrateFromJson } from './storage.mjs';
+import { ROLES, ROLE_PROMPTS, buildDecisionMaterial } from './collaboration.mjs';
 
 export const STATUSES = ['todo', 'doing', 'done'];
 export const PRIORITIES = ['p0', 'p1', 'p2', 'p3', 'p4'];
@@ -33,7 +36,8 @@ export const AGENT_TYPES = ['opencode', 'codex'];
 export const SESSION_STATUSES = ['idle', 'busy', 'unavailable', 'unknown'];
 export const TURN_STATUSES = ['queued', 'running', 'completed', 'failed', 'interrupted', 'unknown'];
 // 1B：需求查证。partial = 查到了，但模型输出没能完整解析成三类结构。
-export const VERIFICATION_STATES = ['pending', 'running', 'done', 'partial', 'failed'];
+export const VERIFICATION_STATES = ['pending', 'running', 'done', 'partial', 'failed', 'superseded', 'cancelled'];
+export const DECISION_STATUSES = ['pending', 'needs_evidence', 'deferred', 'resolved', 'superseded', 'cancelled'];
 
 export const PRIORITY_LABEL = {
   p0: 'P0 阻塞', p1: 'P1 紧急', p2: 'P2 常规', p3: 'P3 低', p4: 'P4 待定'
@@ -238,6 +242,11 @@ export function createCore(dataDir) {
       // 阶段 1A：新卡挂会话时继承这两个默认值；NULL = 用 Agent 自己的默认
       default_agent: r.default_agent ?? null,
       default_model: r.default_model ?? null,
+      // 1B-0：显式查证授权。老项目默认关闭，配置路径不等于授权。
+      verify_enabled: Number(r.verify_enabled || 0) === 1,
+      verify_model: r.verify_model ?? null,
+      verify_dirs: parseJson(r.verify_dirs, []),
+      verify_authorized_at: r.verify_authorized_at ?? null,
       // NULL = 未归档。归档项目不出现在侧栏和下拉里，但历史任务仍能显示项目名
       archived_at: r.archived_at ?? null,
       // 前端不该把「默认」这个字符串写死两遍，语义从接口里给
@@ -273,6 +282,13 @@ export function createCore(dataDir) {
       dev_ready: Number(r.dev_ready ?? 1) !== 0,
       // 初判说「还缺这些」。存 JSON 数组，读出来就是数组，前端直接渲染成列表
       dev_gaps: normalizeGaps(parseJson(r.dev_gaps, [])),
+      dev_ready_source: r.dev_ready_source || '',
+      dev_ready_at: r.dev_ready_at || null,
+      verify_blocked: Number(r.verify_blocked || 0) === 1,
+      runtime_state: r.runtime_state || 'active',
+      runtime_note: r.runtime_note || '',
+      runtime_updated_at: r.runtime_updated_at || null,
+      auto_review_session_id: r.auto_review_session_id || null,
       archived_at: r.archived_at ?? null,
       // 被合并进的卡片 id。非空 = 这张卡是历史记录，只读、不进看板
       merged_into: r.merged_into ?? null,
@@ -335,6 +351,7 @@ export function createCore(dataDir) {
       status: r.status,
       // 任务上下文是否已经随某一轮发过；空 = 下一条消息要补一次
       context_seeded_at: r.context_seeded_at ?? null,
+      context_version: Number(r.context_version || 0),
       created_at: r.created_at,
       updated_at: r.updated_at
     };
@@ -346,6 +363,10 @@ export function createCore(dataDir) {
         user_text: r.last_turn_user_text || '',
         result_text: r.last_turn_result_text || '',
         error: r.last_turn_error || '',
+        summary: r.last_turn_summary || '',
+        summary_state: r.last_turn_summary_state || 'off',
+        summary_error: r.last_turn_summary_error || '',
+        summary_at: r.last_turn_summary_at ?? null,
         started_at: r.last_turn_started_at ?? null,
         ended_at: r.last_turn_ended_at ?? null
       } : null;
@@ -366,6 +387,11 @@ export function createCore(dataDir) {
       events_file: r.events_file ?? null,
       external_ref: r.external_ref ?? null,
       exit_code: r.exit_code === null || r.exit_code === undefined ? null : Number(r.exit_code),
+      summary: r.summary || '',
+      summary_state: r.summary_state || 'off',
+      summary_error: r.summary_error || '',
+      summary_model: r.summary_model || '',
+      summary_at: r.summary_at ?? null,
       started_at: r.started_at ?? null,
       ended_at: r.ended_at ?? null,
       created_at: r.created_at,
@@ -667,6 +693,7 @@ export function createCore(dataDir) {
     }
 
     ensureDefaultProject();
+    ensureRolePrompts();
     const revived = reviveStuckPending();
     // 注意：Turn 恢复**不在这里做**。core.init() 也会被 `cli.mjs init` 调用，
     // 如果 CLI 在服务还在跑时执行 init，会把别人正在跑的 Turn 全标成 unknown，
@@ -735,16 +762,23 @@ export function createCore(dataDir) {
       name: n,
       aliases: Array.isArray(opts.aliases) ? opts.aliases.map(String).filter(Boolean) : [],
       dirs: Array.isArray(opts.dirs) ? opts.dirs.map(normalizeDir).filter((x) => x.path) : [],
+      // 新项目默认不授权查证；必须在项目设置里显式开启。
+      verify_enabled: 0,
+      verify_model: null,
+      verify_dirs: [],
+      verify_authorized_at: null,
       // 新项目排到最后，不能插到「默认」前面 —— 那个位置是收件筐的
       sort_order: nextSortOrder(),
       created_at: nowIso(),
       updated_at: nowIso()
     };
     d.run(
-      `INSERT INTO projects (id, name, aliases, dirs, sort_order, created_at, updated_at)
-       VALUES (?,?,?,?,?,?,?)`,
+      `INSERT INTO projects (id, name, aliases, dirs, sort_order, created_at, updated_at,
+         verify_enabled, verify_model, verify_dirs, verify_authorized_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
       [proj.id, proj.name, JSON.stringify(proj.aliases), JSON.stringify(proj.dirs),
-        proj.sort_order, proj.created_at, proj.updated_at]
+        proj.sort_order, proj.created_at, proj.updated_at,
+        0, null, '[]', null]
     );
     return proj;
   }
@@ -785,6 +819,45 @@ export function createCore(dataDir) {
       const m = fields.default_model === null ? '' : String(fields.default_model).trim();
       next.default_model = m || null;
     }
+
+    // 1B-0：查证授权只能显式开启；目录范围必须是项目源目录的子集。
+    const authBefore = JSON.stringify({
+      enabled: !!cur.verify_enabled,
+      model: cur.verify_model || '',
+      dirs: cur.verify_dirs || [],
+      projectDirs: (cur.dirs || []).map((d) => d.path)
+    });
+    if (fields.verify_enabled !== undefined) next.verify_enabled = !!fields.verify_enabled;
+    if (fields.verify_model !== undefined) {
+      const m = fields.verify_model === null ? '' : String(fields.verify_model).trim();
+      next.verify_model = m || null;
+    }
+    if (fields.verify_dirs !== undefined) {
+      const wanted = (fields.verify_dirs || []).map(String).map((x) => x.trim()).filter(Boolean);
+      const allowed = new Set((next.dirs || []).map((d) => d.path));
+      const bad = wanted.filter((p) => !allowed.has(p));
+      if (bad.length) throw new Error('查证目录必须是项目源目录的子集: ' + bad.join('、'));
+      next.verify_dirs = wanted;
+    }
+    if (next.verify_enabled) {
+      // 开启时如果没显式给目录，就用当前全部源目录；这是「明确范围」，
+      // 不是空授权。目录后来变了会在下面重新核对。
+      if (!next.verify_dirs || !next.verify_dirs.length) {
+        next.verify_dirs = (next.dirs || []).map((d) => d.path).filter(Boolean);
+      }
+      const allowed = new Set((next.dirs || []).map((d) => d.path));
+      next.verify_dirs = (next.verify_dirs || []).filter((p) => allowed.has(p));
+      if (!next.verify_dirs.length) throw new Error('开启查证至少需要一个项目源目录');
+      const authAfter = JSON.stringify({
+        enabled: !!next.verify_enabled,
+        model: next.verify_model || '',
+        dirs: next.verify_dirs || [],
+        projectDirs: (next.dirs || []).map((d) => d.path)
+      });
+      if (authAfter !== authBefore || !next.verify_authorized_at) next.verify_authorized_at = nowIso();
+    } else if (fields.verify_enabled === false) {
+      next.verify_authorized_at = null;
+    }
     if (fields.archived_at !== undefined) {
       if (fields.archived_at === null) {
         next.archived_at = null;
@@ -808,10 +881,13 @@ export function createCore(dataDir) {
       d.run(
         `UPDATE projects
             SET name = ?, aliases = ?, dirs = ?, default_agent = ?, default_model = ?,
-                archived_at = ?, updated_at = ?
+                archived_at = ?, verify_enabled = ?, verify_model = ?, verify_dirs = ?,
+                verify_authorized_at = ?, updated_at = ?
           WHERE id = ?`,
         [next.name, JSON.stringify(next.aliases), JSON.stringify(next.dirs),
           next.default_agent ?? null, next.default_model ?? null, next.archived_at ?? null,
+          next.verify_enabled ? 1 : 0, next.verify_model ?? null,
+          JSON.stringify(next.verify_dirs || []), next.verify_authorized_at ?? null,
           next.updated_at, id]
       );
       // 任务上的冗余项目名跟着改，保持「外部直接读」的那个便利
@@ -1164,7 +1240,8 @@ export function createCore(dataDir) {
 
   const PATCHABLE = [
     'title', 'kind', 'project', 'project_id', 'category', 'priority', 'note', 'claimed_by',
-    'classify_state', 'classify_reason', 'classify_model'
+    'classify_state', 'classify_reason', 'classify_model', 'dev_ready_source', 'dev_ready_at',
+    'verify_blocked', 'auto_review_session_id'
     // v8 那五个（owner / estimate_hours / actual_hours / plan_start_at /
     // plan_end_at）**不在这条循环里** —— 它们要归一化，见下面那段。
     // seq_no 也**不在**：它是身份，改它等于把「这是第 7 条需求」改成别人。
@@ -1250,6 +1327,17 @@ export function createCore(dataDir) {
     if (fields.dev_ready !== undefined) {
       sets.push('dev_ready = ?');
       args.push(fields.dev_ready ? 1 : 0);
+      // 显式改 dev_ready 但没有说明来源时，按用户决定记；分类器会显式传 classify。
+      if (fields.dev_ready_source === undefined) {
+        sets.push('dev_ready_source = ?');
+        args.push('user');
+        sets.push('dev_ready_at = ?');
+        args.push(nowIso());
+      }
+    }
+    if (fields.verify_blocked !== undefined) {
+      sets.push('verify_blocked = ?');
+      args.push(fields.verify_blocked ? 1 : 0);
     }
     // dev_gaps 跟着 dev_ready 走：说「不够开发」就得同时说清楚缺什么。
     // 反过来单独改 gaps 也允许 —— 用户手写「还缺这些」是有意义的。
@@ -1915,6 +2003,21 @@ export function createCore(dataDir) {
     return removed;
   }
 
+  function removeDataFile(rel) {
+    if (!rel) return 0;
+    let abs;
+    try { abs = artifactAbs(rel); } catch { return 0; }
+    try { fs.unlinkSync(abs); } catch (e) { if (e.code !== 'ENOENT') console.warn('[task-inbox] 证据文件没删掉 ' + rel + '：' + e.message); }
+    // 只清理空目录，不越过 dataDir；verifications/<id>/ 这种目录顺手收掉。
+    let dir = path.dirname(abs);
+    const root = path.resolve(dataDir);
+    while (dir.startsWith(root + path.sep)) {
+      try { if (fs.readdirSync(dir).length) break; fs.rmdirSync(dir); } catch { break; }
+      dir = path.dirname(dir);
+    }
+    return 1;
+  }
+
   function remove(id) {
     const d = conn();
     const t = requireTask(id);
@@ -1945,6 +2048,7 @@ export function createCore(dataDir) {
         WHERE s.task_id = ? AND t.events_file IS NOT NULL`,
       [id]
     ).map((r) => r.events_file).filter(Boolean);
+    const artifactPaths = d.all('SELECT path FROM artifacts WHERE task_id = ?', [id]).map((r) => r.path);
 
     // messages / links 靠 ON DELETE CASCADE 一并清掉。
     // 但 merged_into 是个普通 TEXT 列（没有外键），删掉被合并的旧卡之后
@@ -1987,8 +2091,9 @@ export function createCore(dataDir) {
     }
 
     const removedTurnFiles = removeEventFiles(turnFiles);
+    const removedArtifacts = artifactPaths.map((p) => removeDataFile(p)).reduce((a, b) => a + b, 0);
 
-    return { ...t, removedFiles: removed, removedTurnFiles };
+    return { ...t, removedFiles: removed, removedTurnFiles, removedArtifacts };
   }
 
   // ---------- 聊天消息 ----------
@@ -2085,6 +2190,10 @@ export function createCore(dataDir) {
            lt.user_text     AS last_turn_user_text,
            lt.result_text   AS last_turn_result_text,
            lt.error         AS last_turn_error,
+           lt.summary       AS last_turn_summary,
+           lt.summary_state AS last_turn_summary_state,
+           lt.summary_error AS last_turn_summary_error,
+           lt.summary_at    AS last_turn_summary_at,
            lt.started_at    AS last_turn_started_at,
            lt.ended_at      AS last_turn_ended_at,
            (SELECT COUNT(*) FROM session_turns t WHERE t.session_id = s.id) AS turn_count
@@ -2235,13 +2344,30 @@ export function createCore(dataDir) {
    * 标记任务上下文已经随某一轮发出。只用时间戳，不存正文 ——
    * 正文可以从当前任务卡重建；这里只回答「下一条消息还要不要补上下文」。
    */
-  function markContextSeeded(sessionId) {
+  function markContextSeeded(sessionId, version = 0) {
     const d = conn();
     requireSession(sessionId);
     const now = nowIso();
-    d.run('UPDATE agent_sessions SET context_seeded_at = ?, updated_at = ? WHERE id = ?',
-      [now, now, sessionId]);
+    const v = Number.isInteger(Number(version)) && Number(version) >= 0 ? Number(version) : 0;
+    d.run('UPDATE agent_sessions SET context_seeded_at = ?, context_version = ?, updated_at = ? WHERE id = ?',
+      [now, v, now, sessionId]);
     return getSession(sessionId);
+  }
+
+  function setTurnSummary(turnId, fields = {}) {
+    const d = conn();
+    requireTurn(turnId);
+    const allowed = ['off', 'pending', 'running', 'done', 'failed'];
+    const state = allowed.includes(fields.state) ? fields.state : 'off';
+    const sets = ['summary_state = ?'];
+    const args = [state];
+    if (fields.summary !== undefined) { sets.push('summary = ?'); args.push(String(fields.summary || '').slice(0, 20000)); }
+    if (fields.error !== undefined) { sets.push('summary_error = ?'); args.push(String(fields.error || '').slice(0, 2000)); }
+    if (fields.model !== undefined) { sets.push('summary_model = ?'); args.push(String(fields.model || '')); }
+    sets.push('summary_at = ?'); args.push(nowIso());
+    args.push(turnId);
+    d.run('UPDATE session_turns SET ' + sets.join(', ') + ' WHERE id = ?', args);
+    return getTurn(turnId);
   }
 
   /**
@@ -2256,8 +2382,21 @@ export function createCore(dataDir) {
       'SELECT events_file FROM session_turns WHERE session_id = ? AND events_file IS NOT NULL',
       [id]
     ).map((r) => r.events_file).filter(Boolean);
-    d.run('DELETE FROM agent_sessions WHERE id = ?', [id]);   // turns 走 CASCADE
-    return { removed: s, removedTurnFiles: removeEventFiles(files) };
+    const turnIds = d.all('SELECT id FROM session_turns WHERE session_id = ?', [id]).map((r) => r.id);
+    const artifactPaths = turnIds.length
+      ? d.all('SELECT path FROM artifacts WHERE source_kind = ? AND source_id IN ('
+        + turnIds.map(() => '?').join(',') + ')', ['turn', ...turnIds]).map((r) => r.path)
+      : [];
+    d.tx(() => {
+      if (turnIds.length) {
+        d.run('DELETE FROM artifacts WHERE source_kind = ? AND source_id IN ('
+          + turnIds.map(() => '?').join(',') + ')', ['turn', ...turnIds]);
+      }
+      d.run('DELETE FROM agent_sessions WHERE id = ?', [id]);   // turns 走 CASCADE
+    });
+    const removedTurnFiles = removeEventFiles(files);
+    const removedArtifacts = artifactPaths.map((p) => removeDataFile(p)).reduce((a, b) => a + b, 0);
+    return { removed: s, removedTurnFiles, removedArtifacts };
   }
 
   function startTurn(sessionId, userText) {
@@ -2345,6 +2484,14 @@ export function createCore(dataDir) {
     try {
       const session = getSession(cur.session_id);
       const task = session ? getTask(session.task_id) : null;
+      // 原始事件是这一轮的第一份证据；文件已由 Runner 落盘后再登记。
+      const turnEventsAbs = cur.events_file ? path.resolve(dataDir, cur.events_file) : '';
+      if (session && cur.events_file && fs.existsSync(turnEventsAbs)) {
+        addArtifact({
+          taskId: session.task_id, sourceKind: 'turn', sourceId: turnId,
+          kind: 'events', path: cur.events_file, mediaType: 'application/x-ndjson'
+        });
+      }
       emitTurnFinished({ turn: finished, session, task });
     } catch (e) {
       console.warn('[task-inbox] Turn 事件组装失败：' + e.message);
@@ -2413,6 +2560,12 @@ export function createCore(dataDir) {
    */
   function recoverOpenTurns() {
     const d = conn();
+    // 摘要也可能死在半途；重启后标 failed，保留原始结果并允许重试。
+    d.run(
+      `UPDATE session_turns SET summary_state = 'failed', summary_error = ?
+        WHERE summary_state IN ('pending','running')`,
+      ['Cabinet 重启，摘要待重试']
+    );
     const rows = d.all("SELECT id, session_id FROM session_turns WHERE status IN ('queued','running')");
     if (!rows.length) return 0;
     const now = nowIso();
@@ -2450,14 +2603,25 @@ export function createCore(dataDir) {
       id: r.id,
       task_id: r.task_id,
       requirement_hash: r.requirement_hash,
+      snapshot_hash: r.snapshot_hash || '',
+      source_hash: r.source_hash || '',
+      authorization_hash: r.authorization_hash || '',
+      authorization: parseJson(r.authorization, {}) || {},
+      requested_by: r.requested_by || 'auto',
       state: r.state,
       findings,
+      execution: parseJson(r.execution, {}) || {},
+      checks: parseJson(r.checks, {}) || {},
       raw_text: r.raw_text || '',
       error: r.error || '',
       model: r.model || '',
       session_id: r.session_id ?? null,
       events_file: r.events_file ?? null,
       snapshot_meta: parseJson(r.snapshot_meta, {}) || {},
+      user_decision: r.user_decision || '',
+      decision_note: r.decision_note || '',
+      decided_at: r.decided_at ?? null,
+      superseded_at: r.superseded_at ?? null,
       created_at: r.created_at,
       started_at: r.started_at ?? null,
       finished_at: r.finished_at ?? null
@@ -2482,6 +2646,38 @@ export function createCore(dataDir) {
     return rowToVerification(row);
   }
 
+  /**
+   * 只有「需求 + 快照来源 + 授权」都对得上、且未被 superseded 的结果才算当前有效。
+   * 用于 Brief、任务详情和开工判断；历史结果仍可通过 listVerifications 回查。
+   */
+  function latestValidVerification(taskId, match = {}) {
+    if (!taskId) return null;
+    const d = conn();
+    const where = ["task_id = ?", "state IN ('done','partial')", 'superseded_at IS NULL'];
+    const args = [taskId];
+    if (match.requirementHash) { where.push('requirement_hash = ?'); args.push(String(match.requirementHash)); }
+    if (match.sourceHash) { where.push('source_hash = ?'); args.push(String(match.sourceHash)); }
+    if (match.authorizationHash) { where.push('authorization_hash = ?'); args.push(String(match.authorizationHash)); }
+    if (match.snapshotHash) { where.push('snapshot_hash = ?'); args.push(String(match.snapshotHash)); }
+    const row = d.get('SELECT * FROM verifications WHERE ' + where.join(' AND ')
+      + ' ORDER BY created_at DESC, rowid DESC LIMIT 1', args);
+    return rowToVerification(row);
+  }
+
+  function latestAnyVerification(taskId, match = {}) {
+    if (!taskId) return null;
+    const d = conn();
+    const where = ['task_id = ?'];
+    const args = [taskId];
+    if (match.requirementHash) { where.push('requirement_hash = ?'); args.push(String(match.requirementHash)); }
+    if (match.sourceHash) { where.push('source_hash = ?'); args.push(String(match.sourceHash)); }
+    if (match.authorizationHash) { where.push('authorization_hash = ?'); args.push(String(match.authorizationHash)); }
+    if (match.snapshotHash) { where.push('snapshot_hash = ?'); args.push(String(match.snapshotHash)); }
+    return rowToVerification(d.get(
+      'SELECT * FROM verifications WHERE ' + where.join(' AND ')
+      + ' ORDER BY created_at DESC, rowid DESC LIMIT 1', args));
+  }
+
   function listVerifications(taskId, limit = 20) {
     if (!taskId) return [];
     const n = Math.max(1, Math.min(100, Number(limit) || 20));
@@ -2500,22 +2696,33 @@ export function createCore(dataDir) {
     requireTask(taskId);
     const hash = String(input.requirementHash || '').trim();
     if (!hash) throw new Error('缺少需求版本 hash');
+    const snapshotHash = String(input.snapshotHash || '').trim();
+    const sourceHash = String(input.sourceHash || '').trim();
+    const authorizationHash = String(input.authorizationHash || '').trim();
     const d = conn();
 
     if (input.force !== true) {
-      const existing = latestVerification(taskId, hash);
-      if (existing && existing.state !== 'failed') return existing;
+      const existing = latestAnyVerification(taskId, {
+        requirementHash: hash, snapshotHash, sourceHash, authorizationHash
+      });
+      if (existing && ['pending', 'running', 'done', 'partial'].includes(existing.state)) {
+        return existing;
+      }
     }
 
     const id = newVerificationId();
     const now = nowIso();
     d.run(
       `INSERT INTO verifications
-         (id, task_id, requirement_hash, state, findings, raw_text, error, model,
-          session_id, events_file, snapshot_meta, created_at, started_at, finished_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      [id, taskId, hash, 'pending', JSON.stringify(emptyFindings()), '', '', '',
-        null, null, '{}', now, null, null]
+         (id, task_id, requirement_hash, snapshot_hash, source_hash, authorization_hash,
+          authorization, requested_by, state, findings, execution, checks, raw_text, error,
+          model, session_id, events_file, snapshot_meta, user_decision, decision_note,
+          decided_at, superseded_at, created_at, started_at, finished_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [id, taskId, hash, snapshotHash, sourceHash, authorizationHash,
+        JSON.stringify(input.authorization || {}), String(input.requestedBy || 'auto'),
+        'pending', JSON.stringify(emptyFindings()), '{}', '{}', '', '',
+        '', null, null, '{}', '', '', null, null, now, null, null]
     );
     return getVerification(id);
   }
@@ -2550,6 +2757,7 @@ export function createCore(dataDir) {
       String(fields.error || '').slice(0, 4000),
       nowIso()
     ];
+    if (state === 'superseded') { sets.push('superseded_at = ?'); args.push(nowIso()); }
     if (fields.model !== undefined) { sets.push('model = ?'); args.push(String(fields.model || '')); }
     if (fields.sessionId !== undefined) { sets.push('session_id = ?'); args.push(fields.sessionId || null); }
     if (fields.eventsFile !== undefined) { sets.push('events_file = ?'); args.push(fields.eventsFile || null); }
@@ -2557,8 +2765,89 @@ export function createCore(dataDir) {
       sets.push('snapshot_meta = ?');
       args.push(JSON.stringify(fields.snapshotMeta || {}));
     }
+    if (fields.execution !== undefined) {
+      sets.push('execution = ?');
+      args.push(JSON.stringify(fields.execution || {}));
+    }
+    if (fields.checks !== undefined) {
+      sets.push('checks = ?');
+      args.push(JSON.stringify(fields.checks || {}));
+    }
+    if (fields.snapshotHash !== undefined) {
+      sets.push('snapshot_hash = ?');
+      args.push(String(fields.snapshotHash || ''));
+    }
+    if (fields.sourceHash !== undefined) {
+      sets.push('source_hash = ?');
+      args.push(String(fields.sourceHash || ''));
+    }
+    if (fields.authorizationHash !== undefined) {
+      sets.push('authorization_hash = ?');
+      args.push(String(fields.authorizationHash || ''));
+    }
     args.push(id);
     conn().run('UPDATE verifications SET ' + sets.join(', ') + ' WHERE id = ?', args);
+    if (state === 'done' || state === 'partial') {
+      const blocked = Array.isArray(fields.findings?.questions) && fields.findings.questions.length
+        && !fields.findings.questions.every((q) => q && q.resolved);
+      conn().run(
+        'UPDATE tasks SET verify_blocked = ?, updated_at = ? WHERE id = ?',
+        [blocked ? 1 : 0, nowIso(), requireVerification(id).task_id]
+      );
+    }
+    try {
+      const v = requireVerification(id);
+      const evAbs = v.events_file ? path.resolve(dataDir, v.events_file) : '';
+      if (evAbs && fs.existsSync(evAbs)) {
+        addArtifact({
+          taskId: v.task_id, sourceKind: 'verification', sourceId: id,
+          kind: 'events', path: v.events_file, mediaType: 'application/x-ndjson'
+        });
+      }
+    } catch (e) {
+      console.warn('[task-inbox] 查证证据登记失败：' + e.message);
+    }
+    return getVerification(id);
+  }
+
+  function setVerificationDecision(id, decision, note = '') {
+    const v = requireVerification(id);
+    if (!['proceed', 'blocked', 'skip'].includes(decision)) throw new Error('非法查证决定: ' + decision);
+    // 只有当前有效的完成/部分完成结果才能改开工状态；撤权、过期、
+    // 失败或仍在跑的旧回包不允许在这里生效。
+    if (!['done', 'partial'].includes(v.state)) {
+      throw new Error('查证结果不是当前有效版本（state=' + v.state + '），不能改动开工状态');
+    }
+    const d = conn();
+    const now = nowIso();
+    const ready = decision === 'blocked' ? 0 : 1;
+    d.tx(() => {
+      d.run(
+        `UPDATE verifications SET user_decision = ?, decision_note = ?, decided_at = ?
+          WHERE id = ?`,
+        [decision, String(note || '').slice(0, 2000), now, id]
+      );
+      d.run(
+        `UPDATE tasks SET dev_ready = ?, dev_ready_source = 'user', dev_ready_at = ?,
+          verify_blocked = ?, updated_at = ? WHERE id = ?`,
+        [ready, now, decision === 'blocked' ? 1 : 0, now, v.task_id]
+      );
+    });
+    return { verification: getVerification(id), task: getTask(v.task_id) };
+  }
+
+  function supersedeVerification(id, reason = '') {
+    const v = requireVerification(id);
+    if (['done', 'partial', 'failed', 'superseded', 'cancelled'].includes(v.state)) {
+      // 只把「仍然当作当前」的状态标成过期；已经终态的保留原状态，
+      // 但 superseded_at 仍记录，便于界面区分。
+    }
+    const now = nowIso();
+    conn().run(
+      `UPDATE verifications SET state = 'superseded', superseded_at = ?, error = ?,
+        finished_at = COALESCE(finished_at, ?) WHERE id = ?`,
+      [now, String(reason || '依据已变化').slice(0, 2000), now, id]
+    );
     return getVerification(id);
   }
 
@@ -2588,6 +2877,1007 @@ export function createCore(dataDir) {
       }
     });
     return rows.length;
+  }
+
+  // ---------- 1B-1：证据与版本化共识 ----------
+
+  function artifactAbs(rel) {
+    const abs = path.resolve(dataDir, String(rel || ''));
+    const root = path.resolve(dataDir) + path.sep;
+    if (!abs.startsWith(root)) throw new Error('证据路径越界');
+    return abs;
+  }
+
+  function rowToArtifact(r) {
+    if (!r) return null;
+    return {
+      id: r.id,
+      task_id: r.task_id,
+      source_kind: r.source_kind,
+      source_id: r.source_id ?? null,
+      kind: r.kind,
+      path: r.path,
+      sha256: r.sha256,
+      bytes: Number(r.bytes || 0),
+      media_type: r.media_type,
+      check_state: r.check_state || 'unchecked',
+      check_note: r.check_note || '',
+      meta: parseJson(r.meta, {}) || {},
+      created_at: r.created_at
+    };
+  }
+
+  function addArtifact(input = {}) {
+    const taskId = String(input.taskId || '').trim();
+    requireTask(taskId);
+    const rel = String(input.path || '').replace(/\\/g, '/').replace(/^\.\//, '');
+    if (!rel) throw new Error('证据缺少路径');
+    const abs = artifactAbs(rel);
+    let buf;
+    try { buf = fs.readFileSync(abs); } catch { throw new Error('证据文件不存在: ' + rel); }
+    const sha256 = crypto.createHash('sha256').update(buf).digest('hex');
+    const id = shortId('art_');
+    const now = nowIso();
+    conn().run(
+      `INSERT OR IGNORE INTO artifacts
+         (id, task_id, source_kind, source_id, kind, path, sha256, bytes, media_type,
+          check_state, check_note, meta, created_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [id, taskId, String(input.sourceKind || 'task'), input.sourceId || null,
+        String(input.kind || 'file'), rel, sha256, buf.length,
+        String(input.mediaType || 'application/octet-stream'),
+        String(input.checkState || 'unchecked'), String(input.checkNote || '').slice(0, 2000),
+        JSON.stringify(input.meta || {}), now]
+    );
+    const row = conn().get(
+      `SELECT * FROM artifacts WHERE task_id = ? AND source_kind = ? AND source_id IS ?
+        AND kind = ? AND path = ?`,
+      [taskId, String(input.sourceKind || 'task'), input.sourceId || null,
+        String(input.kind || 'file'), rel]
+    );
+    return rowToArtifact(row);
+  }
+
+  function captureGitDiff({ taskId, turnId, dir } = {}) {
+    if (!taskId || !turnId || !dir) return null;
+    let buf;
+    try {
+      const inside = execFileSync('git', ['-C', dir, 'rev-parse', '--is-inside-work-tree'], {
+        encoding: 'utf8', windowsHide: true, timeout: 5000,
+        stdio: ['ignore', 'pipe', 'ignore']
+      }).trim();
+      if (inside !== 'true') return null;
+      buf = execFileSync('git', ['-C', dir, 'diff', '--binary'], {
+        encoding: 'buffer', windowsHide: true, maxBuffer: 32 * 1024 * 1024, timeout: 15000
+      });
+    } catch { return null; }
+    if (!buf || !buf.length) return null;
+    const rel = 'artifacts/' + turnId + '.diff';
+    const abs = path.join(dataDir, ...rel.split('/'));
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, buf);
+    return addArtifact({
+      taskId, sourceKind: 'turn', sourceId: turnId, kind: 'diff',
+      path: rel, mediaType: 'text/x-diff', checkState: 'checked',
+      meta: { source: 'git', turn_id: turnId }
+    });
+  }
+
+  /**
+  * 登记一次真实测试执行：命令、退出码和日志与被测 Diff 绑定。
+  * 不是模型的“我测过了”，而是调用方实际执行后提交的结果。
+  */
+  function recordTestEvidence(input = {}) {
+    const taskId = String(input.taskId || '').trim();
+    requireTask(taskId);
+    const command = String(input.command || '').trim();
+    if (!command) throw new Error('测试证据缺少命令');
+    const exitCode = typeof input.exitCode === 'string' && input.exitCode.trim()
+      ? Number(input.exitCode) : input.exitCode;
+    if (!Number.isInteger(exitCode) || exitCode < 0 || exitCode > 255) {
+      throw new Error('测试证据缺少有效退出码');
+    }
+    let diff = null;
+    if (input.diffArtifactId) {
+      diff = getArtifact(String(input.diffArtifactId));
+      if (!diff) throw new Error('指定的 Diff 证据不存在');
+    } else {
+      diff = listArtifacts(taskId, 200).find((a) => a.kind === 'diff' && a.check_state === 'checked') || null;
+    }
+    if (!diff || diff.task_id !== taskId || diff.kind !== 'diff' || diff.check_state !== 'checked') {
+      throw new Error('测试证据必须绑定当前已核验的 Diff');
+    }
+    const content = String(input.log || input.content || '');
+    const rel = 'artifacts/test-evidence-' + Date.now().toString(36) + '-'
+      + crypto.randomBytes(4).toString('hex') + '.log';
+    const abs = path.join(dataDir, ...rel.split('/'));
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, content.slice(0, 100000), 'utf8');
+    return addArtifact({
+      taskId, sourceKind: 'test', sourceId: diff.id, kind: 'test', path: rel,
+      mediaType: 'text/plain', checkState: 'checked', checkNote: String(input.note || ''),
+      meta: {
+        command, exitCode,
+        diff_id: diff.id, diff_sha256: diff.sha256,
+        requirement_hash: String(input.requirementHash || ''),
+        recorded_at: nowIso()
+      }
+    });
+  }
+
+  function getArtifact(id) {
+    if (!id) return null;
+    return rowToArtifact(conn().get('SELECT * FROM artifacts WHERE id = ?', [id]));
+  }
+
+  function artifactPath(id) {
+    const a = getArtifact(id);
+    if (!a) throw new Error('证据不存在: ' + id);
+    return artifactAbs(a.path);
+  }
+
+  function listArtifacts(taskId, opts = {}) {
+    if (!taskId) return [];
+    const where = ['task_id = ?'];
+    const args = [taskId];
+    if (opts.sourceKind) { where.push('source_kind = ?'); args.push(String(opts.sourceKind)); }
+    if (opts.sourceId) { where.push('source_id = ?'); args.push(String(opts.sourceId)); }
+    const limit = Math.max(1, Math.min(200, Number(opts.limit) || 100));
+    args.push(limit);
+    return conn().all(
+      'SELECT * FROM artifacts WHERE ' + where.join(' AND ')
+      + ' ORDER BY created_at DESC, rowid DESC LIMIT ?', args
+    ).map(rowToArtifact);
+  }
+
+  function deleteArtifact(id) {
+    const a = getArtifact(id);
+    if (!a) return { removed: null };
+    const d = conn();
+    d.run('DELETE FROM artifacts WHERE id = ?', [id]);
+    const still = d.get('SELECT COUNT(*) AS c FROM artifacts WHERE path = ?', [a.path]);
+    const removedFile = Number(still?.c || 0) === 0 ? removeDataFile(a.path) : 0;
+    return { removed: a, removedFile };
+  }
+
+  function rowToContext(r) {
+    if (!r) return null;
+    return {
+      task_id: r.task_id,
+      version: Number(r.version),
+      requirement_hash: r.requirement_hash || '',
+      body: r.body || '',
+      structured: parseJson(r.structured, {}) || {},
+      source: r.source || 'manual',
+      created_at: r.created_at
+    };
+  }
+
+  function getTaskContext(taskId) {
+    if (!taskId) return null;
+    return rowToContext(conn().get(
+      'SELECT * FROM task_context WHERE task_id = ? ORDER BY version DESC LIMIT 1', [taskId]));
+  }
+
+  function listTaskContext(taskId, limit = 50) {
+    if (!taskId) return [];
+    const n = Math.max(1, Math.min(200, Number(limit) || 50));
+    return conn().all(
+      'SELECT * FROM task_context WHERE task_id = ? ORDER BY version DESC LIMIT ?', [taskId, n]
+    ).map(rowToContext);
+  }
+
+  /**
+   * 追加一个新版本，不改写旧版本。expectedVersion 是调用方看到的当前版本；
+   * 对不上就抛 ECONFLICT，避免两个窗口/两个流程互相覆盖。
+   */
+  function saveTaskContext(taskId, input = {}) {
+    requireTask(taskId);
+    const d = conn();
+    const current = getTaskContext(taskId);
+    const currentVersion = current ? current.version : 0;
+    const expected = input.expectedVersion === undefined ? null : Number(input.expectedVersion);
+    if (expected !== null && (!Number.isInteger(expected) || expected !== currentVersion)) {
+      const err = new Error('共识已被更新（当前 v' + currentVersion + '，你基于 v' + expected + '）');
+      err.code = 'ECONFLICT';
+      throw err;
+    }
+    const version = currentVersion + 1;
+    const body = String(input.body || '').slice(0, 60000);
+    const structured = input.structured && typeof input.structured === 'object'
+      ? input.structured : {};
+    const now = nowIso();
+    d.run(
+      `INSERT INTO task_context
+         (task_id, version, requirement_hash, body, structured, source, created_at)
+       VALUES (?,?,?,?,?,?,?)`,
+      [taskId, version, String(input.requirementHash || ''), body,
+        JSON.stringify(structured), String(input.source || 'manual'), now]
+    );
+    if (!input.skipDecisionSupersede) {
+      supersedeOpenDecisions(taskId, version);
+    }
+    return getTaskContext(taskId);
+  }
+
+  // ---------- 1B-2：协作意图与材料预览 ----------
+
+  function rowToIntent(r) {
+    if (!r) return null;
+    return {
+      id: r.id,
+      task_id: r.task_id,
+      session_id: r.session_id ?? null,
+      turn_id: r.turn_id ?? null,
+      protocol_version: r.protocol_version === null || r.protocol_version === undefined
+        ? null : Number(r.protocol_version),
+      outcome: r.outcome || '',
+      summary: r.summary || '',
+      artifact_refs: parseJson(r.artifact_refs, []) || [],
+      unresolved: parseJson(r.unresolved, []) || [],
+      next_action: parseJson(r.next_action, {}) || {},
+      raw_text: r.raw_text || '',
+      state: r.state || 'invalid',
+      errors: parseJson(r.errors, []) || [],
+      created_at: r.created_at
+    };
+  }
+
+  function addCollaborationIntent(input = {}) {
+    const taskId = String(input.taskId || '').trim();
+    requireTask(taskId);
+    const id = shortId('ci_');
+    const now = nowIso();
+    conn().run(
+      `INSERT INTO collaboration_intents
+         (id, task_id, session_id, turn_id, protocol_version, outcome, summary,
+          artifact_refs, unresolved, next_action, raw_text, state, errors, created_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [id, taskId, input.sessionId || null, input.turnId || null,
+        input.protocolVersion === undefined ? null : Number(input.protocolVersion),
+        String(input.outcome || ''), String(input.summary || '').slice(0, 8000),
+        JSON.stringify(Array.isArray(input.artifactRefs) ? input.artifactRefs : []),
+        JSON.stringify(Array.isArray(input.unresolved) ? input.unresolved : []),
+        JSON.stringify(input.nextAction && typeof input.nextAction === 'object' ? input.nextAction : {}),
+        String(input.rawText || '').slice(0, 60000),
+        String(input.state || 'invalid'),
+        JSON.stringify(Array.isArray(input.errors) ? input.errors : []), now]
+    );
+    return rowToIntent(conn().get('SELECT * FROM collaboration_intents WHERE id = ?', [id]));
+  }
+
+  function listCollaborationIntents(taskId, limit = 50) {
+    if (!taskId) return [];
+    const n = Math.max(1, Math.min(200, Number(limit) || 50));
+    return conn().all(
+      'SELECT * FROM collaboration_intents WHERE task_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?',
+      [taskId, n]
+    ).map(rowToIntent);
+  }
+
+  function rowToMaterial(r) {
+    if (!r) return null;
+    return {
+      id: r.id,
+      task_id: r.task_id,
+      role: r.role,
+      body: r.body || '',
+      refs: parseJson(r.refs, {}) || {},
+      hash: r.hash,
+      created_at: r.created_at
+    };
+  }
+
+  function saveMaterialPreview(input = {}) {
+    const taskId = String(input.taskId || '').trim();
+    requireTask(taskId);
+    const id = shortId('mp_');
+    const now = nowIso();
+    conn().run(
+      `INSERT INTO material_previews (id, task_id, role, body, refs, hash, created_at)
+       VALUES (?,?,?,?,?,?,?)`,
+      [id, taskId, String(input.role || ''), String(input.body || '').slice(0, 60000),
+        JSON.stringify(input.refs || {}), String(input.hash || ''), now]
+    );
+    return rowToMaterial(conn().get('SELECT * FROM material_previews WHERE id = ?', [id]));
+  }
+
+  function getMaterialPreview(id) {
+    if (!id) return null;
+    return rowToMaterial(conn().get('SELECT * FROM material_previews WHERE id = ?', [id]));
+  }
+
+  function latestMaterialPreview(taskId, role = null) {
+    if (!taskId) return null;
+    const row = role
+      ? conn().get('SELECT * FROM material_previews WHERE task_id = ? AND role = ? ORDER BY created_at DESC, rowid DESC LIMIT 1', [taskId, role])
+      : conn().get('SELECT * FROM material_previews WHERE task_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1', [taskId]);
+    return rowToMaterial(row);
+  }
+
+  function listMaterialPreviews(taskId, limit = 20) {
+    if (!taskId) return [];
+    const n = Math.max(1, Math.min(100, Number(limit) || 20));
+    return conn().all(
+      'SELECT * FROM material_previews WHERE task_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?',
+      [taskId, n]
+    ).map(rowToMaterial);
+  }
+
+  // ---------- 1B-2 C1：能力登记与角色 Prompt ----------
+
+  function rowToCapability(r) {
+    if (!r) return null;
+    return {
+      id: r.id,
+      adapter: r.adapter,
+      version: r.version || '',
+      available: Number(r.available || 0) === 1,
+      capabilities: parseJson(r.capabilities, {}) || {},
+      source: r.source || 'probe',
+      checked_at: r.checked_at,
+      created_at: r.created_at
+    };
+  }
+
+  function saveAgentCapability(input = {}) {
+    const adapter = String(input.adapter || '').trim();
+    if (!adapter) throw new Error('能力登记缺少 adapter');
+    const id = shortId('cap_');
+    const now = nowIso();
+    conn().run(
+      `INSERT INTO agent_capabilities
+         (id, adapter, version, available, capabilities, source, checked_at, created_at)
+       VALUES (?,?,?,?,?,?,?,?)`,
+      [id, adapter, String(input.version || ''), input.available ? 1 : 0,
+        JSON.stringify(input.capabilities || {}), String(input.source || 'probe'), now, now]
+    );
+    return rowToCapability(conn().get('SELECT * FROM agent_capabilities WHERE id = ?', [id]));
+  }
+
+  function latestAgentCapabilities() {
+    const rows = conn().all('SELECT * FROM agent_capabilities ORDER BY created_at DESC, rowid DESC');
+    const seen = new Set();
+    const out = [];
+    for (const r of rows) {
+      if (seen.has(r.adapter)) continue;
+      seen.add(r.adapter);
+      out.push(rowToCapability(r));
+    }
+    return out;
+  }
+
+  function rowToRolePrompt(r) {
+    if (!r) return null;
+    return {
+      role: r.role,
+      version: Number(r.version),
+      prompt: r.prompt,
+      source: r.source || 'default',
+      created_at: r.created_at
+    };
+  }
+
+  function latestRolePrompt(role) {
+    if (!role) return null;
+    return rowToRolePrompt(conn().get(
+      'SELECT * FROM role_prompts WHERE role = ? ORDER BY version DESC LIMIT 1', [String(role)]));
+  }
+
+  function listRolePrompts(role = null, limit = 20) {
+    const n = Math.max(1, Math.min(100, Number(limit) || 20));
+    return conn().all(
+      role
+        ? 'SELECT * FROM role_prompts WHERE role = ? ORDER BY version DESC LIMIT ?'
+        : 'SELECT * FROM role_prompts ORDER BY role, version DESC LIMIT ?',
+      role ? [String(role), n] : [n]
+    ).map(rowToRolePrompt);
+  }
+
+  function saveRolePrompt(role, prompt, opts = {}) {
+    const r = String(role || '').trim();
+    if (!ROLES.includes(r)) throw new Error('未知角色: ' + r);
+    const text = String(prompt || '').trim();
+    if (!text) throw new Error('角色 Prompt 不能为空');
+    const cur = latestRolePrompt(r);
+    const version = (cur ? cur.version : 0) + 1;
+    conn().run(
+      `INSERT INTO role_prompts (role, version, prompt, source, created_at)
+       VALUES (?,?,?,?,?)`,
+      [r, version, text.slice(0, 20000), String(opts.source || 'user'), nowIso()]
+    );
+    return latestRolePrompt(r);
+  }
+
+  function ensureRolePrompts() {
+    const d = conn();
+    for (const role of ROLES) {
+      const row = d.get('SELECT role FROM role_prompts WHERE role = ? LIMIT 1', [role]);
+      if (!row) {
+        d.run(
+          `INSERT INTO role_prompts (role, version, prompt, source, created_at)
+           VALUES (?,?,?,?,?)`,
+          [role, 1, ROLE_PROMPTS[role], 'default', nowIso()]
+        );
+      }
+    }
+  }
+
+  // ---------- 1C-1：固定材料交接 ----------
+
+  function rowToHandoff(r) {
+    if (!r) return null;
+    return {
+      id: r.id,
+      task_id: r.task_id,
+      role: r.role,
+      target_session_id: r.target_session_id,
+      target_agent: r.target_agent || '',
+      material_hash: r.material_hash,
+      body: r.body || '',
+      refs: parseJson(r.refs, {}) || {},
+      idempotency_key: r.idempotency_key,
+      status: r.status || 'created',
+      turn_id: r.turn_id ?? null,
+      external_ref: r.external_ref ?? null,
+      receipt: r.receipt || '',
+      error: r.error || '',
+      created_at: r.created_at,
+      updated_at: r.updated_at,
+      delivered_at: r.delivered_at ?? null
+    };
+  }
+
+  function getHandoff(id) {
+    if (!id) return null;
+    return rowToHandoff(conn().get('SELECT * FROM handoffs WHERE id = ?', [id]));
+  }
+
+  function getHandoffByKey(key) {
+    if (!key) return null;
+    return rowToHandoff(conn().get('SELECT * FROM handoffs WHERE idempotency_key = ?', [key]));
+  }
+
+  function listHandoffs(taskId, limit = 50) {
+    if (!taskId) return [];
+    const n = Math.max(1, Math.min(200, Number(limit) || 50));
+    return conn().all(
+      'SELECT * FROM handoffs WHERE task_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?',
+      [taskId, n]
+    ).map(rowToHandoff);
+  }
+
+  function createHandoff(input = {}) {
+    const taskId = String(input.taskId || '').trim();
+    requireTask(taskId);
+    const key = String(input.idempotencyKey || '').trim();
+    if (!key) throw new Error('交接缺少幂等键');
+    const existing = getHandoffByKey(key);
+    if (existing && existing.status !== 'failed') return existing;
+    // failed 只有在确认没有 Turn 时才是「未发送」；带 turn_id 的失败可能
+    // 已经把材料送出去了，不能借 createHandoff 重置后重发。
+    if (existing && existing.status === 'failed' && !existing.turn_id) {
+      conn().run(
+        `UPDATE handoffs SET role = ?, target_session_id = ?, target_agent = ?,
+          material_hash = ?, body = ?, refs = ?, status = 'created', turn_id = NULL,
+          external_ref = NULL, receipt = '', error = '', updated_at = ?, delivered_at = NULL
+          WHERE id = ?`,
+        [String(input.role || ''), String(input.targetSessionId || ''), String(input.targetAgent || ''),
+          String(input.materialHash || ''), String(input.body || ''), JSON.stringify(input.refs || {}),
+          nowIso(), existing.id]
+      );
+      return getHandoff(existing.id);
+    }
+    if (existing && existing.status === 'failed') return existing;
+    const id = shortId('ho_');
+    const now = nowIso();
+    conn().run(
+      `INSERT INTO handoffs
+         (id, task_id, role, target_session_id, target_agent, material_hash, body, refs,
+          idempotency_key, status, turn_id, external_ref, receipt, error,
+          created_at, updated_at, delivered_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [id, taskId, String(input.role || ''), String(input.targetSessionId || ''),
+        String(input.targetAgent || ''), String(input.materialHash || ''), String(input.body || ''),
+        JSON.stringify(input.refs || {}), key, String(input.status || 'created'),
+        input.turnId || null, input.externalRef || null, String(input.receipt || ''),
+        String(input.error || ''), now, now, null]
+    );
+    return getHandoff(id);
+  }
+
+  /** 发送前抢占：只有 created 的交接能被本次请求发出去，避免并发重复投递。 */
+  function claimHandoff(id) {
+    const r = conn().run(
+      "UPDATE handoffs SET status = 'sending', updated_at = ? WHERE id = ? "
+      + "AND (status = 'created' OR (status = 'failed' AND turn_id IS NULL))",
+      [nowIso(), id]
+    );
+    return Number(r.changes || 0) > 0;
+  }
+
+  /** 启动目标 Session 前失败（尚未创建 Turn）时释放抢占，允许同一决策重试。 */
+  function releaseHandoff(id) {
+    conn().run(
+      "UPDATE handoffs SET status = 'created', updated_at = ? WHERE id = ? AND status = 'sending' AND turn_id IS NULL",
+      [nowIso(), id]
+    );
+    return getHandoff(id);
+  }
+
+  function updateHandoff(id, fields = {}) {
+    const cur = getHandoff(id);
+    if (!cur) throw new Error('交接不存在: ' + id);
+    const sets = ['updated_at = ?'];
+    const args = [nowIso()];
+    if (fields.status !== undefined) { sets.push('status = ?'); args.push(String(fields.status)); }
+    if (fields.turnId !== undefined) { sets.push('turn_id = ?'); args.push(fields.turnId || null); }
+    if (fields.externalRef !== undefined) { sets.push('external_ref = ?'); args.push(fields.externalRef || null); }
+    if (fields.receipt !== undefined) { sets.push('receipt = ?'); args.push(String(fields.receipt || '').slice(0, 4000)); }
+    if (fields.error !== undefined) { sets.push('error = ?'); args.push(String(fields.error || '').slice(0, 2000)); }
+    if (fields.deliveredAt !== undefined) { sets.push('delivered_at = ?'); args.push(fields.deliveredAt || null); }
+    args.push(id);
+    conn().run('UPDATE handoffs SET ' + sets.join(', ') + ' WHERE id = ?', args);
+    return getHandoff(id);
+  }
+
+  /**
+  * H4：重启后核对投递状态。sending 或 failed+turn_id 说明材料可能已经
+  * 发出；只有 turn completed 才能收成 delivered，其余保持 unknown，禁止自动重发。
+  */
+  function recoverHandoffs() {
+    const d = conn();
+    const rows = d.all(
+      "SELECT * FROM handoffs WHERE status = 'sending' OR (status = 'failed' AND turn_id IS NOT NULL)"
+    );
+    let changed = 0;
+    for (const r of rows) {
+      const turn = r.turn_id ? getTurn(r.turn_id) : null;
+      if (turn && turn.status === 'completed') {
+        d.run(
+          `UPDATE handoffs SET status = 'delivered', receipt = ?, delivered_at = ?, updated_at = ?
+            WHERE id = ?`,
+          [JSON.stringify({ turn_id: turn.id, status: turn.status }), nowIso(), nowIso(), r.id]
+        );
+      } else {
+        d.run(
+          `UPDATE handoffs SET status = 'unknown', error = ?, updated_at = ? WHERE id = ?`,
+          ['Cabinet 重启，投递回执/执行状态待核对；不自动重发', nowIso(), r.id]
+        );
+      }
+      changed++;
+    }
+    return changed;
+  }
+
+  // ---------- 1C-2：人工决策卡 ----------
+
+  function rowToDecision(r) {
+    if (!r) return null;
+    return {
+      id: r.id,
+      task_id: r.task_id,
+      question: r.question,
+      options: parseJson(r.options, []) || [],
+      evidence: parseJson(r.evidence, {}) || {},
+      recommendation: r.recommendation || '',
+      context_version: Number(r.context_version || 0),
+      requirement_hash: r.requirement_hash || '',
+      target_session_id: r.target_session_id ?? null,
+      status: r.status || 'pending',
+      selected_option_id: r.selected_option_id ?? null,
+      decision_note: r.decision_note || '',
+      handoff_id: r.handoff_id ?? null,
+      created_at: r.created_at,
+      updated_at: r.updated_at,
+      decided_at: r.decided_at ?? null,
+      superseded_at: r.superseded_at ?? null
+    };
+  }
+
+  function normalizeOptions(options) {
+    const list = Array.isArray(options) ? options : [];
+    const out = [];
+    const seen = new Set();
+    for (let i = 0; i < list.length; i++) {
+      const raw = list[i];
+      const o = typeof raw === 'string' ? { label: raw } : (raw || {});
+      let id = String(o.id || ('o' + (i + 1))).trim();
+      if (seen.has(id)) id = 'o' + (i + 1);
+      seen.add(id);
+      const label = String(o.label || o.text || '').trim();
+      if (!label) continue;
+      out.push({ id, label, impact: String(o.impact || '').trim() });
+    }
+    return out;
+  }
+
+  function createDecision(input = {}) {
+    const taskId = String(input.taskId || '').trim();
+    requireTask(taskId);
+    const question = String(input.question || '').trim();
+    if (!question) throw new Error('决策问题不能为空');
+    const options = normalizeOptions(input.options);
+    if (options.length < 2) throw new Error('决策至少需要两个选项');
+    const ctx = getTaskContext(taskId);
+    const id = shortId('dec_');
+    const now = nowIso();
+    conn().run(
+      `INSERT INTO decisions
+         (id, task_id, question, options, evidence, recommendation, context_version,
+          requirement_hash, target_session_id, status, selected_option_id, decision_note,
+          handoff_id, created_at, updated_at, decided_at, superseded_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [id, taskId, question, JSON.stringify(options), JSON.stringify(input.evidence || {}),
+        String(input.recommendation || '').slice(0, 8000), ctx ? ctx.version : 0,
+        String(input.requirementHash || ''), input.targetSessionId || null,
+        'pending', null, '', null, now, now, null, null]
+    );
+    return getDecision(id);
+  }
+
+  function getDecision(id) {
+    if (!id) return null;
+    return rowToDecision(conn().get('SELECT * FROM decisions WHERE id = ?', [id]));
+  }
+
+  function listDecisions(taskId, limit = 50) {
+    if (!taskId) return [];
+    const n = Math.max(1, Math.min(200, Number(limit) || 50));
+    return conn().all(
+      'SELECT * FROM decisions WHERE task_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?',
+      [taskId, n]
+    ).map(rowToDecision);
+  }
+
+  function transitionDecision(id, action, note = '') {
+    const cur = getDecision(id);
+    if (!cur) throw new Error('决策不存在: ' + id);
+    if (['resolved', 'superseded', 'cancelled'].includes(cur.status)) {
+      throw new Error('决策已结束，不能继续变更: ' + cur.status);
+    }
+    const map = {
+      needs_evidence: { from: ['pending'], to: 'needs_evidence' },
+      defer: { from: ['pending', 'needs_evidence'], to: 'deferred' },
+      reopen: { from: ['needs_evidence', 'deferred'], to: 'pending' },
+      cancel: { from: ['pending', 'needs_evidence', 'deferred'], to: 'cancelled' },
+      supersede: { from: ['pending', 'needs_evidence', 'deferred'], to: 'superseded' }
+    };
+    const rule = map[action];
+    if (!rule) throw new Error('未知决策动作: ' + action);
+    if (!rule.from.includes(cur.status)) throw new Error('当前状态不能执行 ' + action);
+    const now = nowIso();
+    const sets = ['status = ?', 'decision_note = ?', 'updated_at = ?'];
+    const args = [rule.to, String(note || cur.decision_note || '').slice(0, 4000), now];
+    if (rule.to === 'superseded') { sets.push('superseded_at = ?'); args.push(now); }
+    args.push(id);
+    conn().run('UPDATE decisions SET ' + sets.join(', ') + ' WHERE id = ?', args);
+    return getDecision(id);
+  }
+
+  function resolveDecision(id, input = {}) {
+    const cur = getDecision(id);
+    if (!cur) throw new Error('决策不存在: ' + id);
+    if (cur.status === 'resolved') return cur;
+    if (cur.status === 'superseded') {
+      const err = new Error('决策依据已变化，请重新创建决策');
+      err.code = 'ECONFLICT';
+      throw err;
+    }
+    if (!['pending', 'deferred', 'needs_evidence'].includes(cur.status)) {
+      throw new Error('当前状态不能确认: ' + cur.status);
+    }
+    const option = (cur.options || []).find((x) => x.id === String(input.optionId || ''));
+    if (!option) throw new Error('选项不存在: ' + input.optionId);
+    const now = nowIso();
+    conn().run(
+      `UPDATE decisions SET status = 'resolved', selected_option_id = ?, decision_note = ?,
+        handoff_id = ?, decided_at = ?, updated_at = ? WHERE id = ?`,
+      [option.id, String(input.note || '').slice(0, 4000), input.handoffId || null, now, now, id]
+    );
+    return getDecision(id);
+  }
+
+  /**
+  * 确认决策：决策状态、共识推进和待发送 Handoff 必须在同一个事务里落盘。
+  * 目标 Session 固定为创建决策时保存的那个，不接受调用方改用最近的 Session。
+  * 重复确认返回已有结果；已收到外部回执（delivered）时补记 resolved。
+  */
+  function confirmDecision(id, input = {}) {
+    const cur = getDecision(id);
+    if (!cur) throw new Error('决策不存在: ' + id);
+    if (input.targetSessionId && String(input.targetSessionId) !== String(cur.target_session_id || '')) {
+      throw new Error('决策已绑定原目标 Session，不能改用其他 Session');
+    }
+    if (cur.status === 'resolved') {
+      const handoff = cur.handoff_id ? getHandoff(cur.handoff_id) : null;
+      return { decision: cur, handoff, context: getTaskContext(cur.task_id), created: false };
+    }
+    if (cur.status === 'superseded') {
+      const err = new Error('决策依据已变化，请重新创建决策');
+      err.code = 'ECONFLICT';
+      throw err;
+    }
+    if (!['pending', 'deferred', 'needs_evidence'].includes(cur.status)) {
+      throw new Error('当前状态不能确认: ' + cur.status);
+    }
+    const option = (cur.options || []).find((x) => x.id === String(input.optionId || ''));
+    if (!option) throw new Error('选项不存在: ' + input.optionId);
+    const task = getTask(cur.task_id);
+    if (!task) throw new Error('任务不存在');
+    const target = getSession(String(cur.target_session_id || ''));
+    if (!target) throw new Error('决策创建时的目标 Session 已不存在，不能改派其他 Session');
+    if (target.task_id !== cur.task_id) throw new Error('目标 Session 不属于这个任务');
+    const ctx = getTaskContext(cur.task_id);
+    if ((ctx ? ctx.version : 0) !== cur.context_version) {
+      const err = new Error('决策依据已变化，请重新创建决策');
+      err.code = 'ECONFLICT';
+      throw err;
+    }
+    const reqHash = String(input.requirementHash || '');
+    if (reqHash && cur.requirement_hash && reqHash !== cur.requirement_hash) {
+      const err = new Error('需求已变化，请重新创建决策');
+      err.code = 'ECONFLICT';
+      throw err;
+    }
+    const chosen = { ...cur, selected_option_id: option.id, decision_note: String(input.note || '') };
+    const material = buildDecisionMaterial({ task, decision: chosen });
+    const key = crypto.createHash('sha256').update([
+      'decision', cur.id, option.id, String(cur.context_version), material.hash
+    ].join('|')).digest('hex');
+    const existing = getHandoffByKey(key);
+    if (existing && ['sending', 'unknown'].includes(existing.status)) {
+      const err = new Error('续办投递状态不确定，不能重复发送；请人工核对目标 Session');
+      err.code = 'EUNCERTAIN';
+      err.handoff = existing;
+      throw err;
+    }
+    if (existing && existing.status === 'delivered' && existing.role === 'dev') {
+      resolveDecision(id, { optionId: option.id, note: input.note || '', handoffId: existing.id });
+      return { decision: getDecision(id), handoff: existing, context: ctx, created: false };
+    }
+    const d = conn();
+    d.exec('BEGIN IMMEDIATE');
+    try {
+      let handoff = existing;
+      if (!handoff || handoff.status === 'failed') {
+        handoff = createHandoff({
+          taskId: cur.task_id, role: 'dev', targetSessionId: target.id,
+          targetAgent: target.agent, materialHash: material.hash,
+          body: material.body, refs: material.refs,
+          idempotencyKey: key, status: 'created'
+        });
+      }
+      const nextBody = [ctx?.body || '', '', '## 决策 ' + cur.id, '- 问题：' + cur.question,
+        '- 选择：' + option.label, input.note ? '- 依据：' + input.note : '']
+        .filter(Boolean).join('\n');
+      const context = saveTaskContext(cur.task_id, {
+        body: nextBody, expectedVersion: cur.context_version,
+        source: 'decision:' + cur.id, skipDecisionSupersede: true,
+        requirementHash: cur.requirement_hash
+      });
+      supersedeOpenDecisions(cur.task_id, context ? context.version : 0, id);
+      resolveDecision(id, { optionId: option.id, note: input.note || '', handoffId: handoff.id });
+      d.exec('COMMIT');
+      return { decision: getDecision(id), handoff: getHandoff(handoff.id), context, created: true };
+    } catch (e) {
+      try { d.exec('ROLLBACK'); } catch { /* 已回滚 */ }
+      throw e;
+    }
+  }
+
+  function supersedeOpenDecisions(taskId, version, exceptId = null) {
+    const d = conn();
+    const open = ['pending', 'needs_evidence', 'deferred'];
+    const args = [nowIso(), nowIso(), taskId, ...open];
+    let sql = `UPDATE decisions SET status = 'superseded', superseded_at = ?, updated_at = ?
+      WHERE task_id = ? AND status IN (${open.map(() => '?').join(',')})
+        AND context_version < ?`;
+    args.push(Number(version || 0));
+    if (exceptId) { sql += ' AND id <> ?'; args.push(exceptId); }
+    d.run(sql, args);
+    return d.get('SELECT COUNT(*) AS c FROM decisions WHERE task_id = ? AND status = ?', [taskId, 'superseded'])?.c || 0;
+  }
+
+  // ---------- 2A：受控审理授权与案例 ----------
+
+  function rowToReviewPolicy(r) {
+    if (!r) return null;
+    return {
+      id: r.id, task_id: r.task_id, version: Number(r.version || 1),
+      auto_close: Number(r.auto_close || 0) === 1,
+      max_rounds: Number(r.max_rounds || 1),
+      max_minutes: Number(r.max_minutes || 120),
+      max_cost: r.max_cost === null || r.max_cost === undefined ? null : Number(r.max_cost),
+      require_diff: Number(r.require_diff || 0) === 1,
+      require_test: Number(r.require_test || 0) === 1,
+      acceptance: r.acceptance || '',
+      allowed_actions: parseJson(r.allowed_actions, []) || [],
+      revoked_at: r.revoked_at ?? null,
+      created_at: r.created_at
+    };
+  }
+
+  function latestReviewPolicy(taskId) {
+    if (!taskId) return null;
+    return rowToReviewPolicy(conn().get(
+      'SELECT * FROM review_policies WHERE task_id = ? ORDER BY version DESC, created_at DESC LIMIT 1', [taskId]));
+  }
+
+  function listReviewPolicies(taskId) {
+    if (!taskId) return [];
+    return conn().all('SELECT * FROM review_policies WHERE task_id = ? ORDER BY version DESC', [taskId])
+      .map(rowToReviewPolicy);
+  }
+
+  function createReviewPolicy(input = {}) {
+    const taskId = String(input.taskId || '').trim();
+    requireTask(taskId);
+    const prev = latestReviewPolicy(taskId);
+    const version = (prev ? prev.version : 0) + 1;
+    const id = shortId('rpol_');
+    const now = nowIso();
+    conn().run(
+      `INSERT INTO review_policies
+         (id, task_id, version, auto_close, max_rounds, max_minutes, max_cost,
+          require_diff, require_test, acceptance, allowed_actions, revoked_at, created_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [id, taskId, version, input.autoClose ? 1 : 0,
+        Math.max(1, Number(input.maxRounds || 1)), Math.max(1, Number(input.maxMinutes || 120)),
+        input.maxCost === null || input.maxCost === undefined ? null : Number(input.maxCost),
+        input.requireDiff === false ? 0 : 1, input.requireTest === false ? 0 : 1,
+        String(input.acceptance || '').slice(0, 8000),
+        JSON.stringify(Array.isArray(input.allowedActions) ? input.allowedActions : ['read', 'test']),
+        null, now]
+    );
+    return latestReviewPolicy(taskId);
+  }
+
+  function revokeReviewPolicy(id) {
+    const row = conn().get('SELECT * FROM review_policies WHERE id = ?', [id]);
+    if (!row) throw new Error('审理授权不存在: ' + id);
+    conn().run('UPDATE review_policies SET revoked_at = ? WHERE id = ?', [nowIso(), id]);
+    return latestReviewPolicy(row.task_id);
+  }
+
+  function rowToReviewCase(r) {
+    if (!r) return null;
+    return {
+      id: r.id, task_id: r.task_id, policy_id: r.policy_id ?? null,
+      policy_version: Number(r.policy_version || 0),
+      requirement_hash: r.requirement_hash || '',
+      context_version: Number(r.context_version || 0),
+      status: r.status || 'waiting_decision',
+      checks: parseJson(r.checks, {}) || {},
+      evidence_ids: parseJson(r.evidence_ids, []) || [],
+      acceptance: r.acceptance || '',
+      decision: r.decision || '',
+      reason: r.reason || '',
+      usage: parseJson(r.usage, {}) || {},
+      reported: Number(r.reported || 0) === 1,
+      report_note: r.report_note || '',
+      rounds: Number(r.rounds || 0),
+      started_at: r.started_at ?? null,
+      closed_at: r.closed_at ?? null,
+      created_at: r.created_at,
+      updated_at: r.updated_at
+    };
+  }
+
+  function createReviewCase(input = {}) {
+    const taskId = String(input.taskId || '').trim();
+    requireTask(taskId);
+    const id = shortId('rcase_');
+    const now = nowIso();
+    conn().run(
+      `INSERT INTO review_cases
+         (id, task_id, policy_id, policy_version, requirement_hash, context_version,
+          status, checks, evidence_ids, acceptance, decision, reason, rounds,
+          started_at, closed_at, created_at, updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [id, taskId, input.policyId || null, Number(input.policyVersion || 0),
+        String(input.requirementHash || ''), Number(input.contextVersion || 0),
+        String(input.status || 'waiting_decision'), JSON.stringify(input.checks || {}),
+        JSON.stringify(input.evidenceIds || []), String(input.acceptance || ''),
+        String(input.decision || ''), String(input.reason || ''), Number(input.rounds || 0),
+        input.startedAt || (input.status === 'running' ? now : null),
+        input.closedAt || null, now, now]
+    );
+    return getReviewCase(id);
+  }
+
+  function getReviewCase(id) {
+    if (!id) return null;
+    return rowToReviewCase(conn().get('SELECT * FROM review_cases WHERE id = ?', [id]));
+  }
+
+  function listOpenReviewCases(limit = 200) {
+    const n = Math.max(1, Math.min(500, Number(limit) || 200));
+    return conn().all(
+      `SELECT r.*, t.title AS task_title, t.project, t.priority, t.runtime_state
+         FROM review_cases r JOIN tasks t ON t.id = r.task_id
+        WHERE r.status IN ('waiting_decision','blocked','paused')
+        ORDER BY r.updated_at DESC, r.created_at DESC LIMIT ?`, [n]
+    ).map((r) => ({
+      ...rowToReviewCase(r),
+      task_title: r.task_title || '',
+      project: r.project || '',
+      priority: r.priority || '',
+      runtime_state: r.runtime_state || 'active'
+    }));
+  }
+
+  function latestReviewCase(taskId) {
+    if (!taskId) return null;
+    return rowToReviewCase(conn().get(
+      'SELECT * FROM review_cases WHERE task_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1', [taskId]));
+  }
+
+  function listReviewCases(taskId, limit = 20) {
+    if (!taskId) return [];
+    const n = Math.max(1, Math.min(100, Number(limit) || 20));
+    return conn().all(
+      'SELECT * FROM review_cases WHERE task_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?',
+      [taskId, n]
+    ).map(rowToReviewCase);
+  }
+
+  function updateReviewCase(id, fields = {}) {
+    const cur = getReviewCase(id);
+    if (!cur) throw new Error('审理案例不存在: ' + id);
+    const sets = ['updated_at = ?'];
+    const args = [nowIso()];
+    const add = (name, val) => { sets.push(name + ' = ?'); args.push(val); };
+    if (fields.status !== undefined) add('status', String(fields.status));
+    if (fields.checks !== undefined) add('checks', JSON.stringify(fields.checks || {}));
+    if (fields.evidenceIds !== undefined) add('evidence_ids', JSON.stringify(fields.evidenceIds || []));
+    if (fields.acceptance !== undefined) add('acceptance', String(fields.acceptance || ''));
+    if (fields.decision !== undefined) add('decision', String(fields.decision || ''));
+    if (fields.reason !== undefined) add('reason', String(fields.reason || '').slice(0, 4000));
+    if (fields.rounds !== undefined) add('rounds', Number(fields.rounds || 0));
+    if (fields.usage !== undefined) add('usage', JSON.stringify(fields.usage || {}));
+    if (fields.reported !== undefined) add('reported', fields.reported ? 1 : 0);
+    if (fields.reportNote !== undefined) add('report_note', String(fields.reportNote || '').slice(0, 4000));
+    if (fields.startedAt !== undefined) add('started_at', fields.startedAt || null);
+    if (fields.closedAt !== undefined) add('closed_at', fields.closedAt || null);
+    args.push(id);
+    conn().run('UPDATE review_cases SET ' + sets.join(', ') + ' WHERE id = ?', args);
+    return getReviewCase(id);
+  }
+
+  function setTaskRuntimeState(taskId, state, note = '') {
+    const t = requireTask(taskId);
+    const allowed = ['active', 'paused', 'taken_over'];
+    if (!allowed.includes(state)) throw new Error('非法任务运行状态: ' + state);
+    conn().run(
+      'UPDATE tasks SET runtime_state = ?, runtime_note = ?, runtime_updated_at = ?, updated_at = ? WHERE id = ?',
+      [state, String(note || '').slice(0, 2000), nowIso(), nowIso(), taskId]
+    );
+    return getTask(t.id);
+  }
+
+  function listOpenDecisions(limit = 200) {
+    const n = Math.max(1, Math.min(500, Number(limit) || 200));
+    const rows = conn().all(
+      `SELECT d.*, t.title AS task_title, t.project, t.project_id, t.priority, t.status AS task_status,
+              t.runtime_state, t.archived_at, t.merged_into
+         FROM decisions d JOIN tasks t ON t.id = d.task_id
+        WHERE d.status IN ('pending','needs_evidence','deferred')
+          AND t.archived_at IS NULL AND t.merged_into IS NULL
+        ORDER BY t.priority, d.created_at DESC LIMIT ?`,
+      [n]
+    );
+    return rows.map((r) => ({
+      ...rowToDecision(r),
+      task_title: r.task_title, project: r.project, project_id: r.project_id,
+      priority: r.priority, task_status: r.task_status, runtime_state: r.runtime_state
+    }));
+  }
+
+  function reportReviewCase(id, { reported = true, note = '', usage = null } = {}) {
+    const fields = { reported, reportNote: note };
+    if (usage) fields.usage = usage;
+    return updateReviewCase(id, fields);
   }
 
   // ---------- 列表 / 看板 ----------
@@ -2832,6 +4122,53 @@ export function createCore(dataDir) {
     };
   }
 
+  /**
+   * 1B-1 E4：本地证据包。DB + artifact 文件 + manifest 一起打，恢复时可逐项校验。
+   * 只写本地目录，不发起网络请求；manifest 标 local-only。
+   */
+  function backupBundle(targetDir) {
+    const dir = path.resolve(String(targetDir || ''));
+    if (!dir) throw new Error('缺少备份目录');
+    if (fs.existsSync(dir) && fs.readdirSync(dir).length) {
+      throw new Error('备份目录必须为空: ' + dir);
+    }
+    fs.mkdirSync(dir, { recursive: true });
+    const dbFile = path.join(dir, 'tasks.db');
+    conn().run('VACUUM INTO ?', [dbFile]);
+    const dbsha = crypto.createHash('sha256').update(fs.readFileSync(dbFile)).digest('hex');
+    const rows = conn().all('SELECT * FROM artifacts ORDER BY created_at, rowid');
+    const manifestArtifacts = [];
+    let bytes = fs.statSync(dbFile).size;
+    for (const row of rows) {
+      const src = artifactAbs(row.path);
+      if (!fs.existsSync(src)) throw new Error('证据文件缺失，拒绝生成不完整备份: ' + row.path);
+      const buf = fs.readFileSync(src);
+      const sha = crypto.createHash('sha256').update(buf).digest('hex');
+      if (sha !== row.sha256) throw new Error('证据 hash 与库记录不一致: ' + row.path);
+      const dest = path.join(dir, 'data', ...row.path.split('/'));
+      fs.mkdirSync(path.dirname(dest), { recursive: true });
+      if (!fs.existsSync(dest)) {
+        fs.copyFileSync(src, dest);
+        bytes += buf.length;
+      }
+      manifestArtifacts.push({
+        id: row.id, task_id: row.task_id, path: row.path, sha256: sha,
+        bytes: buf.length, kind: row.kind, source_kind: row.source_kind,
+        source_id: row.source_id || null
+      });
+    }
+    const manifest = {
+      version: 1,
+      privacy: 'local-only',
+      created_at: nowIso(),
+      schema_version: Number(conn().get("SELECT value FROM meta WHERE key = 'schema_version'")?.value || 0),
+      db: { file: 'tasks.db', sha256: dbsha, bytes: fs.statSync(dbFile).size },
+      artifacts: manifestArtifacts
+    };
+    fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+    return { dir, manifest, bytes };
+  }
+
   /** 备份：优先用 SQLite 自带的 VACUUM INTO（WAL 下也安全，不用先停服务）。 */
   function backupTo(target) {
     const d = conn();
@@ -2912,17 +4249,30 @@ export function createCore(dataDir) {
     mergeTasks, splitTask, revertMerge,
     // 阶段 1A：持久 Agent Session / Turn
     createSession, listSessions, getSession, updateSession, bindExternalSession, deleteSession,
-    markContextSeeded,
+    markContextSeeded, setTurnSummary,
     startTurn, markTurnRunning, finishTurn, getTurn, listTurns, openTurn,
     recoverOpenTurns, refreshSessionStatus, setSessionStatus, openTurnsForTask,
     // 1B：需求查证
-    getVerification, latestVerification, listVerifications, ensureVerification,
-    markVerificationRunning, finishVerification, recoverOpenVerifications,
+    getVerification, latestVerification, latestValidVerification, latestAnyVerification,
+    listVerifications, ensureVerification, markVerificationRunning, finishVerification,
+    supersedeVerification, setVerificationDecision, recoverOpenVerifications,
+    addArtifact, captureGitDiff, recordTestEvidence, getArtifact, artifactPath, listArtifacts, deleteArtifact,
+    getTaskContext, listTaskContext, saveTaskContext, confirmDecision,
+    addCollaborationIntent, listCollaborationIntents,
+    saveMaterialPreview, getMaterialPreview, latestMaterialPreview, listMaterialPreviews,
+    saveAgentCapability, latestAgentCapabilities,
+    latestRolePrompt, listRolePrompts, saveRolePrompt,
+    createHandoff, getHandoff, claimHandoff, releaseHandoff, getHandoffByKey, listHandoffs, updateHandoff, recoverHandoffs,
+    createDecision, getDecision, listDecisions, transitionDecision, resolveDecision,
+    supersedeOpenDecisions,
+    latestReviewPolicy, listReviewPolicies, createReviewPolicy, revokeReviewPolicy,
+    createReviewCase, getReviewCase, latestReviewCase, listReviewCases, listOpenReviewCases, updateReviewCase,
+    setTaskRuntimeState, listOpenDecisions, reportReviewCase,
     pushMessage, listMessages, recentMessages, clearMessages, setBrief,
     listProjects, getProject, addProject, updateProject, deleteProject, findProject, ensureProject,
     reorderProjects,
     loadSettings, saveSettings,
-    exportAll, backupTo,
+    exportAll, backupTo, backupBundle,
     saveImage, imagePath, saveFile, filePath
   };
 }

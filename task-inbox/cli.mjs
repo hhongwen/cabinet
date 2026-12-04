@@ -17,6 +17,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createCore, PRIORITY_LABEL, KIND_LABEL } from './core.mjs';
 import { acquireDataLock } from './server.mjs';
+import { restoreBundle } from './backup.mjs';
 
 // 文件名用的时间戳：2026-11-23T10-59-00
 function stamp() {
@@ -180,6 +181,30 @@ try {
     process.exit(0);
   }
 
+  if (cmd === 'backup-bundle' || cmd === 'bundle') {
+    const target = args()[0] || path.join(DATA_DIR, 'backup-bundle-' + stamp());
+    const r = core.backupBundle(target);
+    console.log('已备份证据包: ' + r.dir);
+    console.log('  DB + ' + r.manifest.artifacts.length + ' 个证据 / '
+      + (r.bytes / 1024).toFixed(1) + 'KB（local-only，不上传）');
+    process.exit(0);
+  }
+
+  if (cmd === 'restore-bundle') {
+    const source = args()[0];
+    if (!source) throw new Error('用法: restore-bundle <备份目录> [--force]');
+    let lock;
+    try { lock = acquireDataLock(DATA_DIR); }
+    catch (e) { throw new Error('数据目录被占用（先退出 Cabinet）: ' + e.message); }
+    try {
+      core.close();
+      const r = restoreBundle({ bundleDir: source, dataDir: DATA_DIR, force: flag('--force') });
+      console.log('已恢复: ' + r.db);
+      console.log('  证据: ' + r.artifacts + ' 个');
+    } finally { lock.release(); }
+    process.exit(0);
+  }
+
   if (cmd === 'init') {
     // 建库建表；目录里如果有老的 tasks.json，顺手迁进来。
     // 初始化/迁移是独占操作：服务在跑时先拿锁，拿不到就明确拒绝，
@@ -222,6 +247,8 @@ try {
   init                                           初始化数据目录
   export [文件]                                  导成 tasks.json（给迁移/审阅用）
   backup [文件]                                  热备份成 .db（服务在跑也能备）
+  backup-bundle [目录]                           备份 DB + 证据文件 + manifest
+  restore-bundle <目录> [--force]                校验并恢复证据包（需先退出服务）
   open                                           打印看板地址
 
 数据: ${core.dbFile}`);

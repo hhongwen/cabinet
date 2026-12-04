@@ -1050,7 +1050,7 @@ console.log('\n=== 21. 表格字段（v8：seq_no / plan_* / owner / *_hours） 
   // v7 老库会被一路升到当前版本（现在包含 v9）；这一节只验 v8 那 6 个列，
   // 版本号跟着 SCHEMA_VERSION 走，别再写死。
   eq('版本升到当前版本', v8.conn().get("SELECT value FROM meta WHERE key='schema_version'").value, String(SCHEMA_VERSION));
-  eq('SCHEMA_VERSION 就是 11', SCHEMA_VERSION, 11);
+  eq('SCHEMA_VERSION 就是 23', SCHEMA_VERSION, 23);
   eq('迁移不动任务条数', Number(v8.conn().get('SELECT COUNT(*) AS c FROM tasks').c), totalBefore);
 
   // ---- 21.2 老任务的 seq_no 回填 ----
@@ -1233,7 +1233,7 @@ console.log('\n=== 22. Agent Session（v9） ===');
   ok('agent_sessions 表回来了', !!v9.conn().get("SELECT name FROM sqlite_master WHERE type='table' AND name='agent_sessions'"));
   ok('session_turns 表回来了', !!v9.conn().get("SELECT name FROM sqlite_master WHERE type='table' AND name='session_turns'"));
   ok('projects 三个列回来了', ['default_agent', 'default_model', 'archived_at'].every((c) => cols('projects').includes(c)));
-  eq('SCHEMA_VERSION 就是 11', SCHEMA_VERSION, 11);
+  eq('SCHEMA_VERSION 就是 23', SCHEMA_VERSION, 23);
   v9.close();
 
   // 22.2 项目默认 Agent / 模型与归档
@@ -1427,6 +1427,347 @@ console.log('\n=== 25. 需求查证（v11） ===');
   eq('不能留成 running', core.getVerification(open.id).state, 'failed');
   ok('恢复原因可读', /重启/.test(core.getVerification(open.id).error));
   core.remove(t.id);
+}
+
+console.log('\n=== 26. 1B-0 查证门禁（v12） ===');
+{
+  // v11 → v12：项目授权、任务开工来源、查证版本/执行/决定列
+  const drop = (table, cols) => {
+    for (const c of cols) {
+      try { core.conn().exec('ALTER TABLE ' + table + ' DROP COLUMN ' + c); } catch { /* 已无 */ }
+    }
+  };
+  drop('projects', ['verify_enabled', 'verify_model', 'verify_dirs', 'verify_authorized_at']);
+  drop('tasks', ['dev_ready_source', 'dev_ready_at', 'verify_blocked']);
+  drop('verifications', ['snapshot_hash', 'source_hash', 'authorization_hash', 'authorization',
+    'requested_by', 'execution', 'checks', 'user_decision', 'decision_note', 'decided_at',
+    'superseded_at']);
+  core.conn().run("UPDATE meta SET value='11' WHERE key='schema_version'");
+  const v12 = createCore(tmp);
+  v12.init();
+  const pcols = v12.conn().all('PRAGMA table_info(projects)').map((x) => x.name);
+  const tcols = v12.conn().all('PRAGMA table_info(tasks)').map((x) => x.name);
+  const vcols = v12.conn().all('PRAGMA table_info(verifications)').map((x) => x.name);
+  ok('projects.verify_enabled 回来了', pcols.includes('verify_enabled'));
+  ok('projects.verify_dirs 回来了', pcols.includes('verify_dirs'));
+  ok('tasks.verify_blocked 回来了', tcols.includes('verify_blocked'));
+  ok('tasks.dev_ready_source 回来了', tcols.includes('dev_ready_source'));
+  ok('verifications.snapshot_hash 回来了', vcols.includes('snapshot_hash'));
+  ok('verifications.authorization_hash 回来了', vcols.includes('authorization_hash'));
+  ok('verifications.user_decision 回来了', vcols.includes('user_decision'));
+  eq('版本升到当前版本', v12.conn().get("SELECT value FROM meta WHERE key='schema_version'").value, String(SCHEMA_VERSION));
+  v12.close();
+
+  // 老项目默认关闭；开启后才算授权，目录必须是源目录子集
+  const p = core.addProject('授权测试项目', { dirs: [{ path: tmp }] });
+  eq('新项目默认不授权查证', core.getProject(p.id).verify_enabled, false);
+  const enabled = core.updateProject(p.id, { verify_enabled: true });
+  eq('开启后授权生效', enabled.verify_enabled, true);
+  eq('默认授权全部源目录', enabled.verify_dirs, [tmp]);
+  ok('授权时间已记录', !!enabled.verify_authorized_at);
+  const authAt = enabled.verify_authorized_at;
+  const renamed = core.updateProject(p.id, { name: '授权测试项目改名' });
+  eq('只改项目名不动授权时间', renamed.verify_authorized_at, authAt);
+  await new Promise((r) => setTimeout(r, 10));
+  const modelChanged = core.updateProject(p.id, { verify_model: 'other/model' });
+  ok('改查证模型刷新授权时间', modelChanged.verify_authorized_at !== authAt);
+  let bad = null;
+  try { core.updateProject(p.id, { verify_dirs: [path.join(tmp, 'x')] }); } catch (e) { bad = e.message; }
+  ok('越界目录被拒', !!bad && /子集/.test(bad));
+  const revoked = core.updateProject(p.id, { verify_enabled: false });
+  eq('撤销后关闭', revoked.verify_enabled, false);
+  eq('撤销清授权时间', revoked.verify_authorized_at, null);
+}
+
+console.log('\n=== 27. 1B-1 证据与版本化共识（v13） ===');
+{
+  // v12 → v13：artifacts / task_context
+  core.conn().exec('DROP TABLE IF EXISTS artifacts; DROP TABLE IF EXISTS task_context;');
+  core.conn().run("UPDATE meta SET value='12' WHERE key='schema_version'");
+  const v13 = createCore(tmp);
+  v13.init();
+  const tables = v13.conn().all("SELECT name FROM sqlite_master WHERE type='table'").map((x) => x.name);
+  ok('artifacts 表回来了', tables.includes('artifacts'));
+  ok('task_context 表回来了', tables.includes('task_context'));
+  eq('版本升到当前版本', v13.conn().get("SELECT value FROM meta WHERE key='schema_version'").value, String(SCHEMA_VERSION));
+  v13.close();
+
+  const t = core.add({ title: '证据测试任务', project: 'Cabinet' });
+  fs.mkdirSync(path.join(tmp, 'sessions'), { recursive: true });
+  fs.writeFileSync(path.join(tmp, 'sessions', 'ev.jsonl'), '{"type":"text","text":"ok"}\n', 'utf8');
+  const a = core.addArtifact({
+    taskId: t.id, sourceKind: 'turn', sourceId: 'turn_1', kind: 'events',
+    path: 'sessions/ev.jsonl', mediaType: 'application/x-ndjson'
+  });
+  ok('证据有 id', !!a.id);
+  ok('证据 hash 是 64 位', /^[0-9a-f]{64}$/.test(a.sha256));
+  ok('证据大小正确', a.bytes > 0);
+  eq('证据可列回', core.listArtifacts(t.id)[0].id, a.id);
+  eq('证据路径可解析', fs.readFileSync(core.artifactPath(a.id), 'utf8').includes('ok'), true);
+  let traversal = null;
+  try { core.addArtifact({ taskId: t.id, path: '../outside.txt' }); } catch (e) { traversal = e.message; }
+  ok('证据路径越界被拒', !!traversal);
+
+  const c1 = core.saveTaskContext(t.id, { body: '目标 A', structured: { goals: ['A'] }, expectedVersion: 0 });
+  eq('共识 v1', c1.version, 1);
+  let conflict = null;
+  try { core.saveTaskContext(t.id, { body: '旧窗口', expectedVersion: 0 }); } catch (e) { conflict = e; }
+  ok('旧版本 CAS 冲突', conflict && conflict.code === 'ECONFLICT');
+  const c2 = core.saveTaskContext(t.id, { body: '目标 B', expectedVersion: 1 });
+  eq('共识 v2', c2.version, 2);
+  eq('当前共识是 v2', core.getTaskContext(t.id).body, '目标 B');
+  eq('历史保留 v1', core.listTaskContext(t.id).find((x) => x.version === 1).body, '目标 A');
+}
+
+console.log('\n=== 28. Turn 摘要与已发送共识版本（v14） ===');
+{
+  const drop = (table, cols) => {
+    for (const c of cols) {
+      try { core.conn().exec('ALTER TABLE ' + table + ' DROP COLUMN ' + c); } catch { /* 已无 */ }
+    }
+  };
+  drop('agent_sessions', ['context_version']);
+  drop('session_turns', ['summary', 'summary_state', 'summary_error', 'summary_model', 'summary_at']);
+  core.conn().run("UPDATE meta SET value='13' WHERE key='schema_version'");
+  const v14 = createCore(tmp);
+  v14.init();
+  const scols = v14.conn().all('PRAGMA table_info(agent_sessions)').map((x) => x.name);
+  const tcols = v14.conn().all('PRAGMA table_info(session_turns)').map((x) => x.name);
+  ok('agent_sessions.context_version 回来了', scols.includes('context_version'));
+  ok('session_turns.summary 回来了', tcols.includes('summary'));
+  ok('session_turns.summary_state 回来了', tcols.includes('summary_state'));
+  eq('版本升到当前版本', v14.conn().get("SELECT value FROM meta WHERE key='schema_version'").value, String(SCHEMA_VERSION));
+  v14.close();
+
+  const t = core.add({ title: '摘要 schema 任务', project: 'Cabinet' });
+  const sess = core.createSession({ taskId: t.id, role: 'dev', agent: 'opencode', workingDirectory: tmp });
+  const turn = core.startTurn(sess.id, '一轮');
+  const s1 = core.setTurnSummary(turn.id, { state: 'done', summary: '摘要内容', model: 'fake' });
+  eq('摘要状态落库', s1.summary_state, 'done');
+  eq('摘要内容落库', s1.summary, '摘要内容');
+  ok('摘要时间已填', !!s1.summary_at);
+  const marked = core.markContextSeeded(sess.id, 3);
+  eq('已发送共识版本落库', marked.context_version, 3);
+}
+
+console.log('\n=== 29. 协作意图与材料预览（v15） ===');
+{
+  core.conn().exec('DROP TABLE IF EXISTS collaboration_intents; DROP TABLE IF EXISTS material_previews;');
+  core.conn().run("UPDATE meta SET value='14' WHERE key='schema_version'");
+  const v15 = createCore(tmp); v15.init();
+  const tables = v15.conn().all("SELECT name FROM sqlite_master WHERE type='table'").map((x) => x.name);
+  ok('collaboration_intents 表回来了', tables.includes('collaboration_intents'));
+  ok('material_previews 表回来了', tables.includes('material_previews'));
+  eq('版本升到当前版本', v15.conn().get("SELECT value FROM meta WHERE key='schema_version'").value, String(SCHEMA_VERSION));
+  v15.close();
+
+  const t = core.add({ title: '协作 schema 任务', project: 'Cabinet' });
+  const i = core.addCollaborationIntent({
+    taskId: t.id, turnId: 'turn_x', protocolVersion: 1, outcome: 'request_review',
+    summary: '请审阅', artifactRefs: ['a1'], unresolved: ['u1'], state: 'valid', errors: []
+  });
+  eq('意图 outcome 落库', i.outcome, 'request_review');
+  eq('意图引用落库', i.artifact_refs, ['a1']);
+  const m = core.saveMaterialPreview({ taskId: t.id, role: 'review', body: '材料', refs: { a: 1 }, hash: 'hash1' });
+  eq('材料 role 落库', m.role, 'review');
+  eq('最新材料可取', core.latestMaterialPreview(t.id, 'review').hash, 'hash1');
+}
+
+console.log('\n=== 30. 能力登记与角色 Prompt 版本（v16） ===');
+{
+  core.conn().exec('DROP TABLE IF EXISTS agent_capabilities; DROP TABLE IF EXISTS role_prompts;');
+  core.conn().run("UPDATE meta SET value='15' WHERE key='schema_version'");
+  const v16 = createCore(tmp); v16.init();
+  const tables = v16.conn().all("SELECT name FROM sqlite_master WHERE type='table'").map((x) => x.name);
+  ok('agent_capabilities 表回来了', tables.includes('agent_capabilities'));
+  ok('role_prompts 表回来了', tables.includes('role_prompts'));
+  eq('版本升到当前版本', v16.conn().get("SELECT value FROM meta WHERE key='schema_version'").value, String(SCHEMA_VERSION));
+  v16.close();
+
+  const c = core.saveAgentCapability({
+    adapter: 'opencode', version: '2.4.3', available: true,
+    capabilities: { session_resume: true, stop: true, read_only: 'tested' }
+  });
+  eq('能力登记 adapter', c.adapter, 'opencode');
+  eq('能力登记可读', c.capabilities.read_only, 'tested');
+  const latest = core.latestAgentCapabilities().find((x) => x.adapter === 'opencode');
+  eq('最新能力是刚登记的', latest.version, '2.4.3');
+
+  const dev = core.latestRolePrompt('dev');
+  eq('默认角色 Prompt v1', dev.version, 1);
+  const dev2 = core.saveRolePrompt('dev', '开发 v2：只做已确认范围');
+  eq('角色 Prompt 新版本 v2', dev2.version, 2);
+  eq('旧版本仍保留', core.listRolePrompts('dev').some((x) => x.version === 1), true);
+  let bad = null;
+  try { core.saveRolePrompt('admin', 'x'); } catch (e) { bad = e.message; }
+  ok('未知角色被拒', /未知角色/.test(String(bad)));
+}
+
+console.log('\n=== 31. 固定材料交接（v17） ===');
+{
+  core.conn().exec('DROP TABLE IF EXISTS handoffs;');
+  core.conn().run("UPDATE meta SET value='16' WHERE key='schema_version'");
+  const v17 = createCore(tmp); v17.init();
+  ok('handoffs 表回来了', v17.conn().all("SELECT name FROM sqlite_master WHERE type='table'").some((x) => x.name === 'handoffs'));
+  eq('版本升到当前版本', v17.conn().get("SELECT value FROM meta WHERE key='schema_version'").value, String(SCHEMA_VERSION));
+  v17.close();
+
+  const t = core.add({ title: '交接 schema 任务', project: 'Cabinet' });
+  const h = core.createHandoff({
+    taskId: t.id, role: 'review', targetSessionId: 's1', targetAgent: 'codex',
+    materialHash: 'h1', body: '固定材料', refs: { a: 1 }, idempotencyKey: 'key1'
+  });
+  eq('交接创建', h.status, 'created');
+  eq('幂等键命中同一条', core.createHandoff({
+    taskId: t.id, role: 'review', targetSessionId: 's1', targetAgent: 'codex',
+    materialHash: 'h1', body: '固定材料', refs: { a: 1 }, idempotencyKey: 'key1'
+  }).id, h.id);
+  const sent = core.updateHandoff(h.id, {
+    status: 'delivered', receipt: '{"turn_id":"turn_1"}', deliveredAt: new Date().toISOString()
+  });
+  eq('交接送达', sent.status, 'delivered');
+  ok('交接回执保留', sent.receipt.includes('turn_1'));
+  eq('交接可列回', core.listHandoffs(t.id)[0].id, h.id);
+}
+
+console.log('\n=== 32. 交接 turn_id / H4 恢复（v18） ===');
+{
+  try { core.conn().exec('ALTER TABLE handoffs DROP COLUMN turn_id'); } catch { /* 已无 */ }
+  core.conn().run("UPDATE meta SET value='17' WHERE key='schema_version'");
+  const v18 = createCore(tmp); v18.init();
+  const cols = v18.conn().all('PRAGMA table_info(handoffs)').map((x) => x.name);
+  ok('handoffs.turn_id 回来了', cols.includes('turn_id'));
+  eq('版本升到当前版本', v18.conn().get("SELECT value FROM meta WHERE key='schema_version'").value, String(SCHEMA_VERSION));
+  v18.close();
+
+  const t = core.add({ title: 'H4 schema 任务', project: 'Cabinet' });
+  const s = core.createSession({ taskId: t.id, role: 'review', agent: 'codex', workingDirectory: tmp });
+  const h = core.createHandoff({
+    taskId: t.id, role: 'review', targetSessionId: s.id, targetAgent: 'codex',
+    materialHash: 'h', body: '材料', refs: {}, idempotencyKey: 'h4-key', status: 'sending'
+  });
+  ok('created/sending 有 turn_id 字段', core.getHandoff(h.id).turn_id === null);
+  core.updateHandoff(h.id, { turnId: 'turn_missing' });
+  eq('恢复 1 条不确定交接', core.recoverHandoffs(), 1);
+  eq('无 Turn 的 sending 变 unknown', core.getHandoff(h.id).status, 'unknown');
+}
+
+console.log('\n=== 33. 决策卡（v19） ===');
+{
+  core.conn().exec('DROP TABLE IF EXISTS decisions;');
+  core.conn().run("UPDATE meta SET value='18' WHERE key='schema_version'");
+  const v19 = createCore(tmp); v19.init();
+  ok('decisions 表回来了', v19.conn().all("SELECT name FROM sqlite_master WHERE type='table'").some((x) => x.name === 'decisions'));
+  eq('版本升到当前版本', v19.conn().get("SELECT value FROM meta WHERE key='schema_version'").value, String(SCHEMA_VERSION));
+  v19.close();
+
+  const t = core.add({ title: '决策 schema 任务', project: 'Cabinet' });
+  const d = core.createDecision({
+    taskId: t.id, question: 'A 还是 B？',
+    options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }],
+    targetSessionId: null
+  });
+  eq('决策初始 pending', d.status, 'pending');
+  eq('选项 JSON 可读', d.options[1].label, 'B');
+  eq('转暂缓', core.transitionDecision(d.id, 'defer', '等排期').status, 'deferred');
+  eq('重开', core.transitionDecision(d.id, 'reopen').status, 'pending');
+  eq('确认', core.resolveDecision(d.id, { optionId: 'a', note: '选 A' }).selected_option_id, 'a');
+}
+
+console.log('\n=== 34. 受控审理授权与案例（v20） ===');
+{
+  core.conn().exec('DROP TABLE IF EXISTS review_policies; DROP TABLE IF EXISTS review_cases;');
+  core.conn().run("UPDATE meta SET value='19' WHERE key='schema_version'");
+  const v20 = createCore(tmp); v20.init();
+  const tables = v20.conn().all("SELECT name FROM sqlite_master WHERE type='table'").map((x) => x.name);
+  ok('review_policies 表回来了', tables.includes('review_policies'));
+  ok('review_cases 表回来了', tables.includes('review_cases'));
+  eq('版本升到当前版本', v20.conn().get("SELECT value FROM meta WHERE key='schema_version'").value, String(SCHEMA_VERSION));
+  v20.close();
+
+  const t = core.add({ title: '审理 schema 任务', project: 'Cabinet' });
+  const p = core.createReviewPolicy({
+    taskId: t.id, acceptance: '测试通过', autoClose: true, maxRounds: 2
+  });
+  eq('政策版本 1', p.version, 1);
+  eq('政策 auto_close', p.auto_close, true);
+  const c = core.createReviewCase({
+    taskId: t.id, policyId: p.id, policyVersion: p.version,
+    status: 'waiting_decision', checks: { a: { ok: true } }, acceptance: '测试通过'
+  });
+  eq('案例状态', c.status, 'waiting_decision');
+  eq('案例检查 JSON', c.checks.a.ok, true);
+  const u = core.updateReviewCase(c.id, { status: 'closed', decision: 'approved' });
+  eq('案例可结案', u.status, 'closed');
+}
+
+console.log('\n=== 35. 2B 接管与上报字段（v21） ===');
+{
+  const drop = (table, cols) => {
+    for (const c of cols) { try { core.conn().exec('ALTER TABLE ' + table + ' DROP COLUMN ' + c); } catch { /* 已无 */ } }
+  };
+  drop('tasks', ['runtime_state', 'runtime_note', 'runtime_updated_at']);
+  drop('review_cases', ['usage', 'reported', 'report_note']);
+  core.conn().run("UPDATE meta SET value='20' WHERE key='schema_version'");
+  const v21 = createCore(tmp); v21.init();
+  const tcols = v21.conn().all('PRAGMA table_info(tasks)').map((x) => x.name);
+  const rcols = v21.conn().all('PRAGMA table_info(review_cases)').map((x) => x.name);
+  ok('tasks.runtime_state 回来了', tcols.includes('runtime_state'));
+  ok('review_cases.usage 回来了', rcols.includes('usage'));
+  ok('review_cases.reported 回来了', rcols.includes('reported'));
+  eq('版本升到当前版本', v21.conn().get("SELECT value FROM meta WHERE key='schema_version'").value, String(SCHEMA_VERSION));
+  v21.close();
+
+  const t = core.add({ title: '2B schema 任务', project: 'Cabinet' });
+  eq('新任务 active', core.getTask(t.id).runtime_state, 'active');
+  eq('暂停', core.setTaskRuntimeState(t.id, 'paused', '等待人工').runtime_state, 'paused');
+  eq('恢复', core.setTaskRuntimeState(t.id, 'active').runtime_state, 'active');
+}
+
+console.log('\n=== 36. 证据结构化元数据（v22） ===');
+{
+  try { core.conn().exec('ALTER TABLE artifacts DROP COLUMN meta'); } catch { /* 已无 */ }
+  core.conn().run("UPDATE meta SET value='21' WHERE key='schema_version'");
+  const v22 = createCore(tmp); v22.init();
+  const cols = v22.conn().all('PRAGMA table_info(artifacts)').map((x) => x.name);
+  ok('artifacts.meta 回来了', cols.includes('meta'));
+  eq('版本升到当前版本', v22.conn().get("SELECT value FROM meta WHERE key='schema_version'").value, String(SCHEMA_VERSION));
+  v22.close();
+
+  const t = core.add({ title: 'v22 证据任务', project: 'Cabinet' });
+  fs.mkdirSync(path.join(tmp, 'artifacts'), { recursive: true });
+  fs.writeFileSync(path.join(tmp, 'artifacts/meta.log'), 'test passed\n', 'utf8');
+  const a = core.addArtifact({
+    taskId: t.id, sourceKind: 'task', kind: 'test', path: 'artifacts/meta.log',
+    checkState: 'checked', meta: { command: 'node test.js', exitCode: 0 }
+  });
+  eq('元数据可读', a.meta.exitCode, 0);
+  ok('命令可读', a.meta.command === 'node test.js');
+
+  // 两个任务可以有同名证据路径，addArtifact 不能把 A 的 id 返回给 B。
+  const t2 = core.add({ title: 'v22 证据任务 2', project: 'Cabinet' });
+  const b = core.addArtifact({
+    taskId: t2.id, sourceKind: 'task', kind: 'test', path: 'artifacts/meta.log',
+    checkState: 'checked', meta: { command: 'node test.js', exitCode: 0 }
+  });
+  ok('同名证据按任务隔离', a.id !== b.id && b.task_id === t2.id);
+}
+
+console.log('\n=== 37. 自动送审会话字段（v23） ===');
+{
+  try { core.conn().exec('ALTER TABLE tasks DROP COLUMN auto_review_session_id'); } catch { /* 已无 */ }
+  core.conn().run("UPDATE meta SET value='22' WHERE key='schema_version'");
+  const v23 = createCore(tmp); v23.init();
+  const cols = v23.conn().all('PRAGMA table_info(tasks)').map((x) => x.name);
+  ok('tasks.auto_review_session_id 回来了', cols.includes('auto_review_session_id'));
+  eq('版本升到当前版本', v23.conn().get("SELECT value FROM meta WHERE key='schema_version'").value, String(SCHEMA_VERSION));
+  v23.close();
+
+  const t = core.add({ title: 'v23 自动送审任务', project: 'Cabinet' });
+  eq('默认关闭自动送审', core.getTask(t.id).auto_review_session_id, null);
+  const s = core.createSession({ taskId: t.id, role: 'review', agent: 'codex', workingDirectory: tmp });
+  eq('可保存自动送审目标', core.patch(t.id, { auto_review_session_id: s.id }).auto_review_session_id, s.id);
+  eq('可关闭自动送审', core.patch(t.id, { auto_review_session_id: null }).auto_review_session_id, null);
 }
 
 // Windows 上 SQLite 文件被打开时 rmSync 会 EPERM。第 1 节建的 core

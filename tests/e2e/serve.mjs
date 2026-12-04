@@ -41,5 +41,20 @@ const fake = {
   }
 };
 
+const fakeCodex = {
+  kind: 'codex',
+  async available() { return true; },
+  async ensureSession({ session }) {
+    return { externalSessionId: session.external_session_id || 'thread_e2e_1', created: !session.external_session_id };
+  },
+  async runTurn({ onEvent }) {
+    onEvent({ type: 'thread.started', thread_id: 'thread_e2e_1' });
+    onEvent({ type: 'item.completed', item: { type: 'agent_message', text: '审阅完成' } });
+    onEvent({ type: 'turn.completed' });
+    return { externalRef: 'thread_e2e_1', resultText: '审阅完成', exitCode: 0, finalReason: 'completed' };
+  },
+  async exportSession() { throw new Error('no export'); }
+};
+
 const { openRuntime } = await import('../../task-inbox/runtime.mjs');
-await openRuntime({ port: 46300, startOptions: { ports: [46300], adapters: [fake] }, log: () => {} });
+await openRuntime({ port: 46300, startOptions: { ports: [46300], adapters: [fake, fakeCodex], summarize: false }, log: () => {} });

@@ -14,9 +14,9 @@
      #ffdccf / #f1cab9 / #e9b6a4，改一处另两处就不同步。 */
   --orange-soft-hi:#FFDCCF; --orange-soft-edge:#F1CAB9; --orange-soft-edge-hi:#E9B6A4;
   /* 主按钮的 hover 是一档独立的深橙，和静态态同族但不是同一个值 */
-  --orange-cta-hover-hi:#E04A17; --orange-cta-hover:#C93C10;
+  --orange-cta-hover-hi:#CD3D13; --orange-cta-hover:#C93C10;
   /* 白字按钮/徽章必须用深橙：#FA4616 配白字只有 3.53:1，不够 AA */
-  --orange-cta:#C93610; --orange-cta-hi:#D84414; --orange-cta-deep:#A83209;
+  --orange-cta:#C93610; --orange-cta-hi:#CD3912; --orange-cta-deep:#A83209;
   /* ---------- 圆角：一条阶梯，别再一格格加 ----------
      原来这里有 21 种半径（2/4/5/6/7/8/9/10/11/12/13/14/19/25px…），
      6/7/8/9/10 之间肉眼分不出，却让"改一处忘一处"变成必然。
@@ -37,17 +37,11 @@
   /* 抽屉宽度：--dr-w 是没开预览栏时那档（左边缘可拖），
      --dr-wide-w 是开了预览栏之后整条的宽度（JS 按视口重算），
      --dr-pane-w 是预览栏形态下左栏的宽度。三个各有各的用途，别合并。 */
-  --dr-w:480px; --dr-pane-w:460px; --dr-wide-w:1180px;
+  --dr-w:560px; --dr-pane-w:460px; --dr-wide-w:1180px;
 
-  /* ---------- 材质层：玻璃 + 拟态 ---------- */
-  /* 玻璃只给浮动层（顶栏/底栏/筛选条/看板列/弹窗）；正文卡片保持不透明 */
-  --glass-fill:rgba(250,252,253,.62);
-  --glass-fill-strong:rgba(252,253,254,.82);
-  /* 浮动层玻璃的两端：弹窗、抽屉、下拉菜单都用这一对渐变的端点，
-     免得每处再抄一遍 #fcfdfe → #e9eff1。 */
-  --glass-strong-a:#FCFDFE; --glass-strong-b:#E9EFF1;
+  /* ---------- 材质层 ---------- */
+  --glass-strong-a:#FCFDFE;
   --glass-hair:rgba(120,136,142,.26);
-  --glass-blur:saturate(1.6) blur(18px);
   --glass-blur-lite:saturate(1.3) blur(9px);
   /* 拟态：左上高光 */
   --raise-hi:inset 0 1px 0 rgba(255,255,255,.92);
@@ -62,21 +56,11 @@
   --shadow-halo:0 0 0 3px rgba(53,130,112,.14);
 
   /* ---------- 文字层级：只有四级，别再造新的灰 ---------- */
-  /* 四级灰的取值按**实测对比度**定，不是按"看着舒服"定。
-     上一版是 #667277 / #7f8b8f，在纸上算着够，实际渲染出来这几处不过线：
-       --text-3 压在页底/看板列上 4.45 / 4.40，卡在 AA 边缘；
-       --text-4 压在页底 3.15、侧栏最暗 2.70（本文档自己定的底线是 3.5）。
-     现在两档都往下压了一格，最差的一格（侧栏最暗底）也过线：
-
-                  卡白  #fff    页底 #f1f3f3   看板列 #eef2f3   侧栏最暗 #dde3e5
-       --text-3  #5A666B   5.92        5.31            5.25            4.56
-       --text-4  #6B777C   4.61        4.14            4.09            3.56
-
-     改这两档之前先按上面那张表算一遍新值 —— 只盯白底会漏掉侧栏。 */
+  /* 侧栏和看板列的弱文本优先使用 text-3。 */
   --text-1:var(--ink);      /* 正文、标题 */
   --text-2:#465155;         /* 次要正文 */
   --text-3:#5A666B;         /* 说明、标签 */
-  --text-4:#6B777C;         /* 最弱：占位符、时间戳、计数 */
+  --text-4:#5F6B70;         /* 最弱：占位符、时间戳、计数 */
 
   /* ---------- 线与状态色 ---------- */
   --hair:#e3e9ea;           /* 最细的分隔线 */
@@ -126,6 +110,7 @@
      渐变写在 background 简写里会被那条规则整个重置掉。 */
   --ctl-raise:linear-gradient(180deg,rgba(255,255,255,.96),rgba(238,243,244,.84));
   --ctl-inset:#fcfdfd;
+  --dr-width:min(var(--dr-w),52vw);
   --ctl-inset-shadow:inset 0 1px 3px rgba(120,136,142,.14), inset 0 -1px 0 rgba(255,255,255,.9);
   --ctl-focus-ring:0 0 0 3px rgba(250,70,22,.12);
 
@@ -176,16 +161,13 @@
   --num-doing-bg:#FDF4E8; --num-doing-edge:#E8D2B4;
   --num-done-bg:#EEF7F4; --num-done-edge:#C2DDD6;
 
-  /* ---------- 玻璃降级用的实色 ----------
-     @supports / prefers-reduced-transparency 里那两段必须给不透明底，
-     否则"降低透明度"的用户看到的是更糊的半透明。这两组值也走 token：
-     降级色和正常态一样需要能改一处、全局生效。 */
+  /* 常驻表面与浮层的实色变量 */
   --solid-topbar:#F4F7F8; --solid-filters:#FBFCFC; --solid-col:#EEF2F3;
   --solid-float:#F7FAFB;  --solid-menu:#FBFDFD;
-  --solid-col-rt:#F2F5F6; --solid-float-rt:#F8FAFB;
+  --focus:#B83C13;
   /* 卡片悬停时的底色：比纯白暖半格，别写死 */
   --card-hover-bg:#FDFEFE;
-  /* 主区背景三色标 + 两层光斑（玻璃有东西可折的唯一来源） */
+  /* 主区背景三色标与两层柔光 */
   --main-top:#F2F5F5; --main-mid:#EAEFF0; --main-bot:#E2E8EA;
   --main-glow-a:#FFFFFF; --main-glow-b:#F6F9FA;
   /* 主区那层几乎看不见的网格刻度（见 .main:before） */
@@ -229,17 +211,8 @@ input,select,textarea{font:inherit}
      滚动条 —— 项目一多，标题和底部状态块就被一起推出去了 */
   padding:18px 12px 12px; overflow:hidden;
   border-right:1px solid rgba(120,136,142,.28);
-  /* 底色提亮一档：原来的最暗端 #cbd2d4 上，--text-3 只有 2.41:1，
-     侧栏里的说明文字（「未分配」、计数、section 标题）实际看不清。
-     现在是 #f0f3f3 → #dde3e5，同一档文字最低 3.82:1（最暗端），
-     亮端 4.44:1；正文一级（--text-2）全程 4.1:1 以上。 */
-  background:
-    linear-gradient(145deg, rgba(255,255,255,.88) 0%, rgba(242,245,246,.74) 40%, rgba(224,230,232,.84) 100%),
-    linear-gradient(180deg,var(--side-top) 0%,var(--side-mid) 72%,var(--side-bot) 100%);
-  box-shadow:
-    inset 1px 0 0 rgba(255,255,255,.9),
-    inset -1px 0 0 rgba(120,136,142,.12),
-    8px 0 26px -22px rgba(40,58,66,.55);
+  background:linear-gradient(180deg,var(--side-top) 0%,var(--side-mid) 72%,var(--side-bot) 100%);
+  box-shadow:var(--raise-hi),var(--shadow-1);
 }
 /* 侧栏横向拉丝：拟态金属的那层"纹理记忆" */
 .sidebar:before{
@@ -262,9 +235,45 @@ input,select,textarea{font:inherit}
 .brand-mark{width:34px;height:34px;flex:0 0 auto;display:block;line-height:0}
 .brand-mark svg{width:100%;height:100%;display:block;border-radius:var(--radius-sm)}
 .brand-mark svg rect{shape-rendering:crispEdges}
-/* 品牌图标：浅底用浅款，深底用深款（--lg-* 就在上面 :root 里） */
-@media (prefers-color-scheme: dark){
-  :root{--lg-bg:#111A24;--lg-c:#F2F4F7;--lg-line:#B7C0CC}
+/* 深色沿用同一组语义变量，覆盖常驻页面、抽屉和顶层弹窗。 */
+@media (prefers-color-scheme:dark){
+  :root{
+    color-scheme:dark;
+    --ink:#F0F3F4; --slate-700:#BBC5CA; --text-2:#D2DADF; --text-3:#BBC5CA; --text-4:#A7B5BE;
+    --silver-00:#30393F; --silver-50:#252D32; --silver-200:#45535D;
+    --hair:#48565F; --line:#71828C; --line-strong:#8799A3; --rail-line:#71828C;
+    --accent-text:#FFB099; --accent-text-hi:#FFC0AB; --danger-text:#FFAFA7;
+    --orange-soft:#492E28; --orange-soft-hi:#53352C; --orange-soft-edge:#815548; --orange-soft-edge-hi:#AD7361;
+    --ok-text:#98DEC9; --warn-text:#F9CF91; --danger-edge:#815548; --danger-edge-hi:#BC7C71;
+    --banner-bad-bg:#492E28; --banner-bad-ink:#FFC0AB; --banner-bad-edge:#815548;
+    --banner-warn-bg:#40351F; --banner-warn-ink:#F9CF91; --banner-warn-edge:#816A3F;
+    --draft-ink:#DED2F5; --draft-bg:#3E354B; --draft-edge:#736386;
+    --neutral-ink:#CCD7DD; --neutral-bg:#39464D;
+    --merge-ink:#AFD5F3; --merge-bg:#233B4B; --merge-edge:#567690;
+    --split-ink:#D0C9FA; --split-bg:#38344C; --split-edge:#746B97;
+    --dep-ink:#A5DEDC; --dep-bg:#263E43; --dep-edge:#50767B;
+    --ctl-edge:#657681; --ctl-edge-hi:#94A5AF;
+    --ctl-raise:linear-gradient(180deg,#3A454D,#30383F);
+    --ctl-inset:#252B30; --ctl-inset-shadow:inset 0 1px 3px rgba(0,0,0,.38);
+    --focus:#FFB099; --ctl-focus-ring:0 0 0 3px rgba(255,176,153,.28);
+    --table-bg:#293137; --table-head:#333E45; --table-row-hi:#354047; --table-edge:#657681;
+    --p0:#FFC0AB; --p0-soft:#492E28; --p1:#F9CF91; --p1-soft:#40351F;
+    --p2:#BAD6E4; --p2-soft:#30424C; --p3:#CCD7DD; --p3-soft:#354249;
+    --p4:#C3CBD1; --p4-soft:#394148;
+    --lg-bg:#111A24; --lg-c:#F2F4F7; --lg-line:#B7C0CC;
+    --side-top:#2D363C; --side-mid:#293137; --side-bot:#252D32;
+    --solid-topbar:#2D363C; --solid-filters:#293137; --solid-col:#303A41;
+    --solid-float:#2D353B; --solid-menu:#2D353B; --card-hover-bg:#323D44;
+    --num-edge:#657681; --num-todo-bg:#492E28; --num-todo-edge:#815548;
+    --num-doing-bg:#40351F; --num-doing-edge:#816A3F; --num-done-bg:#253E37; --num-done-edge:#537B6E;
+    --main-top:#2C353C; --main-mid:#252D32; --main-bot:#20272C;
+    --main-glow-a:#39464E; --main-glow-b:#303D45; --grid-line:#7E96A31A;
+    --sect-h-a:#353F46; --sect-h-b:#313B42;
+    --glass-strong-a:#37434A; --glass-hair:rgba(153,171,182,.28);
+    --raise-hi:inset 0 1px 0 rgba(255,255,255,.13);
+    --shadow-1:0 1px 2px rgba(0,0,0,.26); --shadow-2:0 12px 32px rgba(0,0,0,.30);
+  }
+  .sidebar::before{display:none}
 }
 .lg-bg{fill:var(--lg-bg)}
 .lg-c rect{fill:var(--lg-c)}
@@ -290,11 +299,11 @@ input,select,textarea{font:inherit}
      它是标题旁的附属动作，不该和顶部筛选条抢视觉 */
   border-color:transparent; background:transparent; box-shadow:none;
 }
-.side-add:hover{color:var(--ink);background:rgba(255,255,255,.72);border-color:rgba(120,136,142,.30)}
-.side-add:focus-visible{outline:none;border-color:var(--orange);box-shadow:var(--ctl-focus-ring)}
+.side-add:hover{color:var(--ink);background:var(--silver-00);border-color:rgba(120,136,142,.30)}
+.side-add:focus-visible{outline:2px solid var(--focus);outline-offset:1px;box-shadow:var(--ctl-focus-ring)}
 .menu{display:flex; flex-direction:column; gap:3px}
 .nav-link{
-  display:flex; align-items:center; gap:9px; justify-content:space-between;
+  background:transparent;font-family:var(--font-ui);text-align:left;display:flex; align-items:center; gap:9px; justify-content:space-between;
   border:1px solid transparent; padding:8px 10px; border-radius:var(--radius-sm);
   font-size:12px; color:var(--text-2); cursor:pointer;
   transition:background .16s, border-color .16s, color .16s;
@@ -309,9 +318,9 @@ input,select,textarea{font:inherit}
 /* 选中项：从侧栏面板上"凸起来"的一块 */
 .nav-link.active{
   border-color:rgba(120,136,142,.34); color:var(--text-1); font-weight:700;
-  background:linear-gradient(180deg,#ffffff,rgba(244,248,249,.9));
+  background:var(--ctl-raise);
   box-shadow:
-    inset 0 1px 0 #fff,
+    var(--raise-hi),
     inset 0 -1px 0 rgba(120,136,142,.10),
     0 1px 2px rgba(40,58,66,.06), 0 8px 18px -12px rgba(40,58,66,.42);
 }
@@ -322,31 +331,21 @@ input,select,textarea{font:inherit}
 .ico-initial{
   display:none;width:18px;height:18px;line-height:18px;text-align:center;
   font:600 10.5px var(--font-mono);color:var(--text-2);
-  background:rgba(255,255,255,.62);border:1px solid var(--line);border-radius:var(--radius-xs);
+  background:var(--silver-00);border:1px solid var(--line);border-radius:var(--radius-xs);
   flex:0 0 auto;
 }
 .nav-link.active .ico-initial{background:var(--orange-cta);border-color:var(--orange-cta-deep);color:#fff}
 .nav-link .cnt{
   font:10.5px/15px var(--font-mono); color:var(--text-3); min-width:19px; text-align:center;
-  padding:0 5px; border-radius:999px; background:rgba(255,255,255,.52);
+  padding:0 5px; border-radius:999px; background:var(--silver-00);
   border:1px solid transparent; transition:.16s;
 }
-.nav-link:hover{border-color:rgba(120,136,142,.30);background:rgba(255,255,255,.42)}
+.nav-link:hover{border-color:var(--ctl-edge);background:var(--silver-00)}
 .nav-link.active .cnt{background:var(--orange-cta);color:#fff;border-color:var(--orange-cta-deep)}
 
 /* 「待澄清」是流水线的第一道关卡：图标走淡紫，跟橙（要做）/ 绿（做完）都不撞 */
 .nav-link--draft svg{color:var(--draft-ink);opacity:1}
-/* 「归档」入口：贴在「已完成」行右侧的小字链接，不做成大按钮 —— 它是翻旧账，不是主流程 */
-.nav-act{
-  flex:0 0 auto;margin-left:2px;padding-left:7px;
-  border-left:1px solid rgba(120,136,142,.28);
-  font:10.5px var(--font-mono);color:var(--text-3);letter-spacing:.2px;
-  display:inline-flex;align-items:center;gap:3px;cursor:pointer;
-  transition:color .16s;
-}
-.nav-act:hover{color:var(--accent-text)}
-.nav-act.active{color:var(--accent-text);font-weight:700;border-left-color:var(--orange)}
-.nav-act i{font-style:normal;font-variant-numeric:tabular-nums}
+.nav-link:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
 /* 「默认」不是普通项目，是未分配收件筐：名字后面淡写一句，图标也换掉 */
 /* 侧栏里的最弱一级不能用全局 --text-4：
    侧栏底是银灰渐变（最暗端 #dde3e5），--text-4 在那里只有 3.56。
@@ -372,8 +371,8 @@ input,select,textarea{font:inherit}
   display:flex; align-items:center; gap:7px;
   padding:7px 8px; border-radius:var(--radius-sm);
   border:1px solid rgba(120,136,142,.26);
-  background:linear-gradient(160deg, rgba(244,247,248,.9), rgba(226,232,234,.82));
-  box-shadow:inset 0 1px 0 rgba(255,255,255,.85), 0 4px 12px -10px rgba(40,58,66,.5);
+  background:var(--solid-topbar);
+  box-shadow:var(--raise-hi),var(--shadow-1);
 }
 .sys-online{display:flex;align-items:center;gap:5px;font:10px var(--font-mono);color:var(--text-2);letter-spacing:.4px}
 .sys-online:before{
@@ -421,9 +420,9 @@ input,select,textarea{font:inherit}
   width:26px;height:26px;line-height:1;
   font:700 13px/1 var(--font-ui);letter-spacing:0;
   border-radius:var(--radius-sm);
-  background:rgba(255,255,255,.72);border:1px solid rgba(120,136,142,.28);
+  background:var(--silver-00);border:1px solid rgba(120,136,142,.28);
   color:var(--text-1);
-  box-shadow:inset 0 1px 0 #fff, 0 1px 2px rgba(40,58,66,.06);
+  box-shadow:var(--raise-hi), 0 1px 2px rgba(40,58,66,.06);
 }
 .app.side-collapsed .nav-link:hover .ico-initial{border-color:rgba(120,136,142,.44);color:var(--text-1)}
 .app.side-collapsed .nav-link.active .ico-initial{
@@ -431,8 +430,7 @@ input,select,textarea{font:inherit}
   box-shadow:inset 0 1px 0 rgba(255,255,255,.28), 0 2px 6px -2px rgba(201,58,12,.5);
 }
 .app.side-collapsed .nav-link .cnt{display:none}
-/* 窄轨里放不下「归档」小字和「未分配」后缀，只留图标 —— 点图标仍能进视图 */
-.app.side-collapsed .nav-act,
+/* 窄轨隐藏项目后缀。 */
 .app.side-collapsed .nav-sub{display:none}
 .app.side-collapsed .nav-link svg{width:18px;height:18px}
 .app.side-collapsed .nav-link::before{left:-6px}
@@ -456,14 +454,12 @@ input,select,textarea{font:inherit}
   min-width:0; min-height:0; width:100%;
   display:flex; flex-direction:column; overflow:hidden;
   position:relative;
-  /* 主区底：两层光斑 + 一条竖向渐变。三个色标都走 token ——
-     这组值是整页玻璃"有东西可折射"的唯一来源，散写就没法整体调。 */
   background:
-    radial-gradient(1100px 520px at 12% -8%, var(--main-glow-a) 0%, rgba(255,255,255,0) 62%),
-    radial-gradient(900px 460px at 96% 4%, var(--main-glow-b) 0%, rgba(246,249,250,0) 58%),
+    radial-gradient(1100px 520px at 12% -8%, var(--main-glow-a) 0%, transparent 62%),
+    radial-gradient(900px 460px at 96% 4%, var(--main-glow-b) 0%, transparent 58%),
     linear-gradient(180deg,var(--main-top) 0%,var(--main-mid) 62%,var(--main-bot) 100%);
 }
-/* 网格刻度：玻璃层要"有东西可折射"，但压到几乎看不见 */
+/* 主区的低对比度网格刻度 */
 .main:before{
   content:"";position:absolute;inset:0;pointer-events:none;opacity:.5;
   background-image:linear-gradient(var(--grid-line) 1px,transparent 1px),
@@ -471,25 +467,11 @@ input,select,textarea{font:inherit}
   background-size:40px 40px;
   mask-image:linear-gradient(to bottom,#000,transparent 62%);
 }
-/* 极轻的扫描光斑，给浮层玻璃制造亮度差 */
-.main:after{
-  content:"";position:absolute;inset:0;pointer-events:none;opacity:.9;
-  background:
-    /* 左上冷白：侧栏与顶栏的折射源 */
-    radial-gradient(560px 320px at 6% -6%, rgba(255,255,255,.95), rgba(255,255,255,0) 66%),
-    /* 中段一点冷蓝，让玻璃有"色可折" */
-    radial-gradient(620px 360px at 46% 8%, rgba(196,214,224,.5), rgba(196,214,224,0) 70%),
-    /* 右下暖光：和橙色强调呼应，别让整屏发灰 */
-    radial-gradient(520px 300px at 88% 96%, rgba(255,226,208,.55), rgba(255,226,208,0) 70%),
-    radial-gradient(420px 240px at 22% 100%, rgba(208,222,226,.5), rgba(208,222,226,0) 72%);
-}
-
 .topbar{
   height:56px; flex:0 0 auto; display:flex; align-items:center; justify-content:flex-start; gap:12px;
   padding:0 24px; position:relative; z-index:3;
   border-bottom:1px solid var(--glass-hair);
-  background:var(--glass-fill);
-  -webkit-backdrop-filter:var(--glass-blur); backdrop-filter:var(--glass-blur);
+  background:var(--solid-topbar);
   box-shadow:var(--raise-hi), 0 1px 0 rgba(120,136,142,.06), 0 6px 18px -12px rgba(40,58,66,.3);
 }
 .breadcrumb{display:flex;gap:9px;align-items:center;font:10.5px var(--font-mono);letter-spacing:.6px;color:var(--text-3)}
@@ -552,7 +534,7 @@ h1{
   border:1px solid var(--ctl-edge);
   border-radius:var(--radius-sm);
   background:var(--ctl-raise);
-  box-shadow:inset 0 1px 0 #fff, var(--shadow-1);
+  box-shadow:var(--raise-hi), var(--shadow-1);
   transition:border-color .16s, background .16s, box-shadow .16s,
              transform .12s cubic-bezier(.2,0,0,1), color .16s;
 }
@@ -562,7 +544,7 @@ h1{
 .doc-tab:hover, .dr-cta button:hover,
 .rel-dlg button:hover, .agent-act button:hover {
   border-color:var(--ctl-edge-hi); color:var(--ink);
-  box-shadow:inset 0 1px 0 #fff, var(--shadow-2);
+  box-shadow:var(--raise-hi), var(--shadow-2);
 }
 .icon-btn:active, .rail-toggle:active,
 .dlg button:active, .dr-row button:active, .pick-bar button:active,
@@ -575,7 +557,7 @@ h1{
 .pick-bar button:focus-visible, .dock .go:focus-visible,
 .doc-tab:focus-visible, .rel-dlg button:focus-visible,
 .agent-act button:focus-visible {
-  outline:none; border-color:var(--orange); box-shadow:var(--ctl-focus-ring);
+  outline:2px solid var(--focus);outline-offset:1px;box-shadow:var(--ctl-focus-ring);
 }
 .icon-btn:disabled, .dlg button:disabled, .dr-row button:disabled,
 .rel-dlg button:disabled, .agent-act button:disabled {
@@ -583,14 +565,14 @@ h1{
 }
 
 /* 主按钮：深橙底 + 白字。不要换回 --orange（3.53:1，不过 AA） */
-.dlg button.primary, .dr-row button.primary, .dock .go:not(:disabled),
+.dlg button.primary, .dr-row button.primary, .dock .go:not(:disabled), .mini-btn.primary,
 .dr-cta button.primary, .rel-dlg button.primary, .agent-act button.primary {
   color:#fff; font-weight:750;
   border-color:var(--orange-cta-deep);
   background:linear-gradient(180deg,var(--orange-cta-hi),var(--orange-cta));
   box-shadow:inset 0 1px 0 rgba(255,255,255,.22), 0 2px 8px -2px rgba(191,58,15,.42);
 }
-.dlg button.primary:hover, .dr-row button.primary:hover, .dock .go:hover:not(:disabled),
+.dlg button.primary:hover, .dr-row button.primary:hover, .dock .go:hover:not(:disabled), .mini-btn.primary:hover,
 .dr-cta button.primary:hover, .rel-dlg button.primary:hover, .agent-act button.primary:hover {
   color:#fff;
   background:linear-gradient(180deg,var(--orange-cta-hover-hi),var(--orange-cta-hover));
@@ -610,7 +592,7 @@ h1{
    组件里只写宽高、内边距和字号。新增输入框时直接沿用选择器列表。
    ========================================================================== */
 .dock textarea, .dr-foot textarea,
-.dlg select, .dlg input[type=text], .dlg input:not([type]), .dlg textarea,
+.dlg select, .dlg input[type=number], .dlg input[type=text], .dlg input:not([type]), .dlg textarea,
 .rel-dlg input, .rel-dlg select,
 .pick-bar input, .dir-row input, .dr-title-in, .sect-edit, .picker-in, .rel-split,
 .tbl-in {
@@ -627,9 +609,9 @@ h1{
 .rel-dlg input:focus, .rel-dlg select:focus,
 .pick-bar input:focus, .dir-row input:focus, .dr-title-in:focus, .sect-edit:focus,
 .picker-in:focus, .rel-split:focus, .tbl-in:focus {
-  background:#fff;
-  border-color:var(--orange);
-  box-shadow:var(--ctl-inset-shadow), var(--ctl-focus-ring);
+  background:var(--table-bg);
+  outline:2px solid var(--focus);outline-offset:1px;
+  box-shadow:var(--ctl-inset-shadow),var(--ctl-focus-ring);
 }
 .dock textarea::placeholder, .dr-foot textarea::placeholder,
 .dlg input::placeholder, .rel-dlg input::placeholder {color:var(--text-4)}
@@ -640,24 +622,25 @@ h1{
   /* 挪进 .top-line 之后不再需要自己往下顶 13px —— 那一截是给「单独一行」留的 */
   padding:3px 3px 3px 10px;
   border:1px solid var(--glass-hair);border-radius:var(--radius-sm);
-  background:var(--glass-fill-strong);
-  -webkit-backdrop-filter:var(--glass-blur-lite); backdrop-filter:var(--glass-blur-lite);
+  background:var(--solid-filters);
   box-shadow:
-    inset 0 1px 0 rgba(255,255,255,.95),
+    var(--raise-hi),
     inset 0 -1px 0 rgba(120,136,142,.08),
     var(--shadow-1);
   transition:border-color .16s, background .16s, box-shadow .16s;
 }
-.filters:hover{border-color:rgba(120,136,142,.38);background:rgba(255,255,255,.9)}
+.filters:hover{border-color:var(--ctl-edge-hi);background:var(--table-row-hi)}
 .filters-ico{display:grid;place-items:center;width:13px;height:13px;color:var(--text-3);margin-right:5px;flex:0 0 auto}
 .filters-ico svg{width:13px;height:13px;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 
 /* 原生 select 只留作状态源，视觉交给 .sel（筛选条和弹窗共用）。
    前面加 body 是为了压过后面 .dlg select 之类按标签写的尺寸规则。 */
-body select.sel-native{
+body select.sel-native:not(.sel-fallback){
   position:absolute;width:1px;height:1px;opacity:0;pointer-events:none;
   left:-9999px;top:auto;padding:0;border:0;
 }
+select.sel-fallback{max-width:100%;min-height:36px;color:var(--ink);background:var(--ctl-inset);
+  border:1px solid var(--ctl-edge);border-radius:var(--radius-sm);padding:0 8px}
 
 /* ---------- 自定义下拉：两档尺寸 ----------
    .sel            紧凑档，给筛选条（26px 高，无边框融进工具条）
@@ -674,8 +657,8 @@ body select.sel-native{
 .sel-btn .lbl{max-width:132px;overflow:hidden;text-overflow:ellipsis}
 .sel-btn .carw{width:11px;height:11px;flex:0 0 auto;opacity:.72;transition:transform .18s cubic-bezier(.2,0,0,1)}
 .sel.open .sel-btn .carw{transform:rotate(180deg)}
-.sel-btn:hover{background:rgba(255,255,255,.95);border-color:var(--line)}
-.sel-btn:focus-visible{outline:2px solid var(--orange);outline-offset:1px}
+.sel-btn:hover{background:var(--table-row-hi);border-color:var(--line)}
+.sel-btn:focus-visible{outline:2px solid var(--focus);outline-offset:1px}
 .sel.on .sel-btn{
   color:var(--accent-text);font-weight:600;background:var(--orange-soft);border-color:var(--orange-soft-edge);
 }
@@ -693,7 +676,7 @@ body select.sel-native{
 }
 .sel--inline .sel-btn .lbl{max-width:56px}
 .sel--inline .sel-btn:hover{border-color:rgba(120,136,142,.46)}
-.sel--inline.open .sel-btn{border-color:var(--orange);background:#fff}
+.sel--inline.open .sel-btn{border-color:var(--orange);background:var(--table-bg)}
 .sel--inline .sel-menu{min-width:104px;width:max-content}
 
 /* 表单档：材质对齐「输入框」总则，只差在右侧要放箭头 */
@@ -713,7 +696,7 @@ body select.sel-native{
 }
 .sel--field.open .sel-btn,
 .sel--field .sel-btn:focus-visible{
-  outline:none;border-color:var(--orange);background:#fff;
+  outline:2px solid var(--focus);outline-offset:1px;background:var(--table-bg);
   box-shadow:var(--ctl-inset-shadow), var(--ctl-focus-ring);
 }
 
@@ -723,12 +706,11 @@ body select.sel-native{
   min-width:max(100%,172px);width:max-content;max-width:340px;
   max-height:288px;overflow:auto;
   padding:4px;border-radius:var(--radius-md);
-  border:1px solid rgba(255,255,255,.75);
+  border:1px solid var(--ctl-edge);
   /* 选项文字必须压得住背景：菜单是"可读层"，不做低透明度玻璃 */
-  background:linear-gradient(168deg,var(--glass-strong-a),var(--glass-strong-b));
-  -webkit-backdrop-filter:saturate(1.4) blur(28px); backdrop-filter:saturate(1.4) blur(28px);
+  background:var(--solid-menu);
   box-shadow:
-    inset 0 1px 0 #fff,
+    var(--raise-hi),
     inset 0 0 0 1px rgba(120,136,142,.16),
     0 8px 18px -10px rgba(40,58,66,.30), 0 26px 46px -22px rgba(27,39,43,.40);
   opacity:0;transform:translateY(-5px) scale(.985);pointer-events:none;
@@ -740,6 +722,11 @@ body select.sel-native{
 .sel.open .sel-menu,.sel--field.open .sel-menu,
 .sel--inline.open .sel-menu,.combo.open .sel-menu{
   opacity:1;transform:none;pointer-events:auto;
+}
+.sel-menu[popover]{
+  position:fixed;inset:auto;margin:0;min-width:0;max-width:calc(100vw - 16px);
+  width:max-content;background:var(--solid-menu);border-color:var(--ctl-edge);
+  box-shadow:var(--shadow-2);transition:none
 }
 .sel-opt{
   display:flex;align-items:center;gap:7px;
@@ -754,9 +741,11 @@ body select.sel-native{
   flex:0 0 auto;margin-left:auto;padding-left:10px;
   font:10px var(--font-mono);color:var(--text-3);
 }
-.sel-opt:hover,.sel-opt.hot{background:rgba(120,136,142,.13)}
-.sel-opt[aria-selected="true"]{color:var(--accent-text-hi);font-weight:700;background:rgba(250,70,22,.10)}
-.sel-opt[aria-selected="true"] .sub{color:var(--accent-text);opacity:.8}
+.sel-opt:hover{background:var(--table-row-hi)}
+.sel-opt.hot{background:var(--table-row-hi);outline:1px solid var(--focus);outline-offset:-1px}
+.sel-opt[aria-disabled="true"]{opacity:.55;cursor:default}
+.sel-opt[aria-selected="true"]{color:var(--accent-text-hi);font-weight:700;background:var(--orange-soft)}
+.sel-opt[aria-selected="true"] .sub{color:var(--accent-text-hi)}
 .sel-opt[aria-selected="true"]::after{
   content:"";margin-left:8px;width:10px;height:10px;flex:0 0 auto;
   background:no-repeat center/10px url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2 6.4l2.6 2.6L10 3.4' fill='none' stroke='%23FA4616' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
@@ -780,7 +769,7 @@ body select.sel-native{
 
 /* ---------- 关系浮层（【合】/【拆】徽章点开的那块）----------
    材质和层级完全复用 .picker：它也是从卡片上弹出来的、也要盖住抽屉，
-   所以 body 上挂、z-index 72、.sel-menu 的玻璃底。这里只写差量：
+   所以 body 上挂、z-index 72、.sel-menu 的实底。这里只写差量：
    比项目浮层宽一点（标题长），不需要搜索框。 */
 .links-pick{
   position:fixed;left:0;top:0;z-index:72;
@@ -813,7 +802,7 @@ body select.sel-native{
 }
 .rel-row > span:first-child{overflow:hidden;text-overflow:ellipsis}
 .rel-row .sub{margin-left:auto;flex:0 0 auto;font:10px var(--font-mono);color:var(--text-4)}
-.rel-row:hover{border-color:var(--ctl-edge-hi);background:#fff}
+.rel-row:hover{border-color:var(--ctl-edge-hi);background:var(--table-bg)}
 .rel-row:focus-visible{outline:none;box-shadow:var(--ctl-focus-ring)}
 .rel-cap{font:10px var(--font-mono);color:var(--text-3);letter-spacing:.4px;margin:7px 0 2px}
 .rel-cap:first-child{margin-top:0}
@@ -839,36 +828,7 @@ body select.sel-native{
 }
 .rel-warn > span{flex:1;min-width:0}
 .rel-warn .mini-btn{flex:0 0 auto;padding:2px 7px;font-size:10px}
-/* 合并 / 拆分的输入浮层：加在 .links-pick 上的差量。
-   它要摆一个勾选列表或一段 textarea，所以比关系浮层高一点、铺满宽。 */
-/* 「挂一个 Agent 会话」要摆 4 个字段 + 一段路径，330px 塞不下：
-   说明折成四行、路径被截断。它不是小浮层，是表单弹窗。
-   （合并/拆分那些仍然用 .links-pick 的 330px，没被牵连。）
-
-   ⚠️ max-height 也要一并放开。.links-pick 给的是 360px + overflow:auto，
-   表单内容实测 414px —— 结果「取消 / 挂上」被压到面板下方（实测 514px，
-   面板底 508px），得先在弹窗里滚动才看得见提交按钮。
-   而且 overflow:auto 还会裁掉下拉菜单。
-
-   所以这一档：不设上限、不裁内容（overflow:visible）。表单高度是固定的，
-   正常窗口放得下；真放不下时宁可溢出到面板外（看得见、点得到），
-   也不要裁成一条滚动条。 */
-.rel-dlg--wide{
-  width:min(430px,92vw);max-width:min(430px,92vw);
-  max-height:min(620px,calc(100vh - 40px));
-  overflow:visible;
-}
-/* 标题 / 说明 / 页脚的尺寸都按「弹窗」那一档来，不按「小浮层」：
-   这是要人做决定的地方，和 .dlg 里长得一样才好认。 */
-.rel-dlg{padding:14px 14px 12px;gap:9px}
-.rel-dlg-h{font-size:14px;font-weight:750;color:var(--text-1);letter-spacing:-.2px}
-.rel-dlg-hint{font:11px/1.65 var(--font-ui);color:var(--text-3)}
-/* 页脚：和 .dlg .dlg-foot 一样靠右。抽屉里那个 .rel-act（四个工具按钮）
-   仍然左对齐换行 —— 所以只加在弹窗壳上，不改 .rel-act 本身。 */
-.rel-dlg .rel-act{justify-content:flex-end;margin-top:11px;flex-wrap:nowrap}
-/* 弹窗页脚的按钮尺寸：材质见「按钮总则」，这里只写差量。 */
-.rel-dlg button{font-size:12px;padding:7px 14px}
-/* 勾选列表：内容层，实底，逐条 —— 不能是玻璃，字要贴在稳定底色上 */
+/* 关系表单里的勾选列表使用实底和独立滚动。 */
 .rel-picks{
   display:flex;flex-direction:column;gap:3px;
   max-height:190px;overflow:auto;padding:3px 0;
@@ -880,11 +840,11 @@ body select.sel-native{
   white-space:nowrap;overflow:hidden;
   transition:background .16s, border-color .16s;
 }
-.rel-pick:hover{background:#fff;border-color:var(--ctl-edge)}
+.rel-pick:hover{background:var(--table-bg);border-color:var(--ctl-edge)}
 /* 标题是唯一可伸缩的那一段（.sub 靠右固定），别用 :first-of-type —— 加了
    自绘方块之后第一个 span 就是 .box 了，省略号会落到方块上。 */
 .rel-pick .pick-name{overflow:hidden;text-overflow:ellipsis}
-/* 右侧的项目名：压在浮层玻璃上，--text-4 在这里只有 4.1，用 --text-3 */
+/* 右侧项目名使用说明文字色。 */
 .rel-pick .sub{margin-left:auto;flex:0 0 auto;font:10px var(--font-mono);color:var(--text-3)}
 /* 原生控件的隐藏与 .box 的画法在「复选框 / 单选」那一节，和 .chk 共用一套 ——
    这里不再自己写一遍（写两遍必然改一处忘一处）。 */
@@ -958,7 +918,7 @@ body select.sel-native{
   transition:border-color .16s, background .16s, box-shadow .16s;
 }
 .combo input:focus{
-  background:#fff;border-color:var(--orange);
+  background:var(--table-bg);border-color:var(--orange);
   box-shadow:var(--ctl-inset-shadow), var(--ctl-focus-ring);
 }
 .combo .combo-toggle{
@@ -970,6 +930,7 @@ body select.sel-native{
 .combo .combo-toggle:hover{background:rgba(120,136,142,.11);color:var(--text-2);box-shadow:none}
 .combo .combo-toggle svg{width:12px;height:12px;transition:transform .18s cubic-bezier(.2,0,0,1)}
 .combo.open .combo-toggle svg{transform:rotate(180deg)}
+.combo .combo-toggle[hidden]{display:none}
 .combo .sel-menu{min-width:100%;width:100%;max-width:none;max-height:300px}
 
 /* ---------- 复选框 / 单选：跟整个页面的青灰调一致 ----------
@@ -1004,7 +965,7 @@ body select.sel-native{
   box-shadow:inset 0 1px 0 rgba(255,255,255,.25);
 }
 .chk input:checked + .box::after, .rel-pick input:checked + .box::after{opacity:1;transform:none}
-.chk input:focus-visible + .box, .rel-pick input:focus-visible + .box{outline:none;border-color:var(--orange);box-shadow:var(--ctl-focus-ring)}
+.chk input:focus-visible + .box, .rel-pick input:focus-visible + .box{outline:2px solid var(--focus);outline-offset:1px;box-shadow:var(--ctl-focus-ring)}
 .chk:hover .box, .rel-pick:hover .box{border-color:rgba(120,136,142,.6)}
 .chk .chk-text{line-height:1.5}
 /* 单选（挂到父卡下）：同一套方块，只是圆的和一个实心点，不用勾 */
@@ -1040,31 +1001,8 @@ body select.sel-native{
 .col{
   position:relative; overflow:hidden; display:flex; flex-direction:column; min-height:96px;
   border:1px solid rgba(120,136,142,.30); border-radius:var(--radius-lg);
-  /* 玻璃：整列是一块悬浮玻璃板，卡片浮在它上面。
-     底色带一点点冷调，白瓷卡片才"浮"得出来。 */
-  background:linear-gradient(152deg, rgba(253,255,255,.78) 0%, rgba(216,228,233,.66) 55%, rgba(196,211,218,.74) 100%);
-  -webkit-backdrop-filter:var(--glass-blur-lite); backdrop-filter:var(--glass-blur-lite);
-  box-shadow:
-    inset 0 1.5px 0 rgba(255,255,255,.98),
-    inset 0 -1.5px 0 rgba(120,136,142,.14),
-    inset 1px 0 0 rgba(255,255,255,.6),
-    inset -1px 0 0 rgba(120,136,142,.08),
-    0 1px 2px rgba(40,58,66,.05),
-    0 16px 34px -18px rgba(40,58,66,.34);
-}
-/* 顶部高光带：模拟玻璃边缘的折射亮线 */
-.col:before{
-  content:"";position:absolute;left:0;right:0;top:0;height:1px;pointer-events:none;
-  background:linear-gradient(90deg,
-    rgba(255,255,255,0) 0%, rgba(255,255,255,.95) 22%,
-    rgba(255,255,255,.95) 78%, rgba(255,255,255,0) 100%);
-}
-/* 右上角的斜向反光，玻璃感主要来自这一笔 */
-.col:after{
-  content:"";position:absolute;right:-40px;top:-58px;width:210px;height:150px;
-  pointer-events:none;transform:rotate(24deg);opacity:.75;
-  background:linear-gradient(180deg, rgba(255,255,255,.98), rgba(255,255,255,0));
-  filter:blur(7px);
+  background:var(--solid-col);
+  box-shadow:var(--raise-hi),var(--shadow-1);
 }
 .col-head{
   position:relative;z-index:1;
@@ -1076,7 +1014,7 @@ body select.sel-native{
 .col-num{
   margin-left:auto;
   font:500 10px/16px var(--font-mono);color:var(--text-3);
-  background:rgba(255,255,255,.7);border:1px solid var(--num-edge);
+  background:var(--table-bg);border:1px solid var(--num-edge);
   border-radius:999px;padding:0 7px;min-width:20px;text-align:center;
   font-variant-numeric:tabular-nums;
 }
@@ -1093,7 +1031,7 @@ body select.sel-native{
   border:1px solid rgba(120,136,142,.26); border-radius:var(--radius-md);
   padding:9px 11px 8px 14px; cursor:grab; position:relative; overflow:hidden;
   transition:border-color .16s, background .16s, transform .12s cubic-bezier(.2,0,0,1), box-shadow .16s;
-  background:#fff;
+  background:var(--table-bg);
   box-shadow:var(--shadow-0);
 }
 .card:hover{
@@ -1375,8 +1313,7 @@ body select.sel-native{
   flex:0 0 auto; margin-top:auto; display:flex; align-items:center; gap:8px;
   padding:10px 24px 13px; position:relative; z-index:3;
   border-top:1px solid var(--glass-hair);
-  background:var(--glass-fill);
-  -webkit-backdrop-filter:var(--glass-blur); backdrop-filter:var(--glass-blur);
+  background:var(--solid-topbar);
   box-shadow:var(--raise-hi), 0 -1px 0 rgba(120,136,142,.06), 0 -8px 22px -16px rgba(40,58,66,.35);
 }
 .dock .grow{flex:1;min-width:0;display:flex;flex-direction:column;gap:6px;position:relative}
@@ -1409,13 +1346,13 @@ body select.sel-native{
   max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
 }
 .dock .cap-msg:empty{display:none}
-.dock .cap-msg.ok{color:var(--ok)}
+.dock .cap-msg.ok{color:var(--ok-text)}
 .dock .cap-msg.err{color:var(--danger-text)}
 
 .dock-stub{
   flex:0 0 auto; display:none; align-items:center; gap:8px;
   padding:7px 24px; border-top:1px solid var(--line); position:relative; z-index:2;
-  background:rgba(246,248,248,.78); color:var(--text-3);
+  background:var(--solid-topbar);color:var(--text-3);
   font:10.5px var(--font-mono); letter-spacing:.4px; cursor:pointer;
 }
 .dock-stub:hover{color:var(--ink)}
@@ -1438,18 +1375,20 @@ body select.sel-native{
 
 /* ---------- 弹层通用 ---------- */
 dialog{
-  color:var(--ink);padding:0;width:min(440px,92vw);
-  border:1px solid rgba(255,255,255,.7); border-radius:var(--radius-xl);
-  background:linear-gradient(165deg,rgba(252,253,254,.93),rgba(232,238,240,.88));
-  -webkit-backdrop-filter:saturate(1.7) blur(26px); backdrop-filter:saturate(1.7) blur(26px);
-  box-shadow:
-    inset 0 1px 0 rgba(255,255,255,.95),
-    inset 0 0 0 1px rgba(120,136,142,.16),
-    0 10px 24px -12px rgba(40,58,66,.3), 0 40px 80px -30px rgba(27,39,43,.45);
+  color:var(--ink);padding:0;width:min(440px,calc(100vw - 24px));max-width:none;
+  max-height:none;overflow:visible;
+  border:1px solid var(--ctl-edge);border-radius:var(--radius-xl);
+  background:var(--solid-float);box-shadow:var(--shadow-2);
 }
-dialog::backdrop{background:rgba(30,40,45,.34); backdrop-filter:blur(3px)}
-.dlg{padding:20px 22px}
-.dlg h2{font-size:15px;font-weight:800;margin:0 0 15px;letter-spacing:-.2px}
+dialog::backdrop{background:rgba(16,23,28,.48)}
+.dlg{
+  display:flex;flex-direction:column;gap:10px;
+  max-height:calc(100vh - 24px);max-height:calc(100dvh - 24px);
+  padding:18px clamp(12px,4vw,22px);
+}
+.dlg h2{flex:none;font-size:15px;font-weight:800;margin:0;letter-spacing:-.2px}
+.dlg-content{min-width:0;min-height:0;overflow:auto;overscroll-behavior:contain;padding:3px}
+.rel-dlg--wide,#pickDlg{width:min(520px,calc(100vw - 24px))}
 .dlg .field{margin-bottom:12px}
 /* 字段标题。复选框用的 <label class="chk"> 也是 .field 的直接子元素，
    但它自己是一行正文，不能被这条小号大写字母的规则带走。 */
@@ -1461,21 +1400,31 @@ dialog::backdrop{background:rgba(30,40,45,.34); backdrop-filter:blur(3px)}
    只针对 .field 的直接子元素——嵌套在 .combo / .chk / .dir-row 里的控件
    有自己的尺寸，不能被这条一刀切。 */
 .dlg .field > select:not(.sel-native),
+.dlg .field > select.sel-fallback,
 .dlg .field > input[type=text],
+.dlg .field > input[type=number],
 .dlg .field > input:not([type]),
 .dlg .field > textarea{
   width:100%;font-size:12.5px;padding:8px 10px;
 }
 .dlg .hint{font:10px var(--font-mono);color:var(--text-3);margin-top:5px;line-height:1.6}
-.dlg .dlg-foot{display:flex;gap:8px;justify-content:flex-end;margin-top:16px}
+.dlg-error{margin:0;color:var(--danger-text);font-size:12px;line-height:1.5;overflow-wrap:anywhere}
+.dlg-error:empty{display:none}
+.dlg .dlg-foot{display:flex;flex:none;flex-wrap:wrap;gap:8px;justify-content:flex-end;margin:4px 0 0}
 /* 弹窗按钮只写尺寸，材质与配色见「按钮」总则 */
 .dlg button{font-size:12px;padding:8px 14px}
 /* 危险动作：语义类名统一叫 .btn--danger（见总则注释） */
-.dlg button.btn--danger{color:var(--orange-cta);border-color:var(--danger-edge)}
-.dlg button.btn--danger:hover{color:var(--orange-cta-deep);border-color:var(--danger-edge-hi)}
+.dlg button.btn--danger{color:var(--danger-text);border-color:var(--danger-edge)}
+.ask-fields{display:flex;flex-direction:column;gap:10px}
+.ask-fields:empty{display:none}
+.ask-field{display:flex;flex-direction:column;gap:5px}
+.ask-field>label:not(.chk){font:650 11px var(--font-ui);color:var(--text-2)}
+.ask-field>input{width:100%;min-height:36px;padding:6px 10px}
+.ask-field>textarea{min-height:88px;resize:vertical}
+.dlg button.btn--danger:hover{color:var(--danger-text);border-color:var(--danger-edge-hi)}
 
 /* 项目列表 */
-.proj-list{max-height:210px;overflow:auto;border:1px solid var(--line-strong);border-radius:var(--radius-sm);margin-bottom:9px;background:#fff}
+.proj-list{max-height:210px;overflow:auto;border:1px solid var(--line-strong);border-radius:var(--radius-sm);margin-bottom:9px;background:var(--table-bg)}
 .proj-row{display:flex;align-items:center;gap:8px;padding:9px 11px;border-bottom:1px solid var(--hair);cursor:pointer}
 .proj-row:last-child{border-bottom:none}
 .proj-row:hover{background:var(--silver-00)}
@@ -1501,7 +1450,7 @@ dialog::backdrop{background:rgba(30,40,45,.34); backdrop-filter:blur(3px)}
   font-size:11px;color:var(--text-3);width:100%;padding:6px 10px;
   border-style:dashed;background:transparent;box-shadow:none;
 }
-.mini:hover{color:var(--ink);border-color:var(--orange);background:rgba(255,255,255,.6);box-shadow:none}
+.mini:hover{color:var(--ink);border-color:var(--orange);background:var(--table-row-hi);box-shadow:none}
 
 /* 目录行：两行，不是一行挤五个控件。
    原来一行里塞了「路径 / 选目录 / 说明 / 主副 / 删除」，总最小宽度超过弹窗
@@ -1534,11 +1483,10 @@ dialog::backdrop{background:rgba(30,40,45,.34); backdrop-filter:blur(3px)}
 .dir-row .rm:hover{color:var(--p0);background:transparent;box-shadow:none}
 
 /* 目录浏览 */
-#pickDlg{width:min(520px,94vw)}
 .pick-bar{display:flex;gap:6px;margin-bottom:9px}
 .pick-bar button{font-size:12px;padding:5px 11px}
-.pick-bar input{flex:1;font:10.5px var(--font-mono);padding:6px 9px}
-.pick-list{height:290px;overflow:auto;border:1px solid var(--line-strong);border-radius:var(--radius-sm);background:#fff}
+.pick-bar input{flex:1;min-width:0;font:10.5px var(--font-mono);padding:6px 9px}
+.pick-list{height:290px;overflow:auto;border:1px solid var(--line-strong);border-radius:var(--radius-sm);background:var(--table-bg)}
 .pick-item{
   display:flex;align-items:center;gap:8px;padding:8px 11px;
   border-bottom:1px solid var(--hair);cursor:pointer;font-size:12.5px;
@@ -1553,24 +1501,22 @@ dialog::backdrop{background:rgba(30,40,45,.34); backdrop-filter:blur(3px)}
 .pick-empty{padding:16px;text-align:center;color:var(--text-3);font:11px var(--font-mono)}
 
 /* ---------- 抽屉 ---------- */
-.drawer-mask{
-  position:fixed;inset:0;background:rgba(28,38,43,.30);
-  -webkit-backdrop-filter:blur(3px); backdrop-filter:blur(3px);
-  opacity:0;pointer-events:none;transition:opacity .2s;z-index:70;
+body:has(.drawer.on) .app{width:calc(100% - var(--dr-width))}
+@media (min-width:1100px){
+  body:has(.drawer.on) .board-scroll{container-type:inline-size}
+  body:has(.drawer.on) .board:not(.board--single,.board--table){grid-template-columns:repeat(3,minmax(160px,1fr))}
+  @container (max-width:540px){
+    body:has(.drawer.on) .board:not(.board--single,.board--table){grid-template-columns:1fr}
+  }
 }
-.drawer-mask.on{opacity:1;pointer-events:auto}
 .drawer{
-  position:fixed;top:0;right:0;bottom:0;width:min(var(--dr-w,480px),94vw);
+  position:fixed;top:0;right:0;bottom:0;width:var(--dr-width);
   transform:translateX(100%);
   transition:transform .26s cubic-bezier(.2,0,0,1), width .22s cubic-bezier(.2,0,0,1);
   z-index:71;display:flex;overflow:hidden;
-  border-left:1px solid rgba(255,255,255,.7);
-  background:linear-gradient(168deg,rgba(250,252,253,.92) 0%,rgba(232,238,241,.90) 100%);
-  -webkit-backdrop-filter:saturate(1.7) blur(26px); backdrop-filter:saturate(1.7) blur(26px);
-  box-shadow:
-    inset 1px 0 0 rgba(255,255,255,.9),
-    inset 0 0 0 1px rgba(120,136,142,.12),
-    -24px 0 60px -20px rgba(27,39,43,.35);
+  border-left:1px solid var(--line);
+  background:var(--ctl-inset);color:var(--ink);
+  box-shadow:var(--shadow-2);
 }
 .drawer.on{transform:none}
 /* 左边缘拖拽条：抽屉本身也能拉宽。
@@ -1623,8 +1569,7 @@ body.col-resizing .drawer{transition:none}
 .dr-doc-h{
   flex:0 0 auto;display:flex;align-items:center;gap:7px;
   padding:9px 12px 9px 14px;border-bottom:1px solid rgba(120,136,142,.20);
-  background:linear-gradient(180deg,rgba(255,255,255,.72),rgba(255,255,255,.22));
-  box-shadow:inset 0 -1px 0 rgba(255,255,255,.6);
+  background:var(--ctl-inset);
 }
 .dr-doc-tabs{flex:1;min-width:0;display:flex;gap:4px}
 /* 只写差量：材质见「按钮」总则 */
@@ -1681,24 +1626,36 @@ body.col-resizing .drawer{transition:none}
 .doc-md th{background:var(--silver-00);font-weight:750;color:var(--text-1);font-size:11.5px;letter-spacing:.2px}
 .doc-md tr:last-child td{border-bottom:none}
 .dr-head{
-  flex:0 0 auto;padding:15px 16px 12px;
+  flex:0 0 auto;padding:16px 24px 12px;
   display:flex;align-items:flex-start;gap:9px;
-  border-bottom:1px solid rgba(120,136,142,.20);
-  background:linear-gradient(180deg,rgba(255,255,255,.72),rgba(255,255,255,.22));
-  box-shadow:inset 0 -1px 0 rgba(255,255,255,.6);
+  border-bottom:1px solid var(--hair);
+  background:var(--ctl-inset);position:relative;z-index:2;
 }
 .dr-head .ttl{flex:1;min-width:0}
-.dr-head .ttl b{font-size:13.5px;font-weight:750;display:block;line-height:1.45;letter-spacing:-.2px}
+.dr-head .ttl b{font-size:21px;font-weight:750;display:block;line-height:1.35;overflow-wrap:anywhere}
 /* 标题就地编辑：点一下 b 换成 input。只写差量 —— 材质走「输入框」总则 */
 .dr-head .ttl b[data-edit]{cursor:text;border-radius:var(--radius-xs);transition:background .14s, box-shadow .14s}
-.dr-head .ttl b[data-edit]:hover{background:rgba(255,255,255,.72);box-shadow:inset 0 0 0 1px var(--ctl-edge)}
+.dr-head .ttl b[data-edit]:hover{background:var(--silver-00);box-shadow:inset 0 0 0 1px var(--ctl-edge)}
 .dr-title-in{
   width:100%;font-size:13.5px;font-weight:750;line-height:1.45;letter-spacing:-.2px;
   padding:3px 7px;
 }
-/* 抽屉头部的主按钮区：待澄清时占一行，别和「删/✕」抢位置 */
-.dr-cta{display:flex;gap:7px;align-items:center;margin-top:9px;flex-wrap:wrap}
+.dr-cta{display:flex;gap:7px;align-items:center;flex-wrap:wrap}
 .dr-cta button{font-size:11.5px;padding:6px 12px}
+.dr-ctl{display:flex;align-items:flex-start;gap:6px;flex-shrink:0}
+.dr-more{position:relative}
+.dr-more summary{list-style:none;cursor:pointer}
+.dr-more summary::-webkit-details-marker{display:none}
+.dr-more-menu{
+  position:absolute;right:0;top:calc(100% + 4px);min-width:132px;padding:4px;
+  border:1px solid var(--ctl-edge);border-radius:var(--radius-md);
+  background:var(--glass-strong-a);background:color-mix(in srgb,var(--glass-strong-a) 78%,transparent);
+  box-shadow:var(--shadow-2);
+  -webkit-backdrop-filter:var(--glass-blur-lite);backdrop-filter:var(--glass-blur-lite);
+}
+.dr-more-options{display:grid;gap:4px;background:var(--ctl-inset);border-radius:var(--radius-sm)}
+.dr-more-options button{justify-content:flex-start;padding:6px 8px}
+.dr-back{align-self:flex-start;margin:8px 24px 0}
 /* 「还缺这些」：内容层，实底，逐条列 */
 .dr-gaps{margin:0;padding-left:16px;font-size:12px;line-height:1.75;color:var(--text-2)}
 .dr-gaps li{margin:2px 0}
@@ -1717,6 +1674,45 @@ body.col-resizing .drawer{transition:none}
 .ver-opt{margin:2px 0 0 14px;color:var(--text-2);font-size:11.5px}
 .ver-foot{margin-top:10px;font:10.5px var(--font-mono);color:var(--text-3);word-break:break-all}
 .ver-err{margin-top:8px;font-size:11.5px;color:var(--p0);line-height:1.6}
+.ver-decision{margin-top:12px;padding-top:10px;border-top:1px solid var(--line)}
+.ctx-wrap{display:flex;flex-direction:column;gap:6px}
+.ctx-body{width:100%;min-height:96px;resize:vertical;font:12px/1.6 var(--font-ui);padding:8px;border:1px solid var(--line);border-radius:var(--radius-sm);background:var(--silver-00);color:var(--text-1)}
+.ctx-hint{font-size:10.5px;color:var(--text-3);line-height:1.6}
+.art-list{display:flex;flex-direction:column;gap:5px}
+.art-row{display:flex;flex-direction:column;gap:2px;font-size:12px}
+.art-row a{color:var(--accent-text);text-decoration:none;font:11px var(--font-mono)}
+.art-meta{font:10.5px var(--font-mono);color:var(--text-3);word-break:break-all}
+.agent-summary{margin:8px 0;padding:8px 10px;border:1px solid var(--line);border-radius:var(--radius-sm);background:var(--silver-00)}
+.agent-summary-body{font-size:12px;line-height:1.65;color:var(--text-2)}
+.agent-summary-body h2{font-size:11px;margin:6px 0 2px}
+.mat-wrap{display:flex;flex-direction:column;gap:8px}
+.mat-role-row{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text-2)}
+.mat-meta{font:10.5px var(--font-mono);color:var(--text-3);word-break:break-all}
+.mat-body{max-height:360px;overflow:auto}
+.mat-handoff{display:flex;flex-direction:column;gap:6px;margin-top:8px;padding-top:8px;border-top:1px solid var(--line)}
+.tl-list{display:flex;flex-direction:column;gap:5px}
+.tl-row{display:grid;grid-template-columns:54px 64px 1fr;gap:6px;font-size:11.5px;line-height:1.5}
+.tl-time{color:var(--text-3);font:10.5px var(--font-mono)}
+.tl-kind{color:var(--text-3);font:10.5px var(--font-mono)}
+.tl-title{color:var(--text-1)}
+.tl-detail{grid-column:3;color:var(--text-3);word-break:break-all}
+.cap-list{display:flex;flex-direction:column;gap:5px}
+.cap-row{font-size:11.5px;line-height:1.55;color:var(--text-2)}
+.cap-sub{font:10.5px var(--font-mono);color:var(--text-3);word-break:break-all}
+.row-inline{display:flex;align-items:center;gap:8px;margin-top:6px}
+.dec-list{display:flex;flex-direction:column;gap:8px}
+.dec-row{padding:8px;border:1px solid var(--line);border-radius:var(--radius-sm);background:var(--silver-00)}
+.dec-q{font-size:12px;line-height:1.55;color:var(--text-1)}
+.dec-meta{font:10.5px var(--font-mono);color:var(--text-3);margin:4px 0}
+.dec-handoff{font:10.5px var(--font-mono);color:var(--text-2);margin:4px 0 6px;word-break:break-all}
+.dec-act{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.review-box{display:flex;flex-direction:column;gap:6px}
+.auto-review{display:flex;flex-direction:column;gap:6px;margin-bottom:8px}
+.dec-inbox{display:flex;flex-direction:column;gap:6px}
+.dec-inbox-row{display:block;text-align:left;padding:8px;overflow-wrap:anywhere}
+.dec-inbox-row span{display:block}
+.dec-inbox-q{font-size:12px;color:var(--text-1);line-height:1.55}
+.dec-inbox-meta{font:10.5px var(--font-mono);color:var(--text-3);margin-top:4px}
 /* 原文编辑：textarea 高度自适应内容（JS 写 height），这里只给范围 */
 .sect-edit{width:100%;min-height:64px;font-size:12px;line-height:1.72;padding:8px 10px;resize:vertical}
 /* 抽屉里的待发附件：复用底栏 .thumb 的材质，只差在排布 */
@@ -1732,13 +1728,10 @@ body.col-resizing .drawer{transition:none}
 .dm .atts a{
   font:10.5px var(--font-mono);color:var(--accent-text);text-decoration:none;
   padding:2px 8px;border-radius:999px;border:1px solid var(--ctl-edge);
-  background:rgba(255,255,255,.72);display:inline-flex;align-items:center;gap:4px;
+  background:var(--table-bg);display:inline-flex;align-items:center;gap:4px;
 }
 .dm .atts a:hover{border-color:var(--danger-edge)}
 .dm.me .atts a{color:var(--on-dark);background:rgba(255,255,255,.14);border-color:rgba(255,255,255,.28)}
-/* 删除是不可逆操作，默认低调，悬停才变红 —— 别让人误点 */
-/* 抽屉头部这枚按钮压在玻璃层上，--text-4 在这里只有 4.14 —— 用 --text-3。
-   它是"删"，读不清比别的按钮更危险。 */
 #drDelete{color:var(--text-3);font-size:11px;padding:3px 8px}
 #drDelete:hover{color:var(--danger-text);border-color:var(--danger-edge);background:var(--banner-bad-bg)}
 .dr-meta{display:flex;gap:4px;flex-wrap:wrap;margin-top:7px}
@@ -1752,11 +1745,11 @@ body.col-resizing .drawer{transition:none}
 /* 详情页页签：固定不滚，内容区各自滚动。页签沿用 .doc-tab 的按钮材质，
    只在激活态加橙色底，避免又造一套 tab 样式。 */
 .dr-tabs{
-  flex:0 0 auto;display:flex;gap:4px;padding:8px 16px;overflow-x:auto;
-  border-bottom:1px solid rgba(120,136,142,.18);
-  background:rgba(255,255,255,.18);
+  flex:0 0 auto;display:flex;gap:6px;padding:8px 24px;overflow-x:auto;
+  border-bottom:1px solid var(--hair);
+  background:var(--ctl-inset);
 }
-.dr-tab-cnt{margin-left:4px;font:10px var(--font-mono);color:var(--text-4)}
+.dr-tab-cnt{margin-left:4px;font:10px var(--font-mono);color:var(--text-3)}
 .doc-tab.on .dr-tab-cnt{color:var(--accent-text)}
 .dr-tab-dot{
   display:none;width:5px;height:5px;border-radius:50%;background:var(--doing);
@@ -1769,14 +1762,10 @@ body.col-resizing .drawer{transition:none}
 }
 /* Agent 页的顶部只是标题 + 「挂一个」，不是折叠区，别给可点的错觉 */
 .dr-agents-top .sect-h{cursor:default}
-.dr-talk-cnt{font:10px var(--font-mono);color:var(--text-4)}
 /* 讨论行固定在需求内容与聊天面板之间：聊天展开后仍能点回去收起 */
-.dr-talk{flex:0 0 auto;background:var(--ctl-inset)}
-#drDetail[hidden],#drAgents[hidden],#drTalk[hidden],#drBody[hidden],#drFoot[hidden]{display:none!important}
 .dr-detail{
   flex:1;min-height:0;overflow:auto;
-  border-bottom:1px solid rgba(120,136,142,.18);
-  padding:11px 16px 13px;display:flex;flex-direction:column;gap:8px;
+  padding:16px 24px 24px;display:flex;flex-direction:column;gap:12px;
 }
 .dr-detail:empty{display:none}
 /* 这条是「内容看不全」的真凶，不是多余的保险：
@@ -1784,19 +1773,48 @@ body.col-resizing .drawer{transition:none}
    会被压进容器高度以内，再被自己的 overflow:hidden 裁掉 ——
    scrollHeight 永远等于 clientHeight，滚动条不出现、滚轮也转不动。
    实测：946px 的需求只剩 281px 可见，剩下的静默消失。 */
-.dr-detail > .sect{flex:0 0 auto}
+.dr-detail > *{flex:0 0 auto}
+.dr-sections,.dr-overview{display:grid;gap:12px}
+.drawer [hidden]{display:none!important}
+.dr-overview h3{margin:0;font-size:14.5px}
+.dr-overview p{margin:0;overflow-wrap:anywhere}
+.dr-next{display:grid;gap:6px;padding:12px;border:1px solid var(--hair);
+  border-radius:var(--radius-md);background:var(--silver-00)}
+.dr-next.attention{border-color:var(--danger-edge)}
+.dr-next-label{color:var(--text-3);font-size:12px}
+.dr-next.attention .dr-next-label{color:var(--accent-text)}
+.dr-goal{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:3;overflow:hidden}
+.dr-evidence{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.dr-evidence a{color:var(--accent-text)}
+.drawer .sect,.drawer .dm .bub{background:var(--table-bg)}
+.drawer .dm.me .bub{background:linear-gradient(180deg,var(--deep-1),var(--deep-2))}
+.dr-detail .sect-h{font:12.5px var(--font-ui);letter-spacing:0;flex-wrap:wrap;
+  background:var(--silver-00);box-shadow:none}
+.dr-detail .sect-h:hover{background:var(--table-row-hi)}
+.dr-detail .sect-h:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
+.sect-toggle{all:unset;display:flex;align-items:center;gap:7px;cursor:pointer}
+.sect-toggle:focus-visible{outline:2px solid var(--focus)}
+.dr-detail .sect-b{font-size:13.5px}
+.dr-overview .tl-row{grid-template-columns:70px 1fr}
+@media (max-width:1099px){
+  body:has(.drawer.on) .app{width:auto}
+  .drawer,.drawer.doc-on{width:100vw}
+  .dr-grip{display:none}
+  .dr-head,.dr-tabs,.dr-detail{padding-left:12px;padding-right:12px}
+  .dr-back{margin-left:12px}
+}
 .sect{
   border:1px solid rgba(120,136,142,.24);border-radius:var(--radius-md);overflow:hidden;
-  background:#fff;box-shadow:var(--shadow-0);
+  background:var(--table-bg);box-shadow:var(--shadow-0);
 }
 .sect-h{
   display:flex;align-items:center;gap:7px;padding:8px 11px;
   background:linear-gradient(180deg,var(--sect-h-a),var(--sect-h-b));
   cursor:pointer;font:10px var(--font-mono);letter-spacing:.5px;color:var(--text-2);
   user-select:none;text-transform:uppercase;
-  box-shadow:inset 0 1px 0 #fff;
+  box-shadow:var(--raise-hi);
 }
-.sect-h:hover{color:var(--ink);background:linear-gradient(180deg,#fff,var(--sect-h-b))}
+.sect-h:hover{color:var(--ink);background:var(--table-row-hi)}
 .sect-h .arw{font-size:10px;transition:transform .16s;display:inline-block}
 .sect.open .sect-h .arw{transform:rotate(90deg)}
 .sect-h .spacer{flex:1}
@@ -1823,17 +1841,17 @@ body.col-resizing .drawer{transition:none}
 .sect-b .files a{color:var(--accent-text);text-decoration:none;font:11px var(--font-mono)}
 .sect-b .files a:hover{text-decoration:underline}
 
-.dr-body{flex:0 0 34vh;min-height:150px;max-height:360px;overflow:auto;padding:13px 16px;display:flex;flex-direction:column;gap:10px}
+.dr-body{flex:1;min-height:0;overflow:auto;padding:13px 16px;display:flex;flex-direction:column;gap:10px}
 .dr-empty{
   color:var(--text-3);font:11px/1.9 var(--font-mono);text-align:center;padding:24px 10px;
   border:1px dashed rgba(120,136,142,.30);border-radius:var(--radius-md);
-  background:rgba(255,255,255,.42);
+  background:var(--silver-00);
 }
 .dm{display:flex;flex-direction:column;gap:4px;max-width:92%}
 .dm.me{align-self:flex-end;align-items:flex-end}
 .dm .bub{
   font-size:12.5px;line-height:1.62;padding:8px 12px;border-radius:var(--radius-md);
-  background:#fff;border:1px solid rgba(120,136,142,.24);
+  background:var(--table-bg);border:1px solid rgba(120,136,142,.24);
   word-break:break-word;white-space:pre-wrap;
   box-shadow:var(--shadow-0);
 }
@@ -1854,8 +1872,7 @@ body.col-resizing .drawer{transition:none}
   flex:0 0 auto;padding:10px 16px 13px;
   display:flex;flex-direction:column;gap:7px;
   border-top:1px solid rgba(120,136,142,.20);
-  background:linear-gradient(180deg,rgba(255,255,255,.42),rgba(255,255,255,.72));
-  box-shadow:inset 0 1px 0 rgba(255,255,255,.7);
+  background:var(--ctl-inset);
 }
 .dr-foot textarea{
   width:100%;min-height:38px;max-height:120px;resize:none;font-size:12.5px;
@@ -1950,9 +1967,7 @@ body.solo #collapseBtn{display:none}
   .nav-link .ico-text{display:none}
   .nav-link .name > span:not(.ico-initial){display:none}
   .nav-link .ico-folder{display:none}
-  /* 「归档」小字和「未分配」后缀在 46px 里会溢出行外（rail 里会看到半截字），
-     和 .app.side-collapsed 那边保持同一套隐藏项 */
-  .nav-act,.nav-sub{display:none}
+  .nav-sub{display:none}
   .nav-link .ico-initial{
     display:grid;place-items:center;width:26px;height:26px;line-height:1;
     font:700 13px/1 var(--font-ui);border-radius:var(--radius-sm);
@@ -1970,27 +1985,26 @@ body.solo #collapseBtn{display:none}
 }
 
 /* ---------- 材质降级 & 无障碍 ---------- */
-/* 不支持 backdrop-filter：退回高对比实色，别让玻璃变成一片糊 */
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .topbar,.dock{background:var(--solid-topbar)}
-  .filters{background:var(--solid-filters)}
-  .col{background:var(--solid-col)}
-  dialog,.drawer{background:var(--solid-float)}
-  .sel-menu,.picker{background:var(--solid-menu)}
-  .drawer-mask{backdrop-filter:none;-webkit-backdrop-filter:none}
+  .dr-more-menu{background:var(--solid-menu)}
 }
-/* 系统要求降低透明度：玻璃层全部变实色 */
 @media (prefers-reduced-transparency: reduce) {
-  .topbar,.dock{background:var(--solid-topbar);-webkit-backdrop-filter:none;backdrop-filter:none}
-  .filters,.col{background:var(--solid-col-rt);-webkit-backdrop-filter:none;backdrop-filter:none}
-  dialog,.drawer,.sel-menu,.picker{background:var(--solid-float-rt);-webkit-backdrop-filter:none;backdrop-filter:none}
-  .drawer-mask{-webkit-backdrop-filter:none;backdrop-filter:none}
-  .col:after,.sidebar:before{display:none}
+  .dr-more-menu{background:var(--solid-menu);-webkit-backdrop-filter:none;backdrop-filter:none}
+  .sidebar::before{display:none}
 }
-/* 降低动效：玻璃别漂 */
+@media (pointer:coarse){
+  .nav-link,.icon-btn,.mini-btn,.doc-tab,.dlg button,.sel-btn,.sel-opt,.rel-pick,.chk,.pick-item,
+  .dock .go,.sect-toggle,.dr-cta button,.dr-row button,.rail-toggle{
+    min-height:44px
+  }
+  .icon-btn,.dlg button{min-width:44px}
+  .chk,.rel-pick{align-items:center}
+}
+/* 系统减少动效设置 */
 @media (prefers-reduced-motion: reduce) {
   .card,.card:hover,.card:active,.rail-toggle,.icon-btn,.filters select,
-  .app,.dock textarea,.sel-menu,.sel-btn .carw,.drawer,.drawer-mask{transition:none!important}
+  .app,.dock textarea,.sel-menu,.sel-btn .carw,.drawer,.dr-more-menu,
+  .drawer .sect-h .arw,.drawer .doc-tab,.drawer .mini-btn{transition:none!important}
   .card:hover{transform:none}
   .sel.open .sel-menu{transform:none}
 }
@@ -2047,6 +2061,13 @@ body.solo #collapseBtn{display:none}
         </span>
         <span class="cnt" id="cntDraft">0</span>
       </div>
+      <div class="nav-link" id="navDecisions" role="button" tabindex="0" title="跨任务聚合的待决定事项">
+        <span class="name">
+          <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M12 3l9 16H3z"/><path d="M12 9v4"/><path d="M12 16h.01"/></svg>
+          <span class="ico-text">待决定</span>
+        </span>
+        <span class="cnt" id="cntDecisions">0</span>
+      </div>
       <div class="nav-link" data-filter="todo">
         <span class="name">
           <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
@@ -2067,9 +2088,14 @@ body.solo #collapseBtn{display:none}
           <span class="ico-text">已完成</span>
         </span>
         <span class="cnt" id="cntDone">0</span>
-        <!-- 归档是已完成之后的下一步，挂在同一行右侧：小字入口，不是第四个视图大按钮 -->
-        <span class="nav-act" id="cntArch" title="看已归档的任务">归档 <i id="cntArchNum">0</i></span>
       </div>
+      <button type="button" class="nav-link" id="cntArch" aria-label="已归档任务" aria-pressed="false" title="已归档任务">
+        <span class="name">
+          <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h16v12H4zM3 4h18v4H3zM10 12h4"/></svg>
+          <span class="ico-text">已归档</span>
+        </span>
+        <span class="cnt" id="cntArchNum">0</span>
+      </button>
     </div>
 
     <!-- 项目区的标题右侧常驻一个「+」：新建入口不能只藏在设置弹窗里。
@@ -2184,48 +2210,61 @@ body.solo #collapseBtn{display:none}
   </main>
 </div>
 
-<dialog id="cfg">
+<dialog id="cfg" aria-labelledby="cfgTitle">
   <form class="dlg" id="cfgForm" method="dialog">
-    <h2>设置</h2>
-
-    <div class="field">
-      <label>模型通道</label>
-      <select id="c-backend" class="sel-native" data-sel="field">
-        <option value="auto">自动（magpie → cli）</option>
-        <option value="magpie">magpie 网关</option>
-        <option value="opencode">opencode CLI</option>
-        <option value="codex">codex CLI</option>
-      </select>
-      <div class="hint" id="backendHint"></div>
-    </div>
-
-    <div class="field">
-      <label>模型</label>
-      <div class="combo" id="modelCombo">
-        <input id="c-model" placeholder="auto/deepseek-v4.1-flash" autocomplete="off" spellcheck="false"
-               role="combobox" aria-expanded="false" aria-controls="modelMenu">
-        <button type="button" class="combo-toggle" id="modelToggle" aria-label="展开模型清单">
-          <svg viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2.6 4.6L6 8l3.4-3.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        </button>
-        <div class="sel-menu" role="listbox" id="modelMenu"></div>
+    <h2 id="cfgTitle">设置</h2>
+    <div class="dlg-content">
+      <div class="field">
+        <label for="c-backend">模型通道</label>
+        <select id="c-backend" class="sel-native" data-sel="field">
+          <option value="auto">自动（magpie → cli）</option>
+          <option value="magpie">magpie 网关</option>
+          <option value="opencode">opencode CLI</option>
+          <option value="codex">codex CLI</option>
+        </select>
+        <div class="hint" id="backendHint"></div>
       </div>
-      <div class="hint" id="modelHint"></div>
-    </div>
 
-    <div class="field">
-      <label class="chk">
-        <input type="checkbox" id="c-classify">
-        <span class="box" aria-hidden="true"></span>
-        <span class="chk-text">收下时自动判断类型和优先级</span>
-      </label>
-    </div>
+      <div class="field">
+        <label for="c-model">模型</label>
+        <div class="combo" id="modelCombo">
+          <input id="c-model" placeholder="auto/deepseek-v4.1-flash" autocomplete="off" spellcheck="false"
+                 role="combobox" aria-expanded="false" aria-controls="modelMenu">
+          <button type="button" class="combo-toggle" id="modelToggle" aria-label="展开模型清单">
+            <svg viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2.6 4.6L6 8l3.4-3.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </button>
+          <div class="sel-menu" role="listbox" id="modelMenu"></div>
+        </div>
+        <div class="hint" id="modelHint"></div>
+      </div>
 
-    <div class="field">
-      <label>项目</label>
-      <div class="proj-list" id="projList"></div>
-      <button type="button" class="mini" id="newProjectBtn">+ 新建项目</button>
-    </div>
+      <div class="field">
+        <label for="c-role">角色 Prompt（版本化）</label>
+        <select id="c-role" class="sel-native" data-sel="field"></select>
+        <textarea id="c-role-prompt" aria-label="角色职责说明" rows="4" placeholder="角色职责、输入、交付和禁止事项"></textarea>
+        <div class="row-inline"><button type="button" class="mini" id="c-role-save">保存新版本</button>
+          <span class="hint" id="c-role-hint"></span></div>
+      </div>
 
+      <div class="field">
+        <label>Agent 能力登记</label>
+        <div id="c-capabilities" class="cap-list"></div>
+      </div>
+
+      <div class="field">
+        <label class="chk">
+          <input type="checkbox" id="c-classify">
+          <span class="box" aria-hidden="true"></span>
+          <span class="chk-text">收下时自动判断类型和优先级</span>
+        </label>
+      </div>
+
+      <div class="field">
+        <label>项目</label>
+        <div class="proj-list" id="projList"></div>
+        <button type="button" class="mini" id="newProjectBtn">+ 新建项目</button>
+      </div>
+    </div>
     <div class="dlg-foot">
       <button type="button" id="cfgCancel">取消</button>
       <button type="submit" class="primary">保存</button>
@@ -2233,40 +2272,51 @@ body.solo #collapseBtn{display:none}
   </form>
 </dialog>
 
-<dialog id="projDlg">
+<dialog id="projDlg" aria-labelledby="projTitle">
   <form class="dlg" id="projForm" method="dialog">
     <h2 id="projTitle">项目</h2>
+    <div class="dlg-content">
+      <div class="field">
+        <label for="p-name">名称</label>
+        <input id="p-name" placeholder="诺华-数据分析平台" autocomplete="off" required>
+      </div>
 
-    <div class="field">
-      <label>名称</label>
-      <input id="p-name" placeholder="诺华-数据分析平台" autocomplete="off">
+      <div class="field">
+        <label for="p-aliases">别名（逗号分隔，用于自动判断）</label>
+        <input id="p-aliases" placeholder="诺华, novartis, NVRP" autocomplete="off">
+      </div>
+
+      <div class="field">
+        <label for="p-agent">默认 Agent（新会话没指定时用这个）</label>
+        <select id="p-agent" class="sel-native" data-sel="field">
+          <option value="">不指定</option>
+          <option value="opencode">OpenCode</option>
+          <option value="codex" disabled>Codex（1C 再接）</option>
+        </select>
+      </div>
+
+      <div class="field">
+        <label for="p-model">默认模型（留空 = 用 Agent 默认）</label>
+        <input id="p-model" placeholder="provider/model" autocomplete="off">
+      </div>
+
+      <div class="field">
+        <label>项目查证授权（只读分析，旧项目默认关闭）</label>
+        <label class="chk">
+          <input type="checkbox" id="p-verify">
+          <span class="box" aria-hidden="true"></span>
+          <span class="chk-text">允许对这个项目的源目录发起只读查证</span>
+        </label>
+        <input id="p-verify-model" aria-label="查证模型" placeholder="查证模型（留空 = 项目默认/系统默认）" autocomplete="off" style="margin-top:8px">
+        <div class="hint" style="margin-top:6px">范围 = 上面的源目录；开启后自动查证和手动「查仓库」都会核这份授权。</div>
+      </div>
+
+      <div class="field">
+        <label>源目录</label>
+        <div class="dir-list" id="dirList"></div>
+        <button type="button" class="mini" id="addDir">+ 添加目录</button>
+      </div>
     </div>
-
-    <div class="field">
-      <label>别名（逗号分隔，用于自动判断）</label>
-      <input id="p-aliases" placeholder="诺华, novartis, NVRP" autocomplete="off">
-    </div>
-
-    <div class="field">
-      <label>默认 Agent（新会话没指定时用这个）</label>
-      <select id="p-agent" class="sel-native" data-sel="field">
-        <option value="">不指定</option>
-        <option value="opencode">OpenCode</option>
-        <option value="codex" disabled>Codex（1C 再接）</option>
-      </select>
-    </div>
-
-    <div class="field">
-      <label>默认模型（留空 = 用 Agent 默认）</label>
-      <input id="p-model" placeholder="provider/model" autocomplete="off">
-    </div>
-
-    <div class="field">
-      <label>源目录</label>
-      <div class="dir-list" id="dirList"></div>
-      <button type="button" class="mini" id="addDir">+ 添加目录</button>
-    </div>
-
     <div class="dlg-foot">
       <button type="button" id="projArchive" style="display:none">归档项目</button>
       <button type="button" id="projDelete" class="btn--danger" style="margin-right:auto">删除</button>
@@ -2276,14 +2326,27 @@ body.solo #collapseBtn{display:none}
   </form>
 </dialog>
 
-<dialog id="pickDlg">
+<dialog id="decDlg" aria-labelledby="decTitle">
   <div class="dlg">
-    <h2>选择目录</h2>
-    <div class="pick-bar">
-      <button type="button" id="pickUp" title="上一级">↑</button>
-      <input id="pickPath" readonly>
+    <h2 id="decTitle">全局待决定</h2>
+    <div class="dlg-content">
+      <div class="hint" style="margin-bottom:8px">聚合原任务里的 Decision，不复制业务记录；同一问题只显示一条。</div>
+      <div id="decInbox" class="dec-inbox"></div>
     </div>
-    <div class="pick-list" id="pickList"></div>
+    <div class="dlg-foot"><button type="button" id="decClose">关闭</button></div>
+  </div>
+</dialog>
+
+<dialog id="pickDlg" aria-labelledby="pickTitle">
+  <div class="dlg">
+    <h2 id="pickTitle">选择目录</h2>
+    <div class="dlg-content">
+      <div class="pick-bar">
+        <button type="button" id="pickUp" title="上一级">↑</button>
+        <input id="pickPath" aria-label="当前目录" readonly>
+      </div>
+      <div class="pick-list" id="pickList"></div>
+    </div>
     <div class="dlg-foot">
       <button type="button" id="pickCancel">取消</button>
       <button type="button" class="primary" id="pickOk">选这个目录</button>
@@ -2291,8 +2354,7 @@ body.solo #collapseBtn{display:none}
   </div>
 </dialog>
 
-<div class="drawer-mask" id="drMask"></div>
-<aside class="drawer" id="drawer">
+<aside class="drawer" id="drawer" aria-labelledby="drTitle" inert>
   <!-- 抽屉左边缘的拖拽把手：没有它，详情区的宽度在界面上无从调整 -->
   <div class="dr-grip" id="drGrip" role="separator" aria-orientation="vertical"
        aria-label="拖动调整抽屉宽度" title="拖动调整宽度"></div>
@@ -2303,30 +2365,45 @@ body.solo #collapseBtn{display:none}
         <div class="dr-meta" id="drMeta"></div>
         <!-- 被合并的卡在这里说明「为什么改不动」。空的时候不占位 -->
         <div class="dr-lock" id="drLock"></div>
-        <div class="dr-cta" id="drCta"></div>
       </div>
-      <button class="icon-btn" id="drDelete" title="删除这条任务">删</button>
-      <button class="icon-btn" id="drClose" title="关闭">✕</button>
+      <div class="dr-ctl">
+        <details id="drMore" class="dr-more">
+          <summary class="icon-btn" aria-label="更多操作">···</summary>
+          <div class="dr-more-menu"><div class="dr-more-options">
+            <button type="button" class="mini-btn" data-dr-go="more">任务属性与关系</button>
+            <button type="button" class="mini-btn" data-dr-go="more" data-dr-section="auto-review">自动送审设置</button>
+            <button type="button" class="mini-btn" data-dr-go="more" data-dr-section="runtime">运行与接管</button>
+          </div></div>
+        </details>
+        <button type="button" class="icon-btn" id="drClose" aria-label="关闭任务详情">✕</button>
+      </div>
     </div>
-    <div class="dr-fields" id="drFields"></div>
-    <div class="dr-tabs" id="drTabs">
-      <button type="button" class="doc-tab on" data-dr-tab="req">需求整理</button>
-      <button type="button" class="doc-tab" data-dr-tab="agents">挂载 AGENTS<span class="dr-tab-dot" id="drAgentDot"></span><span class="dr-tab-cnt" id="drAgentsCnt"></span></button>
-    </div>
+    <nav class="dr-tabs" id="drTabs" aria-label="任务详情视图">
+      <button type="button" class="doc-tab on" data-dr-tab="req" aria-pressed="true">概览</button>
+      <button type="button" class="doc-tab" data-dr-tab="agents" aria-pressed="false">会话<span class="dr-tab-dot" id="drAgentDot" aria-hidden="true"></span><span class="dr-tab-cnt" id="drAgentsCnt"></span></button>
+      <button type="button" class="doc-tab" data-dr-tab="materials" aria-pressed="false">材料</button>
+    </nav>
     <div class="dr-tabbody" id="drTabBody" data-tab="req">
-      <div class="dr-detail" id="drDetail"></div>
-      <div class="sect dr-talk" id="drTalk" hidden>
-        <div class="sect-h" role="button" tabindex="0" data-talk-toggle="1">
-          <span class="arw">▶</span><span>讨论</span><span class="spacer"></span>
-          <span class="dr-talk-cnt" id="drTalkCnt"></span>
+      <button type="button" class="mini-btn dr-back" id="drBack" data-dr-go="req" hidden>← 返回概览</button>
+      <div class="dr-detail" id="drDetail" tabindex="-1">
+        <div class="dr-overview" id="drOverview"></div>
+        <div id="drManage" hidden>
+          <h3>任务属性</h3>
+          <div class="dr-fields" id="drFields"></div>
+          <div class="dr-fields">
+            <button type="button" class="mini-btn" id="drUnmerge" hidden>撤销合并</button>
+            <button type="button" class="mini-btn" id="drDelete">删除任务</button>
+          </div>
         </div>
+        <div class="dr-sections" id="drSections"></div>
       </div>
       <div class="dr-agents" id="drAgents" hidden></div>
       <div class="dr-body" id="drBody" hidden></div>
     </div>
     <div class="dr-foot" id="drFoot" hidden>
       <div class="dr-thumbs" id="drThumbs"></div>
-      <textarea id="drInput" rows="1" placeholder="说点什么：改优先级、换项目、讨论方案…"></textarea>
+      <label id="drRecipient" for="drInput">Cabinet · 任务讨论</label>
+      <textarea id="drInput" rows="1" placeholder="写一条消息…"></textarea>
       <div class="dr-row">
         <!-- 独立的 input，不跟底栏共用 #fileInput：两处的待发送状态会串 -->
         <button class="icon-btn" id="drAttachBtn" title="添加附件">
@@ -2379,6 +2456,10 @@ const STATUS_LABEL = { todo:'未开始', doing:'进行中', done:'已完成' };
 // 阶段 1A：Agent 会话。状态文案只做展示，判断逻辑在后端 ——
 // 卡片上不出现「75%」这种没有可信来源的进度。
 const AGENT_ROLE_LABEL = { plan:'规划', dev:'开发', review:'审阅', test:'测试' };
+const DECISION_LABEL = { pending:'待决定', needs_evidence:'待补证', deferred:'已暂缓',
+  resolved:'已确认', cancelled:'已取消', superseded:'已过期' };
+const REVIEW_LABEL = { waiting_decision:'待验收', blocked:'审理受阻', paused:'审理已暂停',
+  running:'审理中', closed:'已结案', cancelled:'已取消', superseded:'已过期' };
 const AGENT_STATUS_LABEL = { idle:'空闲', busy:'执行中', unknown:'待核对', unavailable:'不可用' };
 const TURN_STATUS_LABEL = {
   queued:'排队中', running:'执行中', completed:'已完成',
@@ -2408,6 +2489,121 @@ function toast(msg){
   el.classList.add('on');
   clearTimeout(el._t);
   el._t = setTimeout(() => el.classList.remove('on'), 1600);
+}
+
+function dialogError(form, msg = ''){
+  let notice = form.querySelector('.dlg-error');
+  if (!notice && msg) {
+    notice = document.createElement('p');
+    notice.className = 'dlg-error';
+    notice.setAttribute('role', 'alert');
+    form.querySelector('.dlg-foot').before(notice);
+  }
+  if (notice) notice.textContent = msg;
+}
+
+/* 桌面端没有 window.prompt：需要输入的地方统一用页面内 dialog。 */
+function askFields({ title, hint = '', fields = [], okText = '确定', danger = false } = {}) {
+  return new Promise((resolve) => {
+    const dlg = document.createElement('dialog');
+    const form = document.createElement('form');
+    form.className = 'dlg';
+    dlg.setAttribute('aria-label', title || '请输入');
+    const h = document.createElement('h2');
+    h.textContent = title || '请输入';
+    form.append(h);
+    const body = document.createElement('div');
+    body.className = 'ask-fields dlg-content';
+    if (hint) {
+      const p = document.createElement('div');
+      p.className = 'hint';
+      p.textContent = hint;
+      body.append(p);
+    }
+    const inputs = {};
+    for (const f of fields) {
+      const row = document.createElement('div');
+      row.className = 'ask-field';
+      const label = document.createElement('label');
+      label.textContent = f.label || f.name;
+      let el;
+      if (f.type === 'textarea') {
+        el = document.createElement('textarea');
+        el.rows = f.rows || 4;
+      } else if (f.type === 'checkbox') {
+        el = document.createElement('input');
+        el.type = 'checkbox';
+        el.checked = !!f.value;
+        const line = document.createElement('label');
+        line.className = 'chk';
+        line.innerHTML = '<span class="box" aria-hidden="true"></span>';
+        line.prepend(el);
+        line.append(document.createTextNode(f.label || f.name));
+        row.append(line);
+        body.append(row);
+        inputs[f.name] = el;
+        continue;
+      } else {
+        el = document.createElement('input');
+        el.type = f.type === 'number' ? 'number' : 'text';
+        if (f.min !== undefined) el.min = f.min;
+        if (f.max !== undefined) el.max = f.max;
+      }
+      el.required = !!f.required;
+      if (f.value !== undefined && f.value !== null) el.value = String(f.value);
+      if (f.placeholder) el.placeholder = f.placeholder;
+      label.htmlFor = el.id = 'ask-' + f.name;
+      row.append(label, el);
+      body.append(row);
+      inputs[f.name] = el;
+    }
+    form.append(body);
+    const foot = document.createElement('div');
+    foot.className = 'dlg-foot';
+    const cancel = document.createElement('button');
+    cancel.type = 'button';
+    cancel.textContent = '取消';
+    const ok = document.createElement('button');
+    ok.type = 'submit';
+    ok.className = danger ? 'btn--danger' : 'primary';
+    ok.textContent = okText;
+    foot.append(cancel, ok);
+    form.append(foot);
+    dlg.append(form);
+    let settled = false;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      try { dlg.close(); } catch { /* 已关 */ }
+      dlg.remove();
+      resolve(value);
+    };
+    cancel.addEventListener('click', () => finish(null));
+    form.addEventListener('submit', e => {
+      e.preventDefault();
+      const out = {};
+      for (const f of fields) {
+        out[f.name] = f.type === 'checkbox' ? inputs[f.name].checked
+          : f.type === 'number' ? inputs[f.name].valueAsNumber
+            : inputs[f.name].value;
+      }
+      finish(out);
+    });
+    dlg.addEventListener('close', () => finish(null));
+    document.body.append(dlg);
+    dlg.showModal();
+    const first = fields.length ? inputs[fields[0].name] : null;
+    if (first) first.focus();
+  });
+}
+
+function askText(title, hint = '') {
+  return askFields({ title, hint, fields: [{ name: 'value', label: title }] })
+    .then((v) => (v ? v.value : null));
+}
+
+async function askConfirm(title, hint, okText) {
+  return (await askFields({ title, hint, okText, danger: true })) !== null;
 }
 
 function ago(iso){
@@ -2518,6 +2714,54 @@ async function refreshSystemBox(){
   }
 }
 
+/* 2B：全局待决定列表。只聚合，不复制 Decision。 */
+async function loadDecisionInbox(){
+  try {
+    const [rd, rr] = await Promise.all([
+      api('GET', '/api/decisions/open'),
+      api('GET', '/api/reviews/open')
+    ]);
+    const items = rd.items || [];
+    const reviews = rr.reviews || [];
+    const cnt = $('#cntDecisions');
+    if (cnt) cnt.textContent = String(items.length + reviews.length);
+    const host = $('#decInbox');
+    if (!host) return;
+    const decisionRows = items.map(d =>
+      '<button type="button" class="mini-btn dec-inbox-row" data-task="' + esc(d.task_id)
+      + '" data-record="' + esc(d.id) + '" data-section="decisions">'
+      + '<span class="dec-inbox-q">' + esc(d.question) + '</span>'
+      + '<span class="dec-inbox-meta">' + esc(d.task_title || '') + ' · ' + esc(d.project || '')
+      + ' · ' + esc(DECISION_LABEL[d.status] || d.status) + ' · ' + esc(d.next_action || '') + '</span>'
+      + (d.duplicate_count > 1 ? '<span class="dec-inbox-meta">合并 ' + d.duplicate_count + ' 条重复决策</span>' : '')
+      + '</button>');
+    const reviewRows = reviews.map(r =>
+      '<button type="button" class="mini-btn dec-inbox-row" data-task="' + esc(r.task_id)
+      + '" data-record="' + esc(r.id) + '" data-section="review">'
+      + '<span class="dec-inbox-q">审理待确认：' + esc(r.task_title || r.task_id) + '</span>'
+      + '<span class="dec-inbox-meta">' + esc(r.project || '') + ' · ' + esc(REVIEW_LABEL[r.status] || r.status)
+      + (r.acceptance ? ' · 验收：' + esc(r.acceptance) : '')
+      + '</span></button>');
+    const rows = [...reviewRows, ...decisionRows];
+    host.innerHTML = rows.length ? rows.join('') : '<div class="dr-empty">没有待决定事项</div>';
+    host.querySelectorAll('[data-task]').forEach(row => {
+      row.addEventListener('click', () => {
+        $('#decDlg')?.close();
+        drOpen(row.dataset.task, { section: row.dataset.section, record: row.dataset.record, opener: $('#navDecisions') });
+      });
+    });
+  } catch { /* 侧栏不因这个接口失败而消失 */ }
+}
+
+$('#navDecisions')?.addEventListener('click', async () => {
+  await loadDecisionInbox();
+  $('#decDlg')?.showModal();
+});
+$('#navDecisions')?.addEventListener('keydown', e => {
+  if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.currentTarget.click(); }
+});
+$('#decClose')?.addEventListener('click', () => $('#decDlg')?.close());
+
 /* ---------------- 侧栏收起 ---------------- */
 
 const LS_SIDE = 'ti.sideCollapsed';
@@ -2627,7 +2871,9 @@ function renderSidebar(){
       isView ? navView === 'clarify'
              : navView === 'board' && el.dataset.filter === navFilter);
   });
-  $('#cntArch')?.classList.toggle('active', navView === 'archived');
+  const archive = $('#cntArch');
+  archive.classList.toggle('active', navView === 'archived');
+  archive.setAttribute('aria-pressed', String(navView === 'archived'));
 
   // 项目列表
   const host = $('#navProjects');
@@ -2791,7 +3037,7 @@ async function reorderProject(movedId, targetId, after){
 
 /* ---------------- 项目选择浮层 ----------------
    原来这里是 prompt()：系统对话框做不了搜索、带不了任务数、也长不出「新建」那一行。
-   现在复用 .sel-menu 的玻璃材质 + .sel-opt 的行，只多一个过滤框 —— 项目超过
+   现在复用 .sel-menu 的实色材质 + .sel-opt 的行，只多一个过滤框 —— 项目超过
    十来个的时候就该能搜，而不是让人在滚动条里找。 */
 let pickerEl = null;
 let pickerTaskId = null;
@@ -2917,14 +3163,19 @@ function projectPicker(taskId, anchor){
 /* ---------------- 关系浮层（【合】/【拆】徽章）----------------
    合并完的旧卡在看板上不占位（inView 排掉了），所以这块浮层是它们唯一的入口 ——
    它是「历史记录的入口」，不是导航。材质和层级复用 .picker：
-   都是挂在 body 上的玻璃层、都要盖住抽屉。
+   都是挂在 body 上的选择浮层、都要盖住抽屉。
    分组按「我从哪来 / 我拆出了什么」：合并卡看到的是 asFrom 的 merge_parent，
    被拆的原卡看到的是 asFrom 的 split_of；反方向的边（谁合并了我）不列，
    因为它只出现在旧卡上，而旧卡不进看板。 */
 let relEl = null;
 
 function closeRel(){
-  if (relEl) { relEl.remove(); relEl = null; }
+  if (relEl) {
+    const layer = relEl;
+    relEl = null;
+    if (layer instanceof HTMLDialogElement) layer.close();
+    layer.remove();
+  }
   document.querySelectorAll('.tag.rel.open').forEach(el => el.classList.remove('open'));
 }
 
@@ -3013,8 +3264,7 @@ function bindNavViews(){
       renderSidebar();
     });
   });
-  $('#cntArch')?.addEventListener('click', e => {
-    e.stopPropagation();
+  $('#cntArch')?.addEventListener('click', () => {
     navView = navView === 'archived' ? 'board' : 'archived';
     navProject = '';
     syncFilterUI();
@@ -3025,9 +3275,10 @@ function bindNavViews(){
 
 /* ---------------- 自定义下拉 ----------------
    原生 select 保留为状态源（.sel-native，视觉隐藏），
-   上面盖一层 .sel：自定义按钮 + 玻璃菜单，样式可控、键盘可用。 */
+   上面盖一层 .sel：自定义按钮 + 实色菜单，样式可控、键盘可用。 */
 
 const selList = [];
+let selId = 0;
 
 // root 默认是 document；动态生成还没插进文档的片段要传自己的容器，
 // 否则 querySelectorAll 找不到里面的 select（目录行就踩过这个坑）。
@@ -3036,6 +3287,10 @@ function buildSels(root = document){
   // 幂等：已经包过的跳过，这样动态新增的 select 可以再调一次。
   root.querySelectorAll('select.sel-native').forEach(native => {
     if (native.previousElementSibling?.classList?.contains('sel')) return;
+    if (typeof HTMLElement.prototype.showPopover !== 'function') {
+      native.classList.add('sel-fallback');
+      return;
+    }
     const wrap = document.createElement('div');
     const mode = native.dataset.sel || '';
     wrap.className = 'sel' + (mode === 'field' ? ' sel--field' : mode === 'inline' ? ' sel--inline' : '');
@@ -3053,7 +3308,14 @@ function buildSels(root = document){
 
     const btn = wrap.querySelector('.sel-btn');
     const menu = wrap.querySelector('.sel-menu');
-    const rec = { native, wrap, btn, menu, hot: -1 };
+    menu.id = 'sel-options-' + (++selId);
+    menu.setAttribute('popover', 'manual');
+    btn.setAttribute('aria-controls', menu.id);
+    const caption = native.labels?.[0];
+    const label = native.getAttribute('aria-label') || native.title
+      || (caption?.querySelector('span') || caption)?.textContent.trim();
+    if (label) menu.setAttribute('aria-label', label);
+    const rec = { native, wrap, btn, menu, label, hot: -1 };
     selList.push(rec);
 
     btn.addEventListener('click', (e) => {
@@ -3061,11 +3323,6 @@ function buildSels(root = document){
       const open = wrap.classList.contains('open');
       closeAllSels();
       if (!open) openSel(rec);
-    });
-    btn.addEventListener('keydown', (e) => {
-      if (e.key === 'ArrowDown' || e.key === 'Enter' || e.key === ' ') {
-        e.preventDefault(); openSel(rec); focusHot(rec, 0);
-      }
     });
     menu.addEventListener('click', (e) => {
       const opt = e.target.closest('.sel-opt');
@@ -3077,14 +3334,25 @@ function buildSels(root = document){
       pickSel(rec, opt.dataset.value);
     });
     wrap.addEventListener('keydown', (e) => {
-      if (!wrap.classList.contains('open')) return;
-      if (e.key === 'Escape') { e.preventDefault(); closeAllSels(); btn.focus(); }
-      else if (e.key === 'ArrowDown') { e.preventDefault(); focusHot(rec, rec.hot + 1); }
-      else if (e.key === 'ArrowUp') { e.preventDefault(); focusHot(rec, rec.hot - 1); }
-      else if (e.key === 'Enter') {
+      const open = wrap.classList.contains('open');
+      if (!open && ['ArrowDown', 'ArrowUp'].includes(e.key)) {
+        e.preventDefault();
+        openSel(rec);
+      } else if (open && e.key === 'Escape') {
+        e.preventDefault();
+        closeAllSels();
+        btn.focus();
+      } else if (open && ['ArrowDown', 'ArrowUp'].includes(e.key)) {
+        e.preventDefault();
+        const delta = e.key === 'ArrowDown' ? 1 : -1;
+        focusHot(rec, rec.hot + delta, delta);
+      } else if (open && ['Enter', ' '].includes(e.key)) {
         e.preventDefault();
         const opt = menu.querySelectorAll('.sel-opt')[rec.hot];
         if (opt) pickSel(rec, opt.dataset.value);
+      } else if (open && e.key === 'Tab') {
+        closeAllSels();
+        btn.focus();
       }
     });
     native.addEventListener('change', () => selSync());
@@ -3095,26 +3363,34 @@ function buildSels(root = document){
   if (!buildSels.bound) {
     buildSels.bound = true;
     document.addEventListener('click', closeAllSels);
-    document.addEventListener('keydown', (e) => {
-      if (e.key === 'Escape') closeAllSels();
+    document.addEventListener('scroll', e => {
+      const active = selList.find(rec => rec.menu.matches(':popover-open'));
+      if (active && !active.menu.contains(e.target)) closeAllSels();
+    }, true);
+    window.addEventListener('resize', () => {
+      closeAllSels();
     });
   }
 }
 
 function selSync(){
   selList.forEach(rec => {
-    const { native, wrap, btn, menu } = rec;
+    const { native, wrap, btn, menu, label } = rec;
     const val = native.value;
     const opts = [...native.options];
     const hit = opts.find(o => o.value === val);
-    btn.querySelector('.lbl').textContent = hit ? hit.textContent : (opts[0]?.textContent || '');
+    btn.disabled = native.disabled;
+    const valueLabel = hit ? hit.textContent : (opts[0]?.textContent || '');
+    btn.querySelector('.lbl').textContent = valueLabel;
+    if (label) btn.setAttribute('aria-label', [label, valueLabel].filter(Boolean).join(' · '));
     // 只有筛选条那档才有"已筛选"高亮；表单/行内档永远有值，高亮反而像报错
     const isCompact = !wrap.classList.contains('sel--field') && !wrap.classList.contains('sel--inline');
     wrap.classList.toggle('on', isCompact && !!val && !!hit && hit.value !== '');
     menu.innerHTML = opts.length
-      ? opts.map(o => {
+      ? opts.map((o, index) => {
           const sel = o.value === val ? 'true' : 'false';
-          return '<div class="sel-opt" role="option" aria-selected="' + sel
+          return '<div class="sel-opt" role="option" id="' + menu.id + '-' + index
+            + '" aria-disabled="' + Boolean(o.disabled) + '" aria-selected="' + sel
             + '" data-value="' + esc(o.value) + '"><span>' + esc(o.textContent) + '</span></div>';
         }).join('')
       : '<div class="sel-empty">没有可选项</div>';
@@ -3124,42 +3400,62 @@ function selSync(){
 
 function openSel(rec){
   closeAllSels();
+  if (rec.btn.disabled) return;
   rec.wrap.classList.add('open');
   rec.btn.setAttribute('aria-expanded', 'true');
-  const sel = [...rec.menu.querySelectorAll('.sel-opt')]
-    .findIndex(o => o.getAttribute('aria-selected') === 'true');
-  rec.hot = sel;
-  // 菜单超出视口右边就翻到右侧对齐
-  rec.menu.style.left = '0';
-  rec.menu.style.right = 'auto';
-  requestAnimationFrame(() => {
-    const r = rec.menu.getBoundingClientRect();
-    if (r.right > window.innerWidth - 8) {
-      rec.menu.style.left = 'auto';
-      rec.menu.style.right = '0';
-      rec.menu.style.transformOrigin = 'top right';
-    }
-  });
+  const { menu, btn, wrap } = rec;
+  showOptions(menu, btn, wrap.classList.contains('sel--field'));
+  const opts = [...menu.querySelectorAll('.sel-opt')];
+  const selected = opts.findIndex(o => o.getAttribute('aria-selected') === 'true' && o.getAttribute('aria-disabled') !== 'true');
+  rec.hot = -1;
+  menu.focus({ preventScroll:true });
+  focusHot(rec, Math.max(0, selected));
+}
+
+function showOptions(menu, anchor, field){
+  const r = anchor.getBoundingClientRect();
+  menu.style.width = field ? Math.min(r.width, innerWidth - 16) + 'px' : 'max-content';
+  menu.style.minWidth = field ? '0' : Math.min(innerWidth - 16, Math.max(r.width, 104)) + 'px';
+  menu.style.maxHeight = '288px';
+  if (!menu.matches(':popover-open')) menu.showPopover();
+  const below = Math.max(0, innerHeight - r.bottom - 14);
+  const above = Math.max(0, r.top - 14);
+  const drop = below >= menu.offsetHeight || below >= above;
+  menu.style.maxHeight = Math.min(288, drop ? below : above) + 'px';
+  menu.style.left = Math.max(8, Math.min(r.left, innerWidth - menu.offsetWidth - 8)) + 'px';
+  menu.style.top = (drop ? r.bottom + 6 : r.top - menu.offsetHeight - 6) + 'px';
 }
 
 function closeAllSels(){
   selList.forEach(rec => {
+    if (rec.menu.matches(':popover-open')) rec.menu.hidePopover();
     rec.wrap.classList.remove('open');
     rec.btn.setAttribute('aria-expanded', 'false');
+    rec.menu.removeAttribute('aria-activedescendant');
     rec.menu.querySelectorAll('.hot').forEach(el => el.classList.remove('hot'));
   });
 }
 
-function focusHot(rec, i){
+function focusHot(rec, i, delta = 1){
   const opts = [...rec.menu.querySelectorAll('.sel-opt')];
-  if (!opts.length) return;
-  rec.hot = Math.max(0, Math.min(i, opts.length - 1));
+  while (opts[i]?.getAttribute('aria-disabled') === 'true') i += delta;
+  if (!opts[i]) return;
+  rec.hot = i;
   opts.forEach((el, k) => el.classList.toggle('hot', k === rec.hot));
   const el = opts[rec.hot];
-  if (el) el.scrollIntoView({ block: 'nearest' });
+  rec.menu.setAttribute('aria-activedescendant', el.id);
+  scrollOptionIntoView(rec.menu, el);
+}
+
+function scrollOptionIntoView(menu, option){
+  const { top, bottom } = option.getBoundingClientRect();
+  const panel = menu.getBoundingClientRect();
+  if (top < panel.top) menu.scrollTop -= panel.top - top;
+  if (bottom > panel.bottom) menu.scrollTop += bottom - panel.bottom;
 }
 
 function pickSel(rec, value){
+  if (!Array.from(rec.native.options).some(option => option.value === value && !option.disabled)) return;
   rec.native.value = value;
   rec.native.dispatchEvent(new Event('change', { bubbles: true }));
   closeAllSels();
@@ -3172,8 +3468,11 @@ function pickSel(rec, value){
    现在自己渲染菜单：输入即过滤，上下键选，Enter 确认，也允许自由输入。 */
 
 let modelItems = [];        // [{ id, name, vision }]
+let rolePrompts = [];
+let capabilitiesInfo = [];
 let modelHot = -1;
 let modelOpen = false;
+let modelQuery = '';
 
 function modelFilter(q){
   const s = String(q || '').trim().toLowerCase();
@@ -3186,6 +3485,7 @@ function renderModelMenu(q){
   const menu = $('#modelMenu');
   if (!menu) return;
   const list = modelFilter(q);
+  $('#c-model').removeAttribute('aria-activedescendant');
   if (!modelItems.length) {
     menu.innerHTML = '<div class="sel-empty">没有拉到模型清单</div>';
     return;
@@ -3198,7 +3498,7 @@ function renderModelMenu(q){
   menu.innerHTML = list.map((m, i) => {
     const sel = m.id === cur ? 'true' : 'false';
     const sub = m.vision ? '<span class="sub">图片</span>' : '';
-    return '<div class="sel-opt" role="option" aria-selected="' + sel
+    return '<div class="sel-opt" role="option" id="model-option-' + i + '" aria-selected="' + sel
       + '" data-idx="' + i + '"><span>' + esc(m.id) + '</span>' + sub + '</div>';
   }).join('');
   modelHot = Math.min(Math.max(modelHot, 0), list.length - 1);
@@ -3209,16 +3509,22 @@ function markModelHot(){
   const opts = [...document.querySelectorAll('#modelMenu .sel-opt')];
   opts.forEach((el, k) => el.classList.toggle('hot', k === modelHot));
   const el = opts[modelHot];
-  if (el) el.scrollIntoView({ block: 'nearest' });
+  if (el) {
+    $('#c-model').setAttribute('aria-activedescendant', el.id);
+    scrollOptionIntoView($('#modelMenu'), el);
+  }
 }
 
 function openModelMenu(q){
   const wrap = $('#modelCombo');
   if (!wrap) return;
   modelOpen = true; modelHot = 0;
+  modelQuery = q;
   wrap.classList.add('open');
   $('#c-model').setAttribute('aria-expanded', 'true');
   renderModelMenu(q);
+  showOptions($('#modelMenu'), wrap, true);
+  markModelHot();
 }
 
 function closeModelMenu(){
@@ -3227,6 +3533,9 @@ function closeModelMenu(){
   modelOpen = false;
   wrap.classList.remove('open');
   $('#c-model').setAttribute('aria-expanded', 'false');
+  $('#c-model').removeAttribute('aria-activedescendant');
+  const menu = $('#modelMenu');
+  if (typeof menu.hidePopover === 'function' && menu.matches(':popover-open')) menu.hidePopover();
 }
 
 function pickModel(id){
@@ -3240,24 +3549,36 @@ function wireModelCombo(){
   const input = $('#c-model');
   const menu = $('#modelMenu');
   if (!wrap || !input || !menu) return;
+  if (typeof menu.showPopover !== 'function') {
+    $('#modelToggle').hidden = true;
+    ['role', 'aria-controls', 'aria-expanded'].forEach(name => input.removeAttribute(name));
+    const choices = document.createElement('datalist');
+    choices.id = 'modelChoices';
+    wrap.append(choices);
+    input.setAttribute('list', choices.id);
+    return;
+  }
+  menu.setAttribute('popover', 'manual');
 
-  input.addEventListener('focus', () => openModelMenu(input.value));
   input.addEventListener('input', () => { modelHot = 0; openModelMenu(input.value); });
   input.addEventListener('keydown', (e) => {
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       if (!modelOpen) return openModelMenu(input.value);
-      modelHot = Math.min(modelHot + 1, modelFilter(input.value).length - 1);
+      modelHot = Math.min(modelHot + 1, modelFilter(modelQuery).length - 1);
       markModelHot();
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       modelHot = Math.max(modelHot - 1, 0);
       markModelHot();
     } else if (e.key === 'Enter') {
-      const list = modelFilter(input.value);
+      const list = modelFilter(modelQuery);
       if (modelOpen && list[modelHot]) { e.preventDefault(); pickModel(list[modelHot].id); }
       else closeModelMenu();
-    } else if (e.key === 'Escape') {
+    } else if (e.key === 'Escape' && modelOpen) {
+      e.preventDefault();
+      closeModelMenu();
+    } else if (e.key === 'Tab') {
       closeModelMenu();
     }
   });
@@ -3271,7 +3592,7 @@ function wireModelCombo(){
   menu.addEventListener('click', (e) => {
     const opt = e.target.closest('.sel-opt');
     if (!opt) return;
-    const m = modelFilter(input.value)[Number(opt.dataset.idx)];
+    const m = modelFilter(modelQuery)[Number(opt.dataset.idx)];
     if (m) pickModel(m.id);
   });
 
@@ -3280,6 +3601,9 @@ function wireModelCombo(){
     if (!modelOpen) return;
     if (!wrap.contains(e.target)) closeModelMenu();
   });
+  $('#cfg').addEventListener('close', closeModelMenu);
+  $('#cfg .dlg-content').addEventListener('scroll', closeModelMenu);
+  window.addEventListener('resize', closeModelMenu);
 }
 
 function syncFilterUI(){
@@ -3534,7 +3858,7 @@ function cardHTML(t){
     : '';
 
   return `
-    <div class="${klass}" draggable="${draggable}" data-id="${esc(t.id)}"
+    <div class="${klass}" draggable="${draggable}" data-id="${esc(t.id)}" tabindex="0"
          style="--bar:${PRI_COLOR[t.priority] || 'var(--p3)'}">
       <div class="t">${esc(t.title)}</div>
       ${gap}${warnLine}
@@ -3821,7 +4145,7 @@ function tableHTML(){
 
   const body = rows.map((r) => {
     const cls = r.t.status === 'done' ? ' class="done"' : '';
-    return '<tr' + cls + ' data-id="' + esc(r.t.id) + '">'
+    return '<tr' + cls + ' data-id="' + esc(r.t.id) + '" tabindex="0">'
       + TABLE_COLS.map((c) => c.cell(r.t, r)).join('') + '</tr>';
   }).join('');
 
@@ -3961,7 +4285,13 @@ $('#board').addEventListener('click', (e) => {
   if (e.target.closest('input')) return;
 
   const tr = e.target.closest('tr[data-id]');
-  if (tr) drOpen(tr.dataset.id);        // 同一个抽屉，没有第二套编辑面板
+  if (tr) drOpen(tr.dataset.id, { opener: tr });
+});
+$('#board').addEventListener('keydown', e => {
+  if ((e.key === 'Enter' || e.key === ' ') && e.target.matches('.card[data-id], tr[data-id]')) {
+    e.preventDefault();
+    drOpen(e.target.dataset.id, { opener: e.target });
+  }
 });
 
 function bindDrag(){
@@ -3971,7 +4301,7 @@ function bindDrag(){
       el.addEventListener('click', (e) => {
         if (e.target.closest('.shots img') || e.target.closest('[data-unarchive]')
           || e.target.closest('[data-rel]') || e.target.closest('[data-blocked]')) return;
-        drOpen(el.dataset.id);
+        drOpen(el.dataset.id, { opener: el });
       });
       return;
     }
@@ -3986,12 +4316,12 @@ function bindDrag(){
       const fold = e.target.closest('[data-fold]');
       if (fold) { toggleFold(fold.dataset.fold); return; }
       const kid = e.target.closest('.card-kids [data-goto]');
-      if (kid) { drOpen(kid.dataset.goto); return; }
+      if (kid) { drOpen(kid.dataset.goto, { opener: el }); return; }
       // 缩略图、徽章（选项目 / 合 / 拆 / 等 N）、取回按钮有自己的行为，别抢
       if (e.target.closest('.shots img') || e.target.closest('[data-assign]')
         || e.target.closest('[data-unarchive]') || e.target.closest('[data-rel]')
         || e.target.closest('[data-blocked]')) return;
-      drOpen(el.dataset.id);
+      drOpen(el.dataset.id, { opener: el });
     });
   });
 
@@ -4302,7 +4632,37 @@ async function loadArchivedProjects(){
   }
 }
 
+function latestRolePrompt(role){
+  return rolePrompts.filter(p => p.role === role).sort((a,b) => b.version - a.version)[0] || null;
+}
+function renderRolePromptEditor(){
+  const sel = $('#c-role');
+  if (!sel) return;
+  const roles = ['plan','dev','review','test','verification'];
+  sel.innerHTML = roles.map(r => '<option value="' + r + '">'
+    + esc(AGENT_ROLE_LABEL[r] || r) + '</option>').join('');
+  buildSels($('#cfgForm'));
+  const role = sel.value || 'dev';
+  const p = latestRolePrompt(role);
+  $('#c-role-prompt').value = p ? p.prompt : '';
+  $('#c-role-hint').textContent = p ? '当前 v' + p.version + ' · ' + (p.source || 'default') : '还没有版本';
+  selSync();
+}
+function renderCapabilityList(){
+  const host = $('#c-capabilities');
+  if (!host) return;
+  host.innerHTML = (capabilitiesInfo || []).map(c => {
+    const caps = c.capabilities || {};
+    const actions = ['session_resume','stop','export','read_only','write','shell']
+      .filter(k => caps[k]).map(k => k + (caps[k] === true ? '' : '=' + caps[k]));
+    return '<div class="cap-row"><b>' + esc(c.adapter) + '</b> · ' + esc(c.version || 'version unknown')
+      + ' · ' + (c.available ? '可用' : '不可用')
+      + '<div class="cap-sub">' + esc(actions.join(' · ') || '能力未登记') + '</div></div>';
+  }).join('') || '<div class="hint">没有能力登记</div>';
+}
+
 async function openSettings(){
+  dialogError($('#cfgForm'));
   try {
     const cfg = await api('GET', '/api/settings');
     $('#c-backend').value = cfg.backend || 'auto';
@@ -4338,6 +4698,20 @@ async function openSettings(){
     $('#modelHint').textContent = '没有拉到模型清单，可以直接手填';
   }
   closeModelMenu();
+  const choices = $('#modelChoices');
+  if (choices) choices.replaceChildren(...modelItems.map(model => new Option(model.name || model.id, model.id)));
+
+  // 1B-2 C1：角色 Prompt 版本与 Adapter 能力登记
+  try {
+    const r = await api('GET', '/api/roles');
+    rolePrompts = r.roles || [];
+    renderRolePromptEditor();
+  } catch { $('#c-role-hint').textContent = '角色 Prompt 读取失败'; }
+  try {
+    const c = await api('GET', '/api/capabilities');
+    capabilitiesInfo = c.capabilities || [];
+    renderCapabilityList();
+  } catch { $('#c-capabilities').textContent = '能力探测失败'; }
 
   await loadArchivedProjects();
   renderProjList();
@@ -4354,88 +4728,157 @@ let drLinks = { asFrom: [], asTo: [] };
 // 阶段 1A：这张卡的 Agent 会话。和 messages（与 Cabinet 对话）是两套数据，
 // 故意分开存 —— 混在一起就分不清「改任务字段」和「让 Agent 改代码」。
 let drSessions = { sessions: [] };
+let drEvidence = { artifacts: [], context: null, versions: [] };
+let drTimeline = [];
+let drMaterials = [];
+let drMaterial = null;
+let drDecisions = [];
+let drReviews = { latest: null, cases: [], policies: [] };
 let drActiveSessionId = null;
 let drAgentTimer = null;
 let drAgentFailures = 0;
-// 详情页页签与底部输入框状态：讨论并进「需求整理」页，默认折叠；
-// 底部永远只有一个输入框，按页签在 Cabinet / Agent 两种模式间切换。
 let drTab = 'req';
-let drChatOpen = false;
+let drTarget = null;
+let drOpener = null;
+let drOpenId = '';
+const drNarrow = matchMedia('(max-width:1099px)');
 let drFootMode = 'chat';
 let drChatDraft = '';
-let drAgentDraft = '';
+const drAgentDrafts = new Map();
+let drComposerSession = null;
 let drMessages = [];
 
-function drOpen(id){
+function drOpen(id, { section, record, opener } = {}){
+  drOpener = opener || drOpener;
+  if (opener) drOpenId = opener.dataset.id || '';
+  drDocClose(false);
+  drTask = null;
   drTaskId = id;
   drVerifyWatchId = null;
   drLinks = { asFrom: [], asTo: [] };
   drSessions = { sessions: [] };
+  drEvidence = { artifacts: [], context: null, versions: [] };
+  drTimeline = [];
+  drMaterials = [];
+  drMaterial = null;
+  drDecisions = [];
+  drReviews = { latest: null, cases: [], policies: [] };
   drActiveSessionId = null;
   drMessages = [];
-  drTab = 'req';
-  drChatOpen = false;
+  drTab = record ? 'action' : 'req';
+  drTarget = record ? { section, record } : null;
   drFootMode = 'chat';
   drChatDraft = '';
-  drAgentDraft = '';
+  drAgentDrafts.clear();
+  drComposerSession = null;
   clearInterval(drAgentTimer);
   drAgentTimer = null;
   drAgentFailures = 0;
   const drInput = $('#drInput');
-  if (drInput) drInput.value = '';
+  drInput.value = '';
+  $('#drTitle').textContent = '正在加载任务…';
+  $('#drMeta').textContent = '';
+  $('#drLock').textContent = '';
+  $('#drOverview').innerHTML = '';
+  $('#drSections').innerHTML = '';
+  $('#drAgents').innerHTML = '';
+  $('#drDetail').scrollTop = 0;
+  $('#drMore').open = false;
   drRestoreWidth();
-  $('#drMask').classList.add('on');
-  $('#drawer').classList.add('on');
+  const drawer = $('#drawer');
+  drawer.inert = false;
+  drawer.classList.add('on');
+  $('#app').inert = drNarrow.matches;
   drSyncTabs();
+  $('#drClose').focus({ preventScroll: true });
   drLoad();
 }
 
 /* 上次拖出来的宽度要留着 —— 每次打开都退回 480px，等于让用户重调一遍。 */
 function drRestoreWidth(){
-  const el = $('#drawer');
-  if (!el) return;
   const v = Number(localStorage.getItem(LS_DRV));
   if (Number.isFinite(v) && v >= drWidthMin()) {
-    el.style.setProperty('--dr-w', Math.min(v, drWidthMax()) + 'px');
+    document.documentElement.style.setProperty('--dr-w', Math.min(v, 1180) + 'px');
   }
 }
 
 function drClose(){
+  drTask = null;
   drTaskId = null;
   drVerifyWatchId = null;
   drLinks = { asFrom: [], asTo: [] };
   drSessions = { sessions: [] };
+  drEvidence = { artifacts: [], context: null, versions: [] };
+  drTimeline = [];
+  drMaterials = [];
+  drMaterial = null;
+  drDecisions = [];
+  drReviews = { latest: null, cases: [], policies: [] };
   drActiveSessionId = null;
   drMessages = [];
   drTab = 'req';
-  drChatOpen = false;
+  drTarget = null;
   drFootMode = 'chat';
   drChatDraft = '';
-  drAgentDraft = '';
+  drAgentDrafts.clear();
+  drComposerSession = null;
   clearInterval(drAgentTimer);
   drAgentTimer = null;
   drAgentFailures = 0;
-  drDocClose();               // 预览栏的宽度状态不能跟着留下来，下次打开会莫名其妙变宽
-  $('#drMask').classList.remove('on');
-  $('#drawer').classList.remove('on');
+  drDocClose(false);
+  $('#drMore').open = false;
+  const drawer = $('#drawer');
+  drawer.classList.remove('on');
+  drawer.inert = true;
+  $('#app').inert = false;
+  const opener = drOpener?.isConnected ? drOpener
+    : drOpenId && $('#board [data-id="' + CSS.escape(drOpenId) + '"]');
+  opener?.focus?.({ preventScroll: true });
+  drOpener = null;
+  drOpenId = '';
 }
 
 async function drLoad(){
   if (!drTaskId) return;
   const id = drTaskId;
+  const target = drTarget;
   try {
     const r = await api('GET', '/api/tasks/' + encodeURIComponent(id));
     // 关系和会话并行拉：任一失败只降级自己那一块，不该让整张卡打不开。
     // 会话列表失败时退化成空列表，用户仍能看到「挂一个」入口。
-    const [links, sessions] = await Promise.all([
+    const [links, sessions, artifacts, context, timeline, materials, decisions, reviews] = await Promise.all([
       api('GET', '/api/tasks/' + encodeURIComponent(id) + '/links')
         .catch(() => ({ asFrom: [], asTo: [] })),
       api('GET', '/api/tasks/' + encodeURIComponent(id) + '/sessions')
-        .catch(() => ({ sessions: [] }))
+        .catch(() => ({ sessions: [] })),
+      api('GET', '/api/tasks/' + encodeURIComponent(id) + '/artifacts')
+        .catch(() => ({ artifacts: [] })),
+      api('GET', '/api/tasks/' + encodeURIComponent(id) + '/context')
+        .catch(() => ({ context: null, versions: [] })),
+      api('GET', '/api/tasks/' + encodeURIComponent(id) + '/timeline')
+        .catch(() => ({ items: [] })),
+      api('GET', '/api/tasks/' + encodeURIComponent(id) + '/materials')
+        .catch(() => ({ preview: null, previews: [] })),
+      api('GET', '/api/tasks/' + encodeURIComponent(id) + '/decisions'
+        + (target?.section === 'decisions' ? '?selected=' + encodeURIComponent(target.record) : ''))
+        .catch(() => ({ decisions: [] })),
+      api('GET', '/api/tasks/' + encodeURIComponent(id) + '/reviews'
+        + (target?.section === 'review' ? '?selected=' + encodeURIComponent(target.record) : ''))
+        .catch(() => ({ latest: null, cases: [], policies: [] }))
     ]);
     if (drTaskId !== id) return;         // 期间换了卡，这份结果作废
     drLinks = links;
     drSessions = sessions;
+    drEvidence = {
+      artifacts: artifacts.artifacts || [],
+      context: context.context || null,
+      versions: context.versions || []
+    };
+    drTimeline = timeline.items || [];
+    drMaterials = materials.previews || [];
+    drMaterial = materials.preview || null;
+    drDecisions = decisions.decisions || [];
+    drReviews = reviews || { latest: null, cases: [], policies: [] };
     drMessages = r.messages || [];
     // 默认打开最近一条会话；没有就保持空态，让「挂一个」自己说话
     if (!drActiveSessionId && drSessions.sessions.length) {
@@ -4445,27 +4888,30 @@ async function drLoad(){
     // 1B：查证结果单独挂在任务上，不混进 brief —— 手改的 brief 和仓库事实
     // 各自有来源，合并成一个字段就说不清哪句是人写的、哪句是模型查的。
     if (r.verification !== undefined) t.verification = r.verification;
+    if (r.verification_current !== undefined) t.verification_current = r.verification_current;
     drRenderHead(t);
     drRenderDetail(t);
     drRenderThread(drMessages);
-    drRenderAgents(t);
+    drRenderAgents();
     drRenderTabs();
     drSyncTabs();
     drDocRender();          // 预览栏开着就跟着换文档；关着时这里是空操作
+    if (drTab === 'action' && document.activeElement === $('#drClose')) {
+      $('#drSections .sect:not([hidden]) .sect-toggle')?.focus({ preventScroll: true });
+    }
     if (t.verification && ['pending', 'running'].includes(t.verification.state)) {
       watchVerify(id);
     }
 
     // 抽屉可能是在一轮执行中重新打开的。轮询不能只由「发送」启动，
     // 否则关掉再打开后界面会永远停在「执行中」，结果不会自己出现。
-    const active = drSessions.sessions.find(s => s.id === drActiveSessionId);
-    const busy = active && (active.status === 'busy' || active.running
-      || (active.last_turn && ['queued', 'running'].includes(active.last_turn.status)));
-    if (busy) pollAgentSession(active.id);
+    const busy = drSessions.sessions.find(agentSessionBusy);
+    if (busy) pollAgentSession(busy.id);
   } catch (e) {
-    // 错误要落在可见的需求区；#drBody 是对话面板，默认折叠时看不见
-    const host = $('#drDetail');
-    if (host) host.innerHTML = '<div class="dr-empty">读不到任务：' + esc(e.message) + '</div>';
+    if (drTaskId !== id) return;
+    drTab = 'req';
+    $('#drOverview').innerHTML = '<div class="dr-empty">读不到任务：' + esc(e.message) + '</div>';
+    drSyncTabs();
     toast('读不到任务：' + e.message);
   }
 }
@@ -4487,14 +4933,15 @@ let drGripDrag = null;
    （左栏 + 分隔条 + 预览，见下面的 drDocFit）。两处是不同变量，
    所以拖左边缘时要先看现在是哪种形态，再去改对应的那个。 */
 function drWidthMin(){ return 380; }
-function drWidthMax(){ return Math.min(1180, Math.round(window.innerWidth * 0.94)); }
+function drWidthMax(){ return Math.min(1180, Math.round(window.innerWidth * 0.52)); }
 
 function drApplyWidth(w){
   const el = $('#drawer');
   if (!el) return;
-  const v = Math.max(drWidthMin(), Math.min(drWidthMax(), Math.round(w)));
+  const max = el.classList.contains('doc-on') ? Math.min(1180, window.innerWidth - 24) : drWidthMax();
+  const v = Math.max(drWidthMin(), Math.min(max, Math.round(w)));
   if (el.classList.contains('doc-on')) el.style.setProperty('--dr-wide-w', v + 'px');
-  else el.style.setProperty('--dr-w', v + 'px');
+  else document.documentElement.style.setProperty('--dr-w', v + 'px');
   return v;
 }
 
@@ -4518,22 +4965,29 @@ function drDocFit(){
   el.style.setProperty('--dr-pane-w', pane + 'px');
 }
 
+let drDocTrigger = null;
 function drDocOpen(mode){
   drDocMode = mode || 'brief';
   const el = $('#drawer');
   if (!el) return;
+  drDocTrigger = document.activeElement;
   el.classList.add('doc-on');
   drDocFit();
   drDocSyncTabs();
   drDocRender();
+  $('#drDocClose').focus({ preventScroll: true });
 }
 
-function drDocClose(){
+function drDocClose(restoreFocus = true){
   const el = $('#drawer');
   if (!el) return;
   el.classList.remove('doc-on', 'doc-full');
   el.style.removeProperty('--dr-wide-w');
   el.style.removeProperty('--dr-pane-w');
+  if (restoreFocus && drDocTrigger) {
+    (drDocTrigger.isConnected ? drDocTrigger : $('#drDetail')).focus({ preventScroll: true });
+  }
+  drDocTrigger = null;
 }
 
 function drDocSyncTabs(){
@@ -4648,12 +5102,7 @@ $('#drGrip')?.addEventListener('pointercancel', () => {
 
 window.addEventListener('resize', () => {
   drDocFit();
-  // 窗口变窄之后，之前拖出来的宽度可能比视口还宽
-  const el = $('#drawer');
-  if (el && !el.classList.contains('doc-on')) {
-    const cur = parseFloat(getComputedStyle(el).getPropertyValue('--dr-w')) || 480;
-    if (cur > drWidthMax()) el.style.setProperty('--dr-w', drWidthMax() + 'px');
-  }
+  $('#app').inert = Boolean(drTaskId && drNarrow.matches);
 });
 
 // markdown：标题 / 列表 / 粗体 / 行内代码 / 链接 / 引用 / 分隔线 / 围栏代码 / 表格。
@@ -4769,7 +5218,8 @@ function buildSections(t){
   secs.push({
     key: 'raw',
     title: '原始描述',
-    action: '<button class="mini-btn" data-raw-edit="1">' + (raw.length ? '编辑' : '补一句') + '</button>',
+    action: '<button class="mini-btn" data-doc-open="raw">展开</button>'
+      + '<button class="mini-btn" data-raw-edit="1">' + (raw.length ? '编辑' : '补一句') + '</button>',
     body: raw.length
       ? '<div>' + esc(raw.join('\n\n')) + '</div>'
       : '<span style="color:var(--text-3)">还没有原文。</span>'
@@ -4807,6 +5257,18 @@ function buildSections(t){
   //    关系回答「和别的卡怎么组织」，先事实后结构。
   const verify = verificationSection(t);
   if (verify) secs.push(verify);
+
+  secs.push(contextSection(t));
+  const arts = artifactsSection(t);
+  if (arts) secs.push(arts);
+  secs.push(materialsSection(t));
+  const timeline = timelineSection();
+  if (timeline) secs.push(timeline);
+  const decisions = decisionsSection(t);
+  if (decisions) secs.push(decisions);
+  secs.push(reviewSection(t));
+  secs.push(runtimeSection(t));
+  secs.push({ key: 'auto-review', title: '自动送审设置', body: autoReviewBlock(t) });
 
   // 6. 关系（合并 / 拆分 / 依赖 / 层级）放在需求后面：
   //    原文 → 需求 → 关系，是一条从「要什么」到「怎么组织」的顺序；
@@ -4916,9 +5378,18 @@ function verificationSection(t){
   const v = t.verification || null;
   const project = (store.projects || []).find(p =>
     (t.project_id && p.id === t.project_id) || (!t.project_id && p.name === t.project));
-  const canVerify = !!(project && (project.dirs || []).length
-    && ['开发', '运维'].includes(String(t.category || '').trim()));
-  if (!v && !canVerify) return null;
+  const devLike = ['开发', '运维'].includes(String(t.category || '').trim());
+  const canVerify = !!(!t.merged_into && project && project.verify_enabled
+    && (project.verify_dirs || []).length && devLike);
+  if (!v && !devLike) return null;
+  if (!v && !canVerify) {
+    return {
+      key: 'verify',
+      title: '仓库查证',
+      body: '<div class="ver-status">项目还没有开启查证授权。到「设置 → 编辑项目」勾选'
+        + '「允许对这个项目的源目录发起只读查证」后再点「查仓库」。</div>'
+    };
+  }
 
   const btn = '<button class="mini-btn" data-verify="1">' + (v ? '重新查证' : '查仓库') + '</button>';
   if (!v) {
@@ -4940,6 +5411,10 @@ function verificationSection(t){
     parts.push('<div class="ver-status"><b>查证失败</b>，原需求和缺口都保留。</div>');
     if (v.error) parts.push('<div class="ver-err">' + esc(v.error) + '</div>');
   } else {
+    if (t.verification_current === false) {
+      parts.push('<div class="ver-err">这份结果已经被新的需求、工作区或授权版本取代，'
+        + '不能作为当前依据；请重新查证。</div>');
+    }
     if (f.facts?.length) {
       parts.push('<div class="ver-group"><div class="ver-h">仓库已回答</div><ul class="ver-list">'
         + f.facts.map(x => '<li>' + esc(x.claim)
@@ -4957,9 +5432,10 @@ function verificationSection(t){
     }
     if (f.questions?.length) {
       parts.push('<div class="ver-group"><div class="ver-h">仍需确认</div>'
-        + f.questions.map(x => '<div class="ver-q">· ' + esc(x.question)
+        + f.questions.map((x, i) => '<div class="ver-q">· ' + esc(x.question)
           + (x.options?.length ? x.options.map(o => '<div class="ver-opt">' + esc(o) + '</div>').join('') : '')
           + (x.impact ? '<div class="ver-opt">影响：' + esc(x.impact) + '</div>' : '')
+          + (t.merged_into ? '' : '<button class="mini-btn" data-decision-question="' + i + '">建决策</button>')
           + '</div>').join('')
         + '</div>');
     }
@@ -4975,6 +5451,16 @@ function verificationSection(t){
     if (v.state === 'partial') {
       parts.push('<div class="ver-err">模型返回的结构不完整，以上是能解析的部分。</div>');
     }
+    if (f.questions?.length && t.verify_blocked && !t.merged_into) {
+      parts.push('<div class="ver-decision">'
+        + '<div class="ver-h">这些业务取舍未决，会阻塞开工</div>'
+        + '<div class="ver-opt">确认可开工会记录你的决定；转为待澄清会回到「待澄清」。</div>'
+        + '<div class="rel-act">'
+        + '<button type="button" class="mini-btn" data-verify-decision="proceed">确认可开工</button>'
+        + '<button type="button" class="mini-btn" data-verify-decision="blocked">转为待澄清</button>'
+        + '<button type="button" class="mini-btn" data-verify-decision="skip">本次跳过（留依据）</button>'
+        + '</div></div>');
+    }
   }
 
   if (v.session_id) {
@@ -4982,8 +5468,338 @@ function verificationSection(t){
       + (v.finished_at ? ' · ' + esc(ago(v.finished_at)) : '') + '</div>');
   }
   // 查证中不给「重新查证」，否则同一版本会被用户手动叠出第二条。
-  const action = ['pending', 'running'].includes(v.state) ? '' : btn;
+  const action = ['pending', 'running'].includes(v.state) || !canVerify ? '' : btn;
   return { key: 'verify', title: '仓库查证', action, body: parts.join('') };
+}
+
+/* 1B-1：当前共识。版本只追加，保存时带 expectedVersion 做 CAS。 */
+function contextSection(t){
+  const c = drEvidence.context;
+  const v = c ? c.version : 0;
+  return {
+    key: 'context',
+    title: '当前共识' + (c ? ' v' + v : ''),
+    action: '<button class="mini-btn" data-context-save="1">保存共识</button>',
+    body: '<div class="ctx-wrap">'
+      + '<textarea class="ctx-body" rows="6" placeholder="目标、已确认约束、当前进展、还差什么…">'
+      + esc(c?.body || '') + '</textarea>'
+      + '<div class="ctx-hint">' + (c
+        ? '版本 v' + v + ' · ' + esc(c.source || 'manual') + ' · ' + esc(ago(c.created_at))
+        : '还没有共识版本；保存后成为 v1，旧版本不会被改写。')
+      + '</div></div>'
+  };
+}
+
+function artifactsSection(t){
+  const list = drEvidence.artifacts || [];
+  if (!list.length) return null;
+  const rows = list.map(a => {
+    const src = a.source_kind + (a.source_id ? ' · ' + String(a.source_id).slice(0, 18) : '');
+    const testMeta = a.kind === 'test' && a.meta
+      ? ' · ' + esc(a.meta.command || '') + ' · exit ' + esc(String(a.meta.exitCode))
+      : '';
+    return '<div class="art-row">'
+      + '<a href="/api/artifacts/' + encodeURIComponent(a.id) + '" target="_blank" rel="noopener">'
+      + esc(a.kind) + '</a>'
+      + '<span class="art-meta">' + esc(a.path) + ' · ' + esc(src) + ' · '
+      + esc(a.sha256.slice(0, 10)) + ' · ' + esc(humanSize(a.bytes)) + ' · '
+      + esc(a.check_state) + testMeta + '</span></div>';
+  }).join('');
+  return { key: 'artifacts', title: '证据 ' + list.length, body: '<div class="art-list">' + rows + '</div>' };
+}
+
+/* 1B-2：角色材料预览。只生成和保存预览，不负责发送。 */
+function materialsSection(t){
+  const role = (drMaterial && drMaterial.role) || 'dev';
+  const roles = ['plan', 'dev', 'review', 'test'];
+  const opts = roles.map(r => '<option value="' + r + '"' + (r === role ? ' selected' : '') + '>'
+    + '<span>' + esc(AGENT_ROLE_LABEL[r] || r) + '</span></option>').join('');
+  const action = '<button class="mini-btn" data-material-preview="1">生成预览</button>';
+  if (!drMaterial) {
+    return {
+      key: 'materials', title: '角色材料预览', action,
+      body: '<div class="mat-wrap"><label class="mat-role-row"><span>接收角色</span>'
+        + '<select class="mat-role sel-native" data-sel="field">' + opts + '</select></label>'
+        + '<div class="ver-status">按角色生成目标、当前共识、当前查证和证据材料；1B-2 只预览，不发送。</div></div>'
+    };
+  }
+  return {
+    key: 'materials', title: '角色材料预览 · ' + (AGENT_ROLE_LABEL[drMaterial.role] || drMaterial.role),
+    action,
+    body: '<div class="mat-wrap"><label class="mat-role-row"><span>接收角色</span>'
+      + '<select class="mat-role sel-native" data-sel="field">' + opts + '</select></label>'
+      + '<div class="mat-meta">hash ' + esc(drMaterial.hash) + ' · ' + esc(ago(drMaterial.created_at)) + '</div>'
+      + '<div class="md mat-body">' + mdToHtml(drMaterial.body) + '</div>'
+      + (() => {
+        const targets = (drSessions.sessions || []).filter(s => s.role === drMaterial.role);
+        if (!targets.length) {
+          return '<div class="hint">还没有 ' + esc(drMaterial.role)
+            + ' Session。请在「会话」中新建同角色会话。</div>';
+        }
+        return '<div class="mat-handoff"><label class="mat-role-row"><span>交给</span>'
+          + '<select class="handoff-target sel-native" data-sel="field">'
+          + targets.map(s => '<option value="' + esc(s.id) + '">'
+            + esc((s.agent === 'codex' ? 'Codex' : 'OpenCode') + ' · ' + (s.model || '默认模型'))
+            + '</option>').join('')
+          + '</select></label><button class="mini-btn" data-handoff-send="1">发送固定材料</button></div>';
+      })()
+      + '</div>'
+  };
+}
+
+function timelineSection(limit = 30){
+  if (!drTimeline.length) return null;
+  const rows = drTimeline.slice(0, limit).map(it =>
+    '<div class="tl-row"><span class="tl-time">' + esc(ago(it.at)) + '</span>'
+    + (limit > 3 ? '<span class="tl-kind">' + esc(it.kind) + '</span>' : '')
+    + '<span class="tl-title">' + esc(it.title) + '</span>'
+    + (limit > 3 && it.detail ? '<span class="tl-detail">' + esc(it.detail) + '</span>' : '')
+    + '</div>').join('');
+  return { key: 'timeline', title: '协作动态 ' + drTimeline.length, body: '<div class="tl-list">' + rows + '</div>' };
+}
+
+function drViewButton(label, view, section = '', record = '', primary = false){
+  return '<button type="button" class="mini-btn' + (primary ? ' primary' : '') + '" data-dr-go="' + esc(view)
+    + '" data-dr-section="' + esc(section) + '" data-dr-record="' + esc(record) + '">' + esc(label) + '</button>';
+}
+
+function drRenderOverview(t){
+  const dec = drDecisions.find(d => d.status === 'pending')
+    || drDecisions.find(d => ['needs_evidence', 'deferred'].includes(d.status)
+      || ['failed', 'unknown'].includes(d.handoff?.status));
+  const review = drReviews.cases?.find(r => ['waiting_decision', 'blocked', 'paused'].includes(r.status));
+  const sessions = drSessions.sessions || [];
+  const busy = sessions.find(agentSessionBusy);
+  const stalled = sessions.find(s => ['unknown', 'unavailable'].includes(s.status) || s.last_turn?.status === 'failed');
+  let status = STATUS_LABEL[t.status] || '未开始';
+  let detail = t.runtime_note || '';
+  let action = '';
+  let attention = false;
+  if (t.merged_into) {
+    status = '已合并 · 只读';
+  } else if (t.archived_at) {
+    status = '已归档';
+    action = '<button type="button" class="mini-btn" id="drUnarchive">取回</button>';
+  } else if (['paused', 'taken_over'].includes(t.runtime_state)) {
+    status = t.runtime_state === 'paused' ? '任务已暂停' : '人工接管中';
+    detail = detail || (busy ? sessionLabel(busy) + '仍在执行' : '恢复后可以继续派工。');
+    action = '<button type="button" class="mini-btn primary" id="drResume">恢复运行</button>';
+    attention = true;
+  } else if (dec) {
+    status = dec.status === 'resolved' ? '续办待核对' : DECISION_LABEL[dec.status];
+    detail = dec.question;
+    action = drViewButton('查看决定', 'action', 'decisions', dec.id, true);
+    attention = true;
+  } else if (review) {
+    status = REVIEW_LABEL[review.status];
+    detail = review.reason || review.acceptance;
+    action = drViewButton('查看审理', 'action', 'review', review.id, true);
+    attention = true;
+  } else if (t.verify_blocked) {
+    status = '待确认查证结果';
+    action = drViewButton('查看待确认项', 'materials', 'verify', '', true);
+    attention = true;
+  } else if (t.dev_ready === false) {
+    status = '待澄清';
+    detail = t.dev_gaps?.[0] || '核对需求后再开工。';
+    action = '<button type="button" class="mini-btn primary" id="drReady">确认可以开工</button>';
+    attention = true;
+  } else if (['pending', 'running'].includes(t.verification?.state)) {
+    status = '需求查证中';
+    action = drViewButton('查看查证', 'materials', 'verify');
+  } else if (stalled || busy) {
+    const session = stalled || busy;
+    status = sessionLabel(session) + ' · ' + agentStatusText(session);
+    detail = session.last_turn?.error || '';
+    action = drViewButton(stalled ? '核对会话' : '查看会话', 'agents', '', session.id, !!stalled)
+      + (stalled ? drViewButton('运行与接管', 'more', 'runtime') : '');
+    attention = !!stalled;
+  } else if (drReviews.latest?.status === 'closed') {
+    status = '审理已结案';
+  } else if (t.status === 'doing') {
+    status = '等待下一步';
+    action = drViewButton('查看会话', 'agents');
+  }
+  const goal = String(t.payload?.text || t.brief || '').trim();
+  const progress = timelineSection(3);
+  const host = $('#drOverview');
+  const html = '<section class="dr-next' + (attention ? ' attention' : '') + '">'
+    + '<div class="dr-next-label">' + (attention ? '需要处理' : '当前状态') + '</div><h3>' + esc(status) + '</h3>'
+    + (detail ? '<p>' + esc(detail) + '</p>' : '')
+    + (action ? '<div class="dr-cta">' + action + '</div>' : '') + '</section>'
+    + (goal ? '<h3>目标</h3><p class="dr-goal">' + esc(goal) + '</p>' : '')
+    + (progress ? '<h3>最近进展</h3>' + progress.body : '')
+    + '<div class="dr-cta">' + drViewButton('查看需求', 'materials', 'raw')
+    + (t.merged_into ? '' : drViewButton('任务讨论', 'discussion')) + '</div>';
+  if (host.innerHTML === html) return;
+  const previousLabel = host.contains(document.activeElement) ? document.activeElement.textContent : '';
+  host.innerHTML = html;
+  if (previousLabel) [...host.querySelectorAll('button')].find(btn => btn.textContent === previousLabel)?.focus({ preventScroll:true });
+}
+
+/* 确认后等外部回执，拿到 delivered/failed/unknown 再刷新决策区。 */
+async function watchDecisionHandoff(id){
+  for (let i = 0; i < 60; i++) {
+    await new Promise((r) => setTimeout(r, 1000));
+    try {
+      const r = await api('GET', '/api/decisions/' + encodeURIComponent(id));
+      const h = r.decision && r.decision.handoff;
+      if (!h) return;
+      if (['delivered', 'failed', 'unknown'].includes(h.status)) {
+        await drLoad();
+        await refresh();
+        return;
+      }
+    } catch { return; }
+  }
+}
+
+/* 1C-2：待决策卡。确认后由服务端生成固定 Handoff 回原 Session。 */
+function decisionsSection(t){
+  const selectedId = drTarget?.section === 'decisions' && drTarget.record;
+  const decisions = selectedId ? drDecisions.filter(d => d.id === selectedId) : drDecisions.slice(0, 20);
+  if (!decisions.length) return null;
+  const handoffLabel = (h) => ({
+    created: '已确认，待发送',
+    sending: '已确认，发送中',
+    delivered: '已确认，已送达',
+    failed: h && h.turn_id ? '已确认，发送失败（可能已送达，待人工核对）' : '已确认，发送失败，可重试',
+    unknown: '已确认，投递状态未知，待人工核对'
+  }[h.status] || ('已确认，' + h.status));
+  const rows = decisions.map(d => {
+    const editable = !t.merged_into && !t.archived_at;
+    const open = ['pending', 'needs_evidence', 'deferred'].includes(d.status);
+    const options = d.options || [];
+    const opts = options.map(o => '<option value="' + esc(o.id) + '">' + esc(o.label) + '</option>').join('');
+    const impacts = options.filter(o => o.impact).map(o => '<li>' + esc(o.label) + ' · ' + esc(o.impact) + '</li>').join('');
+    const selected = (d.options || []).find(o => o.id === d.selected_option_id);
+    const h = d.handoff || null;
+    const target = drSessions.sessions.find(s => s.id === d.target_session_id);
+    const turn = [target?.running, target?.last_turn].find(turn => turn && turn.id === h?.turn_id);
+    let turnStatus = turn?.status;
+    if (!turnStatus && h?.receipt) {
+      try { turnStatus = JSON.parse(h.receipt)?.status; } catch { /* 早期回执可能是文本 */ }
+    }
+    const retryable = editable && d.status === 'resolved' && h && ['created', 'failed'].includes(h.status) && !h.turn_id;
+    return '<div class="dec-row">'
+      + '<div class="dec-q">' + esc(d.question) + '</div>'
+      + '<div class="dec-meta">' + esc(DECISION_LABEL[d.status] || d.status) + ' · 共识 v' + d.context_version
+      + (selected ? ' · 已选 ' + esc(selected.label) : '') + '</div>'
+      + (d.recommendation ? '<p>' + esc(d.recommendation) + '</p>' : '')
+      + (impacts ? '<ul class="ver-list">' + impacts + '</ul>' : '')
+      + (target ? '<div class="dec-meta">续办对象 · ' + esc(sessionLabel(target)) + '</div>'
+        : d.target_session_id ? '<div class="dec-meta">原会话不可用 · ' + esc(d.target_session_id) + '</div>' : '')
+      + evidenceLinks(d.evidence?.artifact_ids)
+      + (d.evidence?.verification_id
+        ? (t.verification?.id === d.evidence.verification_id
+          ? drViewButton('查看查证依据', 'materials', 'verify')
+          : '<div class="dec-meta">关联查证 · ' + esc(d.evidence.verification_id) + '（历史版本）</div>') : '')
+      + (h ? '<div class="dec-handoff">续办：' + esc(handoffLabel(h))
+        + (turnStatus ? ' · 原会话' + esc(TURN_STATUS_LABEL[turnStatus] || turnStatus) : '')
+        + (h.error ? ' · ' + esc(h.error) : '') + '</div>' : '')
+      + (editable && open ? '<div class="dec-act"><select class="dec-option sel-native" aria-label="选择决定" data-sel="field">' + opts + '</select>'
+        + '<button class="mini-btn' + (selectedId ? ' primary' : '') + '" data-decision-resolve="' + esc(d.id) + '">确认并继续</button>'
+        + (d.status === 'pending'
+          ? '<button class="mini-btn" data-decision-action="needs_evidence" data-id="' + esc(d.id) + '">需要补证</button>'
+          : '<button class="mini-btn" data-decision-action="reopen" data-id="' + esc(d.id) + '">重新打开</button>')
+        + (d.status !== 'deferred' ? '<button class="mini-btn" data-decision-action="defer" data-id="' + esc(d.id) + '">暂缓</button>' : '')
+        + '<button class="mini-btn" data-decision-action="cancel" data-id="' + esc(d.id) + '">取消</button></div>'
+        : (retryable ? '<div class="dec-act"><button class="mini-btn" data-decision-retry="' + esc(d.id) + '">重试续办</button></div>' : ''))
+      + '</div>';
+  }).join('');
+  return { key: 'decisions', title: selectedId ? '决定与续办' : '决策记录 ' + drDecisions.length,
+    body: '<div class="dec-list">' + rows + '</div>' };
+}
+
+function evidenceLinks(ids){
+  if (!Array.isArray(ids) || !ids.length) return '';
+  return '<div class="dr-evidence"><span>关联证据</span>' + ids.map(id => {
+    const item = drEvidence.artifacts.find(a => a.id === id);
+    return '<a href="/api/artifacts/' + encodeURIComponent(id) + '" target="_blank" rel="noopener">'
+      + esc(item ? (item.meta?.command || item.kind + ' · ' + item.path.split('/').pop()) : id) + '</a>';
+  }).join('') + '</div>';
+}
+
+/* 固定自动送审：有效 dev Turn（completed + Diff）送到同一个 review Session。 */
+function autoReviewBlock(t){
+  if (t.merged_into) return '<div class="ver-status">此事务已合并，自动送审设置为只读。</div>';
+  const targets = (drSessions.sessions || []).filter(s => s.role === 'review' && s.agent === 'codex');
+  const current = t.auto_review_session_id || '';
+  if (!targets.length) {
+    return '<div class="auto-review"><div class="ver-status">还没有 Codex review Session；'
+      + '请在「会话」中新建一个 Codex 只读审阅会话。</div></div>';
+  }
+  return '<div class="auto-review"><div class="mat-role-row"><span>自动送审</span>'
+    + '<select class="auto-review-target sel-native" data-sel="field">'
+    + '<option value=""' + (!current ? ' selected' : '') + '>关闭</option>'
+    + targets.map(s => '<option value="' + esc(s.id) + '"' + (s.id === current ? ' selected' : '') + '>'
+      + esc((s.agent === 'codex' ? 'Codex' : 'OpenCode') + ' · ' + (s.model || '默认模型'))
+      + '</option>').join('')
+    + '</select><button type="button" class="mini-btn" data-auto-review-save="1">保存</button></div>'
+    + '<div class="ver-status">有效开发 Turn（完成且产生 Diff）会自动送到这个审阅会话；'
+    + '退回、驳回和结案仍由人处理。</div></div>';
+}
+
+/* 2A：受控审理。确定性规则先拦截；通过后按授权自动结案或交给人工。 */
+function reviewSection(t){
+  const selectedId = drTarget?.section === 'review' && drTarget.record;
+  const r = selectedId ? drReviews.cases.find(item => item.id === selectedId) : drReviews.latest;
+  if (selectedId && !r) return { key:'review', title:'审理记录', body:'这条审理记录目前不可用。' };
+  const policies = drReviews.policies || [];
+  const open = r && ['waiting_decision', 'blocked', 'paused'].includes(r.status);
+  const actions = t.merged_into || t.archived_at ? '' : !r
+    ? '<button class="mini-btn" data-review-start="1">开始审理</button>'
+    : open
+      ? [['approve','人工通过'],['needs_evidence','退回补证'],['pause','暂停'],['reject','驳回']]
+        .map(([action,label]) => '<button class="mini-btn' + (selectedId && action === 'approve' ? ' primary' : '')
+          + '" data-review-action="' + action + '" data-review-id="' + esc(r.id) + '">' + label + '</button>').join('')
+      : (selectedId ? '' : '<button class="mini-btn" data-review-start="1">重新审理</button>');
+  const policyBtn = policies.length || t.merged_into || t.archived_at ? '' : '<button class="mini-btn" data-review-policy="1">创建审理授权</button>';
+  const evidenceBtn = t.merged_into || t.archived_at ? '' : '<button class="mini-btn" data-test-evidence="1">登记测试结果</button>';
+  if (!r) {
+    return {
+      key: 'review', title: '受控审理', action: policyBtn + evidenceBtn + actions,
+      body: '<div class="ver-status">还没有审理案例。需要先创建一份授权（验收标准、轮数、是否自动结案），'
+        + 'Cabinet 会先跑确定性规则，不通过只呈交人工，不自动推进。</div>'
+    };
+  }
+  const checks = Object.values(r.checks || {}).map(c =>
+    '<li>' + (c.ok ? '✓ ' : '✗ ') + esc(c.name) + (c.reason ? '：' + esc(c.reason) : '') + '</li>').join('');
+  return {
+    key: 'review', title: '受控审理 · ' + esc(REVIEW_LABEL[r.status] || r.status),
+    action: selectedId ? '' : policyBtn + evidenceBtn + actions,
+    body: '<div class="review-box"><div class="ver-status"><b>' + esc(REVIEW_LABEL[r.status] || r.status) + '</b>'
+      + (r.decision ? ' · ' + esc(r.decision) : '') + (r.reason ? ' · ' + esc(r.reason) : '') + '</div>'
+      + '<ul class="ver-list">' + (checks || '<li>没有检查记录</li>') + '</ul>'
+      + (r.acceptance ? '<div class="ver-foot">验收：' + esc(r.acceptance) + '</div>' : '')
+      + (r.closed_at ? '<div class="ver-foot">结案：' + esc(ago(r.closed_at)) + '</div>' : '')
+      + evidenceLinks(r.evidence_ids)
+      + (selectedId && (actions || policyBtn || evidenceBtn) ? '<div class="dec-act">' + actions + policyBtn + evidenceBtn + '</div>' : '')
+      + '</div>'
+  };
+}
+
+/* 2B：任务运行状态。暂停/人工接管时 Agent 不再接受新消息。 */
+function runtimeSection(t){
+  const st = t.runtime_state || 'active';
+  const label = st === 'paused' ? '已暂停' : st === 'taken_over' ? '人工接管' : '运行中';
+  const action = t.merged_into ? '' : st === 'active'
+    ? '<button class="mini-btn" data-runtime="paused">暂停</button>'
+      + '<button class="mini-btn" data-runtime="taken_over">人工接管</button>'
+    : '<button class="mini-btn" data-runtime="active">恢复运行</button>';
+  const busy = (drSessions.sessions || []).filter(agentSessionBusy);
+  const inFlight = busy.length
+    ? '有 ' + busy.length + ' 个会话仍在执行（' + busy.map(s => esc(s.role || s.id) + ':' + esc(s.running?.status || 'running')).join('、') + '）；暂停/接管只拦新消息，不会自动杀掉在途 Turn。'
+    : '当前没有在途 Turn。';
+  return {
+    key: 'runtime', title: '任务运行 · ' + label,
+    action,
+    body: '<div class="ver-status">状态：<b>' + esc(label) + '</b>'
+      + (t.runtime_note ? ' · ' + esc(t.runtime_note) : '')
+      + (t.runtime_updated_at ? ' · ' + esc(ago(t.runtime_updated_at)) : '')
+      + '<br>' + inFlight
+      + '<br>暂停或人工接管后，Agent 不会接受新消息；恢复后才继续。</div>'
+  };
 }
 
 /* ---------- Agent 会话（阶段 1A） ----------
@@ -5006,34 +5822,36 @@ function agentStatusText(s) {
   return TURN_STATUS_LABEL[last.status] || '空闲';
 }
 
+function sessionLabel(s){
+  const agent = { opencode:'OpenCode', codex:'Codex' }[s.agent] || s.agent;
+  return agent + ' · ' + (s.agent === 'codex' && s.role === 'review' ? '只读审阅' : AGENT_ROLE_LABEL[s.role] || s.role);
+}
+
 function agentSectionHTML(t) {
   const list = drSessions.sessions || [];
   if (!list.length) {
-    return '<span class="agent-empty">还没有 Agent 会话。挂一个之后，这里是一个能连续对话的外部 CLI 会话，'
-      + '和上面的 Cabinet 对话不是一回事。</span>';
+    return '<span class="agent-empty">还没有 Agent 会话。创建会话后可以在这里发送消息。</span>';
   }
   const active = list.find(s => s.id === drActiveSessionId) || list[0];
   const rows = list.map(s => {
     const busy = agentSessionBusy(s);
     const st = busy ? 'busy' : (s.status || 'idle');
-    const role = AGENT_ROLE_LABEL[s.role] || s.role;
-    const agent = s.agent === 'opencode' ? 'OpenCode' : s.agent;
     const model = s.model ? ' · ' + s.model : '';
     const turns = s.turn_count ? ' · ' + s.turn_count + ' 轮' : '';
     return '<div class="agent-row' + (active && active.id === s.id ? ' open' : '') + '">'
       + '<span class="agent-dot ' + esc(st) + '"></span>'
       + '<div class="agent-main">'
-      + '<div class="agent-name">' + esc(role + ' · ' + agent + model) + '</div>'
+      + '<div class="agent-name">' + esc(sessionLabel(s) + model) + '</div>'
       + '<div class="agent-sub">' + esc(agentStatusText(s) + turns) + '</div>'
       + '</div>'
       + (active && active.id === s.id ? '' :
         '<button type="button" class="mini-btn" data-agent-open="' + esc(s.id) + '">打开</button>')
       + '</div>';
   }).join('');
-  return '<div class="agent-list">' + rows + '</div>' + (active ? agentActiveHTML(active) : '');
+  return '<div class="agent-list">' + rows + '</div>' + (active ? agentActiveHTML(active, !!t.merged_into) : '');
 }
 
-function agentActiveHTML(s) {
+function agentActiveHTML(s, readOnly) {
   const busy = agentSessionBusy(s);
   const last = s.running || s.last_turn;
   const out = [];
@@ -5041,17 +5859,30 @@ function agentActiveHTML(s) {
     out.push('<div class="agent-body">');
     out.push('<div class="agent-sub">' + esc(TURN_STATUS_LABEL[last.status] || last.status || '')
       + (last.started_at ? ' · ' + esc(ago(last.started_at)) : '') + '</div>');
+    if (last.summary) {
+      out.push('<div class="agent-summary"><div class="ver-h">这一轮摘要</div>'
+        + '<div class="agent-summary-body">' + mdToHtml(last.summary) + '</div></div>');
+    } else if (last.summary_state === 'running') {
+      out.push('<div class="agent-hint">正在整理这一轮摘要…</div>');
+    } else if (last.summary_state === 'failed') {
+      out.push('<div class="agent-error">摘要失败：' + esc(last.summary_error || '未知原因') + '</div>');
+    }
     if (last.result_text) out.push('<pre class="agent-result">' + esc(last.result_text) + '</pre>');
     else if (busy) out.push('<div class="agent-hint">执行中…结果会在这一块出现。</div>');
     if (last.error) out.push('<div class="agent-error">' + esc(last.error) + '</div>');
     out.push('</div>');
   }
+  if (readOnly) return out.join('');
   out.push('<div class="agent-act">');
   if (busy) {
     const turnId = (s.running && s.running.id) || (last && last.id) || '';
     out.push('<button type="button" class="mini-btn" data-agent-stop="' + esc(turnId) + '">停止</button>');
   }
   out.push('<button type="button" class="mini-btn" data-agent-reconcile="' + esc(s.id) + '">核对状态</button>');
+  if (!busy && last && last.summary_state !== 'done') {
+    out.push('<button type="button" class="mini-btn" data-agent-summary="' + esc(last.id) + '">'
+      + (last.summary_state === 'failed' ? '重试摘要' : '生成摘要') + '</button>');
+  }
   if (!busy) {
     out.push('<button type="button" class="mini-btn" data-agent-del="' + esc(s.id) + '">删除会话</button>');
   }
@@ -5077,8 +5908,9 @@ function applySessionState(st) {
 }
 
 async function refreshAgentSession(id) {
+  const taskId = drTaskId;
   const st = await api('GET', '/api/sessions/' + encodeURIComponent(id));
-  applySessionState(st);
+  if (drTaskId === taskId) applySessionState(st);
   return st;
 }
 
@@ -5089,8 +5921,8 @@ function drRenderAgents() {
   if (!host) return;
   const n = (drSessions.sessions || []).length;
   host.innerHTML = '<div class="sect dr-agents-top"><div class="sect-h">'
-    + '<span>AGENT 会话' + (n ? ' ' + n : '') + '</span><span class="spacer"></span>'
-    + '<button type="button" class="mini-btn" data-agent-new="1">挂一个</button>'
+    + '<span>Agent 会话' + (n ? ' ' + n : '') + '</span><span class="spacer"></span>'
+    + (drTask.merged_into ? '' : '<button type="button" class="mini-btn" data-agent-new="1">新建会话</button>')
     + '</div></div>'
     + '<div id="agentBody">' + agentSectionHTML(drTask) + '</div>';
   const newBtn = host.querySelector('[data-agent-new]');
@@ -5103,13 +5935,18 @@ function drRenderAgents() {
   drFootSync();
 }
 
-function drRenderAgent() { drRenderAgents(); }
+function drRenderAgent() {
+  drRenderAgents();
+  if (drTask) drRenderOverview(drTask);
+}
 
 function drRenderTabs() {
   const host = $('#drTabs');
   if (!host) return;
   host.querySelectorAll('[data-dr-tab]').forEach(b => {
-    b.classList.toggle('on', b.dataset.drTab === drTab);
+    const active = b.dataset.drTab === drTab;
+    b.classList.toggle('on', active);
+    b.setAttribute('aria-pressed', String(active));
   });
   const n = (drSessions.sessions || []).length;
   const cnt = $('#drAgentsCnt');
@@ -5119,30 +5956,51 @@ function drRenderTabs() {
     dot.style.display = (drSessions.sessions || [])
       .some(s => s.status === 'busy' || s.running) ? 'inline-block' : 'none';
   }
-  const talkCnt = $('#drTalkCnt');
-  if (talkCnt) talkCnt.textContent = drMessages.length ? String(drMessages.length) : '';
 }
 
 function drSyncTabs() {
-  const detail = $('#drDetail');
-  if (!detail) return;
-  const tabBody = $('#drTabBody');
-  if (tabBody) tabBody.dataset.tab = drTab;
-  const req = drTab === 'req';
-  const agents = $('#drAgents');
-  const chat = $('#drBody');
-  const foot = $('#drFoot');
-  detail.hidden = !req;
-  if (agents) agents.hidden = req;
-  if (chat) chat.hidden = !(req && drChatOpen);
-  if (foot) foot.hidden = !(req ? drChatOpen : true);
-  const talk = $('#drTalk');
-  if (talk) {
-    talk.hidden = !req;
-    talk.classList.toggle('open', drChatOpen);
+  $('#drTabBody').dataset.tab = drTab;
+  const agents = drTab === 'agents';
+  const discussion = drTab === 'discussion';
+  $('#drDetail').hidden = agents || discussion;
+  $('#drOverview').hidden = drTab !== 'req';
+  $('#drManage').hidden = drTab !== 'more' || !drTask;
+  $('#drAgents').hidden = !agents;
+  $('#drBody').hidden = !discussion;
+  $('#drFoot').hidden = !(agents || discussion) || !!drTask?.merged_into;
+  $('#drBack').hidden = !['action', 'more', 'discussion'].includes(drTab);
+  for (const section of $('#drSections').children) {
+    section.hidden = drTab === 'action' ? section.dataset.k !== drTarget?.section : section.dataset.view !== drTab;
   }
   drRenderTabs();
   drFootSync();
+}
+
+function drShow(view, section = '', record = ''){
+  const rerender = !!drTarget || view === 'action';
+  drTarget = view === 'action' ? { section, record } : null;
+  drTab = view;
+  $('#drMore').open = false;
+  if (view === 'agents' && record) {
+    drActiveSessionId = record;
+    drRenderAgents();
+  }
+  if (rerender && drTask) drRenderDetail(drTask);
+  else drSyncTabs();
+  if (section) {
+    const node = $('#drSections .sect[data-k="' + CSS.escape(section) + '"]');
+    const toggle = node?.querySelector('.sect-toggle');
+    if (node && !node.hidden) {
+      node.classList.add('open');
+      toggle?.setAttribute('aria-expanded', 'true');
+      toggle?.focus({ preventScroll: true });
+      node.scrollIntoView({ block:'nearest' });
+      return;
+    }
+  }
+  $('#drDetail').scrollTop = 0;
+  const tab = $('#drTabs [data-dr-tab="' + CSS.escape(view) + '"]');
+  (tab || $('#drBack')).focus({ preventScroll: true });
 }
 
 function drFootSync() {
@@ -5150,15 +6008,19 @@ function drFootSync() {
   const input = $('#drInput');
   if (!foot || !input) return;
   const mode = drTab === 'agents' ? 'agent' : 'chat';
-  if (drFootMode !== mode) {
+  const composer = mode === 'agent' ? drActiveSessionId : null;
+  if (drFootMode !== mode || drComposerSession !== composer) {
     if (drFootMode === 'chat') drChatDraft = input.value;
-    else drAgentDraft = input.value;
-    input.value = mode === 'chat' ? drChatDraft : drAgentDraft;
+    else if (drComposerSession) drAgentDrafts.set(drComposerSession, input.value);
+    input.value = mode === 'chat' ? drChatDraft : drAgentDrafts.get(composer) || '';
     drFootMode = mode;
+    drComposerSession = composer;
   }
   const active = (drSessions.sessions || []).find(s => s.id === drActiveSessionId);
+  const recipient = mode === 'agent' ? (active ? sessionLabel(active) : 'Agent 会话') : 'Cabinet · 任务讨论';
+  $('#drRecipient').textContent = recipient;
   input.placeholder = mode === 'agent'
-    ? (active ? '给这个 Agent 发一条消息…（Ctrl+Enter 发送）' : '先在上方挂一个 Agent 会话')
+    ? (active ? '给 ' + recipient + ' 发消息…' : '先在上方新建 Agent 会话')
     : '说点什么：改优先级、换项目、讨论方案…';
   const attach = $('#drAttachBtn');
   if (attach) attach.style.display = mode === 'agent' ? 'none' : '';
@@ -5172,10 +6034,8 @@ function drFootSync() {
       ? 'Ctrl+Enter 发送 · 只发这一轮的内容'
       : 'Enter 发送 · Shift+Enter 换行 · 可贴图 / 拖文件';
   }
-  const send = $('#drSend');
-  if (send) {
-    send.disabled = mode === 'agent' ? (!active || agentSessionBusy(active)) : drBusy;
-  }
+  input.disabled = mode === 'agent' && (!active || ['paused', 'taken_over'].includes(drTask?.runtime_state));
+  $('#drSend').disabled = input.disabled || (mode === 'agent' ? agentSessionBusy(active) : drBusy);
   autoGrow();
 }
 
@@ -5206,6 +6066,25 @@ function bindAgentEvents(t) {
       drStopAgent(stop.dataset.agentStop);
     });
   }
+  const sum = host.querySelector('[data-agent-summary]');
+  if (sum) {
+    sum.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      sum.disabled = true;
+      sum.textContent = '整理中…';
+      try {
+        const r = await api('POST', '/api/turns/' + encodeURIComponent(sum.dataset.agentSummary) + '/summary', { force: true });
+        const cur = (drSessions.sessions || []).find(x => x.id === drActiveSessionId);
+        if (cur && r.turn) cur.last_turn = r.turn;
+        drRenderAgent();
+        toast('摘要已更新');
+      } catch (err) {
+        toast('摘要失败：' + err.message);
+        sum.disabled = false;
+        sum.textContent = '重试摘要';
+      }
+    });
+  }
   const rec = host.querySelector('[data-agent-reconcile]');
   if (rec) {
     rec.addEventListener('click', (e) => {
@@ -5217,7 +6096,7 @@ function bindAgentEvents(t) {
   if (del) {
     del.addEventListener('click', async (e) => {
       e.stopPropagation();
-      if (!confirm('删除这个 Agent 会话？它的历史轮次和事件文件会一起清掉。')) return;
+      if (!await askConfirm('删除这个 Agent 会话？', '历史轮次和事件文件会一起删除。', '删除会话')) return;
       try {
         await api('DELETE', '/api/sessions/' + encodeURIComponent(del.dataset.agentDel));
         drActiveSessionId = null;
@@ -5236,14 +6115,16 @@ async function drSendAgent(sessionId, text) {
   if (!sessionId) { toast('先挂一个 Agent 会话'); return; }
   const s = (drSessions.sessions || []).find(x => x.id === sessionId);
   if (!s) { toast('会话不存在，刷新后再试'); return; }
+  const taskId = drTaskId;
   try {
     const r = await api('POST', '/api/sessions/' + encodeURIComponent(sessionId) + '/turns', { text: clean });
+    if (drTaskId !== taskId) return;
     s.running = r.turn;
     s.status = 'busy';
     s.last_turn = { ...(s.last_turn || {}), ...r.turn };
     const input = $('#drInput');
-    if (input) input.value = '';
-    drAgentDraft = '';
+    if (input && drComposerSession === sessionId && input.value.trim() === clean) input.value = '';
+    if (drAgentDrafts.get(sessionId)?.trim() === clean) drAgentDrafts.delete(sessionId);
     drRenderAgent();
     drFootSync();
     pollAgentSession(sessionId);
@@ -5325,14 +6206,16 @@ async function drStartAgent(t) {
   const roleOpts = roles.map(r => '<option value="' + esc(r) + '"'
     + (r === 'dev' ? ' selected' : '') + '>' + esc(AGENT_ROLE_LABEL[r] || r) + '</option>').join('');
   const opencode = (info.agents || []).find(a => a.kind === 'opencode');
+  const codex = (info.agents || []).find(a => a.kind === 'codex');
   const agentOpts = '<option value="opencode"' + (opencode && opencode.available ? '' : ' disabled') + '>'
     + 'OpenCode' + (opencode && opencode.available ? '' : '（不可用）') + '</option>'
-    + '<option value="codex" disabled>Codex（1C 再接）</option>';
+    + '<option value="codex"' + (codex && codex.available ? '' : ' disabled') + '>'
+    + 'Codex（审阅）' + (codex && codex.available ? '' : '（不可用）') + '</option>';
 
   const dlg = relDialog({
-    title: '挂一个 Agent 会话',
+    title: '新建 Agent 会话',
     hint: '首轮发送会自动带上任务需求；已有会话下一条补一次。会话建立后工作目录不能改，Agent 会在这个目录直接执行命令（自动批准权限）。',
-    submitLabel: '挂上',
+    submitLabel: '创建会话',
     wide: true,
     bodyHTML: '<div class="agent-form">'
       + '<label><span>角色</span><select class="agent-role sel-native" data-sel="field">' + roleOpts + '</select></label>'
@@ -5355,7 +6238,7 @@ async function drStartAgent(t) {
       });
       drActiveSessionId = r.session.id;
       await drLoad();
-      toast(r.created ? '已挂上 Agent 会话' : '已打开已有会话');
+      toast(r.created ? '已创建 Agent 会话' : '已打开已有会话');
     }
   });
 
@@ -5379,36 +6262,45 @@ let drTask = null;
 
 function drRenderDetail(t){
   drTask = t;
-  const host = $('#drDetail');
+  drRenderOverview(t);
+  const host = $('#drSections');
   const secs = buildSections(t);
   const gaps = gapsSection(t);
-  if (gaps) secs.unshift(gaps);      // 「还缺什么」排最前：它是这一屏最该看的东西
+  if (gaps) secs.unshift(gaps);
+  if (drTab === 'action' && !secs.some(sec => sec.key === drTarget.section)) {
+    secs.push({ key: drTarget.section, title:'记录不可用', body:'请返回概览并刷新任务。' });
+  }
 
-  // 记住哪些是展开的
   const opened = new Set([...host.querySelectorAll('.sect.open')].map(e => e.dataset.k));
-  if (!host.dataset.init) { opened.add('raw'); opened.add('brief'); host.dataset.init = '1'; }
-  if (gaps && !host.dataset.gapsInit) { opened.add('gaps'); host.dataset.gapsInit = '1'; }
+  if (!host.childElementCount) {
+    for (const key of ['raw', 'brief', 'gaps']) opened.add(key);
+  }
 
   host.innerHTML = secs.map(sec => {
-    const open = opened.has(sec.key) ? ' open' : '';
-    return '<div class="sect' + open + '" data-k="' + sec.key + '">'
-      + '<div class="sect-h"><span class="arw">▶</span><span>' + esc(sec.title) + '</span>'
-      + '<span class="spacer"></span>' + (sec.action || '') + '</div>'
-      + '<div class="sect-b">' + sec.body + '</div></div>';
+    const open = opened.has(sec.key) || sec.key === drTarget?.section;
+    const view = sec.key === 'gaps' ? 'req'
+      : ['runtime', 'rel', 'auto-review'].includes(sec.key) ? 'more' : 'materials';
+    return '<section class="sect' + (open ? ' open' : '') + '" data-k="' + sec.key + '" data-view="' + view + '">'
+      + '<div class="sect-h"><button type="button" class="sect-toggle" aria-expanded="' + open + '" aria-controls="dr-sec-' + sec.key + '">'
+      + '<span class="arw" aria-hidden="true">▶</span><span>' + esc(sec.title) + '</span></button>'
+      + '<span class="spacer"></span>' + (t.merged_into ? '' : sec.action || '') + '</div>'
+      + '<div class="sect-b" id="dr-sec-' + sec.key + '">' + sec.body + '</div></section>';
   }).join('');
+  buildSels(host);
+  selSync();
 
   // 折叠
   host.querySelectorAll('.sect-h').forEach(h => {
     h.addEventListener('click', (e) => {
-      if (e.target.closest('[data-brief]') || e.target.closest('[data-doc-open]')
-        || e.target.closest('[data-raw-edit]') || e.target.closest('[data-talk-toggle]')) return;
-      h.parentElement.classList.toggle('open');
+      if (e.target.closest('button:not(.sect-toggle)')) return;
+      const open = h.parentElement.classList.toggle('open');
+      h.querySelector('.sect-toggle').setAttribute('aria-expanded', String(open));
     });
   });
 
-  // 展开到右侧预览栏
-  const openBtn = host.querySelector('[data-doc-open]');
-  if (openBtn) openBtn.addEventListener('click', (e) => { e.stopPropagation(); drDocOpen('brief'); });
+  host.querySelectorAll('[data-doc-open]').forEach(btn => {
+    btn.addEventListener('click', () => drDocOpen(btn.dataset.docOpen === 'raw' ? 'raw' : 'brief'));
+  });
 
   // 原文就地编辑：「编辑」把正文换成 textarea，保存走 PATCH payload.text
   const rawBtn = host.querySelector('[data-raw-edit]');
@@ -5447,7 +6339,7 @@ function drRenderDetail(t){
   host.querySelectorAll('[data-dep-del]').forEach(btn => {
     btn.addEventListener('click', async (e) => {
       e.stopPropagation();
-      if (!confirm('取消这条前置？\n\n它不影响任何已完成的状态，只是解掉「必须等它」这条约束。')) return;
+      if (!await askConfirm('取消这条前置？', '已完成的状态不受影响。', '取消前置')) return;
       try {
         await api('DELETE', '/api/links/' + encodeURIComponent(btn.dataset.depDel));
         await drLoad();
@@ -5464,8 +6356,7 @@ function drRenderDetail(t){
   host.querySelectorAll('[data-parent-del]').forEach(btn => {
     btn.addEventListener('click', async (e) => {
       e.stopPropagation();
-      if (!confirm('解除这条上下级？\n\n不删任何卡，只是这张不再算作它的子项（或不再挂在它下面）。\n'
-        + '如果有子项，它自己会重新变成可手改状态的卡。')) return;
+      if (!await askConfirm('解除这条上下级？', '任务会保留，状态将按剩余子项重新计算。', '解除关系')) return;
       try {
         await api('DELETE', '/api/links/' + encodeURIComponent(btn.dataset.parentDel));
         await drLoad();
@@ -5510,6 +6401,287 @@ function drRenderDetail(t){
     });
   }
 
+  // 1B-0：未决业务取舍的决定。只有用户点这里才改 dev_ready。
+  host.querySelectorAll('[data-verify-decision]').forEach(dec => {
+    dec.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const decision = dec.dataset.verifyDecision;
+      const needNote = decision === 'skip';
+      const note = needNote ? await askText('跳过查证待确认项的依据', '会记录在决定里，之后仍可回查。') : '';
+      if (note === null) return;
+      if (needNote && !note.trim()) { toast('跳过需要写一句依据'); return; }
+      try {
+        const r = await api('POST', '/api/verifications/' + encodeURIComponent(drTask.verification.id) + '/decision',
+          { decision, note });
+        drTask = r.task;
+        drTask.verification = r.verification;
+        drTask.verification_current = true;
+        await drLoad();
+        await refresh();
+        toast(decision === 'blocked' ? '已转为待澄清' : '已记录你的开工决定');
+      } catch (err) { toast('记录决定失败：' + err.message); }
+    });
+  });
+
+  // 1C-1：用户确认后把固定材料交给选中的审阅 Session。
+  const handoffBtn = host.querySelector('[data-handoff-send]');
+  if (handoffBtn) {
+    handoffBtn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const target = host.querySelector('.handoff-target');
+      if (!target || !target.value) { toast('先选择一个审阅 Session'); return; }
+      handoffBtn.disabled = true;
+      handoffBtn.textContent = '发送中…';
+      try {
+        if (!drMaterial || !drMaterial.id) { toast('先预览材料再发送'); return; }
+        const r = await api('POST', '/api/tasks/' + encodeURIComponent(drTaskId) + '/handoffs', {
+          role: drMaterial.role, targetSessionId: target.value, previewId: drMaterial.id
+        });
+        toast(r.queued ? '已交给审阅 Session' : (r.reason || '这条材料已经交接过'));
+        await drLoad();
+        await refresh();
+      } catch (err) {
+        toast('交接失败：' + err.message);
+        handoffBtn.disabled = false;
+        handoffBtn.textContent = '发送固定材料';
+      }
+    });
+  }
+
+  // 1B-2：材料预览只生成固定 hash 的内容，不发送。
+  const matBtn = host.querySelector('[data-material-preview]');
+  if (matBtn) {
+    matBtn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const roleEl = host.querySelector('.mat-role');
+      const role = roleEl ? roleEl.value : 'dev';
+      matBtn.disabled = true;
+      matBtn.textContent = '生成中…';
+      try {
+        const r = await api('POST', '/api/tasks/' + encodeURIComponent(drTaskId) + '/materials', { role });
+        drMaterial = r.preview;
+        drMaterials = [r.preview, ...(drMaterials || [])];
+        drRenderDetail(drTask);
+        toast('材料预览已生成');
+      } catch (err) {
+        toast('生成失败：' + err.message);
+        matBtn.disabled = false;
+        matBtn.textContent = '生成预览';
+      }
+    });
+  }
+
+  // 2B：任务暂停 / 人工接管 / 恢复
+  // 2A：受控审理
+  const reviewStart = host.querySelector('[data-review-start]');
+  if (reviewStart) {
+    reviewStart.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      try {
+        const r = await api('POST', '/api/tasks/' + encodeURIComponent(drTaskId) + '/review/start', {});
+        drReviews.latest = r.review;
+        await drLoad();
+        toast('审理已更新');
+      } catch (err) { toast('审理失败：' + err.message); }
+    });
+  }
+  const autoReviewSave = host.querySelector('[data-auto-review-save]');
+  if (autoReviewSave) {
+    autoReviewSave.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const sel = host.querySelector('.auto-review-target');
+      const value = sel ? String(sel.value || '') : '';
+      try {
+        await api('PATCH', '/api/tasks/' + encodeURIComponent(drTaskId), {
+          auto_review_session_id: value || null
+        });
+        await drLoad();
+        toast(value ? '已启用固定自动送审' : '已关闭自动送审');
+      } catch (err) { toast('保存失败：' + err.message); }
+    });
+  }
+
+  const reviewPolicy = host.querySelector('[data-review-policy]');
+  if (reviewPolicy) {
+    reviewPolicy.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const form = await askFields({
+        title: '创建审理授权',
+        hint: '确定性规则先跑；只有全部通过且勾选自动结案时，Cabinet 才会在授权内结案。',
+        fields: [
+          { name: 'acceptance', label: '固定验收标准', type: 'textarea', rows: 3 },
+          { name: 'auto', label: '确定性规则通过时允许自动结案', type: 'checkbox', value: false }
+        ]
+      });
+      if (!form) return;
+      const acceptance = String(form.acceptance || '').trim();
+      if (!acceptance) { toast('验收标准不能为空'); return; }
+      try {
+        await api('POST', '/api/tasks/' + encodeURIComponent(drTaskId) + '/review-policies', {
+          acceptance, autoClose: !!form.auto, maxRounds: 2, requireDiff: true, requireTest: true
+        });
+        await drLoad();
+        toast('审理授权已创建');
+      } catch (err) { toast('授权失败：' + err.message); }
+    });
+  }
+  const testEvidence = host.querySelector('[data-test-evidence]');
+  if (testEvidence) {
+    testEvidence.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const form = await askFields({
+        title: '登记真实测试结果',
+        hint: '这里记录的是实际执行结果；证据会绑定当前最新的 Diff。',
+        fields: [
+          { name: 'command', label: '测试命令', placeholder: 'npm test / pytest tests/xxx.py', required: true },
+          { name: 'exitCode', label: '真实退出码（0 表示通过）', type: 'number', min: 0, max: 255, required: true },
+          { name: 'log', label: '测试日志（可粘贴，可留空）', type: 'textarea', rows: 5 }
+        ]
+      });
+      if (!form) return;
+      const command = String(form.command || '').trim();
+      if (!command) { toast('测试命令不能为空'); return; }
+      const exitCode = form.exitCode;
+      if (!Number.isInteger(exitCode) || exitCode < 0 || exitCode > 255) {
+        toast('退出码必须是 0–255 的整数'); return;
+      }
+      const log = String(form.log || '');
+      testEvidence.disabled = true;
+      try {
+        const r = await api('POST', '/api/tasks/' + encodeURIComponent(drTaskId) + '/test-evidence', {
+          command, exitCode, log
+        });
+        toast('已登记测试结果：exit ' + r.artifact.meta.exitCode);
+        await drLoad();
+        await refresh();
+      } catch (err) {
+        toast('登记失败：' + err.message);
+        testEvidence.disabled = false;
+      }
+    });
+  }
+
+  host.querySelectorAll('[data-review-action]').forEach(btn => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const note = await askText('人工决定依据（可选）', '会记录在这次审理决定里。');
+      if (note === null) return;
+      try {
+        await api('POST', '/api/reviews/' + encodeURIComponent(btn.dataset.reviewId) + '/decision',
+          { decision: btn.dataset.reviewAction, note });
+        await drLoad();
+        toast('审理决定已记录');
+      } catch (err) { toast('决定失败：' + err.message); }
+    });
+  });
+
+  // 1C-2：把查证问题转成决策卡；目标默认最近一个 dev Session。
+  host.querySelectorAll('[data-decision-question]').forEach(btn => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const idx = Number(btn.dataset.decisionQuestion);
+      const q = (drTask.verification?.findings?.questions || [])[idx];
+      if (!q) return;
+      const dev = (drSessions.sessions || []).filter(s => s.role === 'dev').pop();
+      if (!dev) { toast('先挂一个 dev Session 作为续办目标'); return; }
+      try {
+        const r = await api('POST', '/api/tasks/' + encodeURIComponent(drTaskId) + '/decisions', {
+          question: q.question,
+          options: (q.options?.length ? q.options : ['按建议推进', '暂缓并重新确认'])
+            .map((x, i) => ({ id: 'o' + (i + 1), label: x })),
+          evidence: { verification_id: drTask.verification?.id || null },
+          recommendation: q.impact || '',
+          targetSessionId: dev.id
+        });
+        drDecisions = [r.decision, ...drDecisions];
+        await drLoad();
+        toast('决策卡已创建');
+      } catch (err) { toast('创建失败：' + err.message); }
+    });
+  });
+
+  // 决策确认 / 生命周期
+  host.querySelectorAll('[data-decision-resolve]').forEach(decResolve => {
+    decResolve.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const id = decResolve.dataset.decisionResolve;
+      const d = drDecisions.find(x => x.id === id);
+      const sel = decResolve.closest('.dec-row')?.querySelector('.dec-option');
+      if (!d || !sel) { toast('需要选择选项'); return; }
+      if (!d.target_session_id) { toast('这张决策卡没有绑定原目标 Session'); return; }
+      decResolve.disabled = true;
+      try {
+        const r = await api('POST', '/api/decisions/' + encodeURIComponent(id) + '/resolve', {
+          optionId: sel.value, targetSessionId: d.target_session_id
+        });
+        toast(r.queued ? '已确认，正在投递给原会话' : '决策已确认');
+        await drLoad();
+        await refresh();
+        if (r.queued) watchDecisionHandoff(id);
+      } catch (err) {
+        toast('确认失败：' + err.message);
+        decResolve.disabled = false;
+      }
+    });
+  });
+  host.querySelectorAll('[data-decision-retry]').forEach(btn => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const id = btn.dataset.decisionRetry;
+      const d = drDecisions.find(x => x.id === id);
+      if (!d || !d.selected_option_id) { toast('这笔决定还没有选择选项'); return; }
+      if (!d.target_session_id) { toast('这张决策卡没有绑定原目标 Session'); return; }
+      btn.disabled = true;
+      btn.textContent = '重试中…';
+      try {
+        const r = await api('POST', '/api/decisions/' + encodeURIComponent(id) + '/resolve', {
+          optionId: d.selected_option_id, targetSessionId: d.target_session_id
+        });
+        toast(r.queued ? '已重新发送到原 Session' : (r.handoff ? '续办状态：' + r.handoff.status : '决策已确认'));
+        await drLoad();
+        await refresh();
+        if (r.queued) watchDecisionHandoff(id);
+      } catch (err) {
+        toast('重试失败：' + err.message);
+        btn.disabled = false;
+        btn.textContent = '重试续办';
+      }
+    });
+  });
+
+  host.querySelectorAll('[data-decision-action]').forEach(btn => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      try {
+        await api('POST', '/api/decisions/' + encodeURIComponent(btn.dataset.id) + '/transition',
+          { action: btn.dataset.decisionAction });
+        await drLoad();
+        toast('决策状态已更新');
+      } catch (err) { toast('更新失败：' + err.message); }
+    });
+  });
+
+  // 1B-1：保存共识；expectedVersion 防止两个窗口互相覆盖。
+  const ctxBtn = host.querySelector('[data-context-save]');
+  if (ctxBtn) {
+    ctxBtn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const body = host.querySelector('.ctx-body')?.value || '';
+      const expectedVersion = drEvidence.context ? drEvidence.context.version : 0;
+      try {
+        const r = await api('POST', '/api/tasks/' + encodeURIComponent(drTaskId) + '/context', {
+          body, expectedVersion, source: 'manual'
+        });
+        drEvidence.context = r.context;
+        drEvidence.versions = [r.context, ...(drEvidence.versions || [])];
+        drRenderDetail(drTask);
+        toast('共识已保存 v' + r.context.version);
+      } catch (err) {
+        toast('保存失败：' + err.message);
+      }
+    });
+  }
+
   // 生成 / 重新生成
   const btn = host.querySelector('[data-brief]');
   if (btn) {
@@ -5535,7 +6707,7 @@ function drRenderDetail(t){
     });
   }
 
-  drRenderTabs();
+  drSyncTabs();
 }
 
 function drRenderHead(t){
@@ -5554,6 +6726,10 @@ function drRenderHead(t){
     titleEl.dataset.edit = '1';
     titleEl.onclick = () => drEditTitle(t);
   }
+  titleEl.tabIndex = locked ? -1 : 0;
+  titleEl.onkeydown = locked ? null : e => {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); drEditTitle(t); }
+  };
 
   const tags = [];
   // 抽屉头部的同一枚标签：和卡片共用 PRI_INK / PRI_SOFT，别在这里另拼一次色
@@ -5565,12 +6741,6 @@ function drRenderHead(t){
     tags.push('<span class="tag">'
       + esc(isInbox(t.project) ? '未分配' : t.project) + '</span>');
   }
-  if (t.category) tags.push('<span class="tag cat">' + esc(t.category) + '</span>');
-  // 状态用中文，别把 todo / doing 原样丢给用户看
-  tags.push('<span class="tag">' + esc(STATUS_LABEL[t.status] || t.status) + '</span>');
-  if (t.dev_ready === false) tags.push('<span class="tag draft">待澄清</span>');
-  if (t.archived_at) tags.push('<span class="tag">已归档</span>');
-
   // 分类失败 / 卡住时给一个重判入口。以前这里什么都没有，
   // 判失败就只能删了重记 —— 而卡片上的「未判断」徽章又不可点。
   if (t.classify_state === 'failed' || t.classify_state === 'pending') {
@@ -5591,26 +6761,8 @@ function drRenderHead(t){
       : '';
   }
 
-  // 头部主按钮：待澄清时是「确认可以开工」，归档时是「取回」，
-  // 合并出来的卡是「撤销合并」。
-  // 这三个都是「这一步唯一该做的事」，所以放头部而不是塞进字段行。
-  const cta = [];
-  if (t.dev_ready === false && !locked) {
-    cta.push('<button type="button" class="primary" id="drReady">确认可以开工</button>');
-  }
-  if (t.archived_at) {
-    cta.push('<button type="button" id="drUnarchive">取回</button>');
-  }
-  // 撤销合并只在这一屏出现一次：只有「合并出来的那张卡」才有 merge_parent 出边。
-  // 用默认样式而不是 .primary —— 一屏只能有一个主动作（这里是「确认可以开工」/「取回」）。
-  if (t.has_merge && !locked) {
-    cta.push('<button type="button" id="drUnmerge" title="删掉合并关系，把原始卡片放回来">撤销合并</button>');
-  }
-  const ctaHost = $('#drCta');
-  if (ctaHost) ctaHost.innerHTML = cta.join('');
-  $('#drReady')?.addEventListener('click', () => drConfirmReady(t));
-  $('#drUnarchive')?.addEventListener('click', () => drUnarchive(t));
-  $('#drUnmerge')?.addEventListener('click', () => drUnmerge(t));
+  $('#drUnmerge').hidden = !t.has_merge || locked;
+  $('#drDelete').hidden = locked;
 
   // 快速改字段。项目条目后面带任务数 —— 重名时靠这个才分得清。
   // 任务所属项目已经归档时，store.projects 里没有它；补一个 selected + disabled
@@ -5627,16 +6779,16 @@ function drRenderHead(t){
       + esc(label) + '</option>';
   }).join('');
   $('#drFields').innerHTML =
-    '<select id="drPri" class="sel-native" data-sel="inline">'
+    '<select id="drPri" class="sel-native" aria-label="优先级" data-sel="inline"' + (locked ? ' disabled' : '') + '>'
       + ['p0','p1','p2','p3','p4'].map(k =>
           '<option value="' + k + '"' + (k === t.priority ? ' selected' : '') + '>'
           + PRI_LABEL[k] + '</option>').join('')
     + '</select>'
-    + '<select id="drProj" class="sel-native" data-sel="inline"' + (locked ? ' disabled' : '') + '>'
+    + '<select id="drProj" class="sel-native" aria-label="所属项目" data-sel="inline"' + (locked ? ' disabled' : '') + '>'
       + opts + '</select>'
     // 状态下拉：被合并的卡禁用（它已经是历史，改状态等于改历史 —— 后端也会拒）
     // 有子项时状态是派生的，下拉禁用 —— 后端也会拒，这里只是别让人白点
-    + '<select id="drStatus" class="sel-native" data-sel="inline"'
+    + '<select id="drStatus" class="sel-native" aria-label="任务状态" data-sel="inline"'
       + ((locked || t.has_children) ? ' disabled' : '') + '>'
       + [['todo','未开始'],['doing','进行中'],['done','已完成']].map(([k,l]) =>
           '<option value="' + k + '"' + (k === t.status ? ' selected' : '') + '>' + l + '</option>').join('')
@@ -5696,10 +6848,11 @@ function drRenderHead(t){
 }
 
 async function drQuick(patch){
-  if (!drTaskId) return;
+  const id = drTaskId;
+  if (!id) return;
   try {
-    const t = await api('PATCH', '/api/tasks/' + encodeURIComponent(drTaskId), patch);
-    drRenderHead(t);
+    await api('PATCH', '/api/tasks/' + encodeURIComponent(id), patch);
+    if (drTaskId === id) await drLoad();
     await refresh();
   } catch (e) { toast('改不了：' + e.message); }
 }
@@ -5984,8 +7137,8 @@ async function drUnarchive(t){
 
 /* ---------------- 合并 / 拆分 ----------------
    两个动作都要「先选/先填，再提交」，而抽屉里没有富余空间摆一个多选列表。
-   所以用一个小浮层（复用 .picker 的材质和 72 层的层级）承载输入，
-   提交成功后关浮层 → 刷新 → 关抽屉（当前这张卡的状态已经变了，留在原地看着更糊涂）。
+   共用模态表单承载输入。
+   提交成功后关弹窗 → 刷新 → 关抽屉（当前这张卡的状态已经变了，留在原地看着更糊涂）。
 
    为什么合并要先选「被合并掉的卡」而不是「合并进哪张」：
    合并的产物永远是一张**新卡**（见 docs/relations-and-table.md 1.1），
@@ -5994,36 +7147,46 @@ async function drUnarchive(t){
 function relDialog({ title, hint, submitLabel, bodyHTML, onSubmit, wide }){
   closeRel();
   closePicker();
-  const wrap = document.createElement('div');
-  // wide：表单类（4 个字段 + 路径输入）要 430px，不能用 .links-pick 那档 330px
-  wrap.className = 'sel-menu links-pick rel-dlg' + (wide ? ' rel-dlg--wide' : '');
-  wrap.innerHTML = '<div class="rel-dlg-h">' + esc(title) + '</div>'
-    + (hint ? '<div class="rel-dlg-hint">' + esc(hint) + '</div>' : '')
-    + bodyHTML
-    + '<div class="rel-act"><button type="button" class="mini-btn" data-cancel="1">取消</button>'
-    + '<button type="button" class="primary" data-ok="1">' + esc(submitLabel) + '</button></div>';
+  const opener = document.activeElement;
+  const wrap = document.createElement('dialog');
+  wrap.className = 'rel-dlg' + (wide ? ' rel-dlg--wide' : '');
+  wrap.setAttribute('aria-label', title);
+  wrap.innerHTML = '<form class="dlg"><h2>' + esc(title) + '</h2><div class="dlg-content">'
+    + (hint ? '<div class="hint">' + esc(hint) + '</div>' : '')
+    + bodyHTML + '</div>'
+    + '<div class="dlg-foot rel-act"><button type="button" data-cancel="1" autofocus>取消</button>'
+    + '<button type="submit" class="primary" data-ok="1">' + esc(submitLabel) + '</button></div></form>';
   document.body.appendChild(wrap);
   relEl = wrap;
 
   const ok = wrap.querySelector('[data-ok]');
   const cancel = wrap.querySelector('[data-cancel]');
   cancel.addEventListener('click', () => closeRel());
-  ok.addEventListener('click', async () => {
+  wrap.addEventListener('close', () => {
+    if (relEl === wrap) closeRel();
+    (opener?.isConnected ? opener : $('#drawer.on #drClose'))?.focus({ preventScroll:true });
+  });
+  const form = wrap.querySelector('form');
+  wrap.addEventListener('cancel', e => { if (ok.disabled) e.preventDefault(); });
+  form.addEventListener('submit', async e => {
+    e.preventDefault();
+    if (ok.disabled) return;
+    dialogError(form);
+    cancel.disabled = true;
     ok.disabled = true;
     const old = ok.textContent;
     ok.textContent = '提交中…';
     try {
       await onSubmit();
-      closeRel();
+      if (relEl === wrap) closeRel();
     } catch (e) {
-      toast('失败：' + e.message);
+      dialogError(form, '提交失败：' + e.message);
+      cancel.disabled = false;
       ok.disabled = false;
       ok.textContent = old;
     }
   });
-  // 浮层贴在屏幕中间偏上：它是"需要你做决定"的，不该跟着某个按钮漂
-  wrap.style.left = Math.max(8, (window.innerWidth - wrap.offsetWidth) / 2) + 'px';
-  wrap.style.top = Math.max(8, window.innerHeight * 0.22) + 'px';
+  wrap.showModal();
   return wrap;
 }
 
@@ -6082,7 +7245,7 @@ async function drStartSplit(t){
 
 async function drUnmerge(t){
   if (!t) return;
-  if (!confirm('撤销这次合并？\n\n原始卡片的只读状态会解除，合并出来的这张会被归档留档。')) return;
+  if (!await askConfirm('撤销这次合并？', '原始卡片恢复可编辑，合并产生的卡片会归档留存。', '撤销合并')) return;
   try {
     const r = await api('POST', '/api/tasks/' + encodeURIComponent(t.id) + '/unmerge');
     await refresh();
@@ -6230,14 +7393,42 @@ async function drSetParent(t){
 }
 
 $('#drClose')?.addEventListener('click', drClose);
-$('#drMask')?.addEventListener('click', drClose);
+$('#drUnmerge')?.addEventListener('click', () => drUnmerge(drTask));
+$('#drawer').addEventListener('click', async e => {
+  const btn = e.target.closest('button');
+  if (!btn || !drTask) return;
+  if (btn.dataset.drGo) {
+    drShow(btn.dataset.drGo, btn.dataset.drSection, btn.dataset.drRecord);
+  } else if (btn.id === 'drReady') {
+    drConfirmReady(drTask);
+  } else if (btn.id === 'drUnarchive') {
+    drUnarchive(drTask);
+  } else if (btn.dataset.runtime || btn.id === 'drResume') {
+    const id = drTaskId;
+    const state = btn.dataset.runtime || 'active';
+    btn.disabled = true;
+    try {
+      await api('POST', '/api/tasks/' + encodeURIComponent(id) + '/runtime', { state });
+      if (drTaskId === id) await drLoad();
+      toast(state === 'active' ? '任务已恢复运行' : '任务状态已更新');
+    } catch (err) {
+      toast('更新失败：' + err.message);
+      btn.disabled = false;
+    }
+  }
+});
+document.addEventListener('click', e => {
+  const more = $('#drMore');
+  if (more.open && !more.contains(e.target)) more.open = false;
+});
 $('#drDelete')?.addEventListener('click', async () => {
-  if (!drTaskId) return;
-  const t = (store.tasks || []).find(x => x.id === drTaskId);
+  const taskId = drTaskId;
+  if (!taskId) return;
+  const t = drTask;
   const label = t ? '「' + t.title + '」' : '这条任务';
-  if (!confirm('删除' + label + '？\n\n对话和附件会一起删掉，不能撤销。')) return;
+  if (!await askConfirm('删除' + label + '？', '对话和附件会一起删除，操作无法撤销。', '删除任务')) return;
   try {
-    const r = await api('DELETE', '/api/tasks/' + encodeURIComponent(drTaskId));
+    const r = await api('DELETE', '/api/tasks/' + encodeURIComponent(taskId));
     const n = (r.attachments_removed || 0);
     drClose();
     await refresh();
@@ -6248,25 +7439,12 @@ $('#drSend')?.addEventListener('click', drFootSend);
 $('#drTabs')?.addEventListener('click', e => {
   const btn = e.target.closest('[data-dr-tab]');
   if (!btn) return;
-  drTab = btn.dataset.drTab;
-  drSyncTabs();
-});
-$('#drTalk')?.addEventListener('click', (e) => {
-  e.stopPropagation();
-  drChatOpen = !drChatOpen;
-  drSyncTabs();
-});
-$('#drTalk .sect-h')?.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' || e.key === ' ') {
-    e.preventDefault();
-    drChatOpen = !drChatOpen;
-    drSyncTabs();
-  }
+  drShow(btn.dataset.drTab);
 });
 $('#drClear')?.addEventListener('click', async () => {
-  if (!drTaskId) return;
-  if (!confirm('清空这条任务的对话？')) return;
-  await api('POST', '/api/chat/clear', { taskId: drTaskId });
+  const taskId = drTaskId;
+  if (!taskId || !await askConfirm('清空这条任务的对话？', '对话历史将被删除。', '清空对话')) return;
+  await api('POST', '/api/chat/clear', { taskId });
   drLoad();
 });
 
@@ -6282,7 +7460,7 @@ $('#drInput')?.addEventListener('keydown', e => {
 });
 $('#drInput')?.addEventListener('input', e => {
   const ta = e.target;
-  if (drFootMode === 'agent') drAgentDraft = ta.value;
+  if (drFootMode === 'agent' && drComposerSession) drAgentDrafts.set(drComposerSession, ta.value);
   else drChatDraft = ta.value;
   autoGrow();
 });
@@ -6532,13 +7710,13 @@ function dirRow(d = {}){
   // 挤成一行时总宽 430 > 弹窗可用宽 394，底部就多一条横向滚动条。
   wrap.innerHTML = `
     <div class="dir-line">
-      <input class="dp" placeholder="点右边选目录，或直接粘贴路径" value="${esc(d.path || '')}">
+      <input class="dp" aria-label="目录路径" placeholder="点右边选目录，或直接粘贴路径" value="${esc(d.path || '')}">
       <button type="button" class="pick" title="浏览目录">
         <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
       </button>
     </div>
     <div class="dir-line">
-      <input class="dn" placeholder="说明（可选）" value="${esc(d.note || '')}">
+      <input class="dn" aria-label="目录说明" placeholder="说明（可选）" value="${esc(d.note || '')}">
       <select class="dm sel-native" data-sel="inline" title="这个目录是不是该项目的主目录">
         <option value="">副目录</option>
         <option value="1" ${d.primary ? 'selected' : ''}>主要目录</option>
@@ -6583,6 +7761,7 @@ function dirRow(d = {}){
 }
 
 function openProjectEditor(id){
+  dialogError($('#projForm'));
   editingProjectId = id || null;
   // 归档项目不在 store.projects 里，但设置里点它也要能打开编辑器
   const p = id
@@ -6595,6 +7774,8 @@ function openProjectEditor(id){
   $('#p-aliases').value = (p?.aliases || []).join(', ');
   $('#p-agent').value = p?.default_agent || '';
   $('#p-model').value = p?.default_model || '';
+  $('#p-verify').checked = !!p?.verify_enabled;
+  $('#p-verify-model').value = p?.verify_model || '';
   $('#projDelete').style.display = p && !p.archived_at ? '' : 'none';
   const canArchive = !!p && p.name !== '默认';
   $('#projArchive').style.display = canArchive ? '' : 'none';
@@ -6611,6 +7792,9 @@ function openProjectEditor(id){
   buildSels($('#projForm'));
   selSync();
 
+  // 设置面板和项目编辑器都是 modal；从设置里点项目时先收起设置，
+  // 否则第二个 showModal 会被浏览器挡掉，看起来像「点项目没反应」。
+  try { $('#cfg').close(); } catch { /* 没开着 */ }
   $('#projDlg').showModal();
   setTimeout(() => $('#p-name').focus(), 40);
 }
@@ -6624,8 +7808,9 @@ $('#projCancel')?.addEventListener('click', () => $('#projDlg').close());
 
 $('#projForm')?.addEventListener('submit', async e => {
   e.preventDefault();
+  dialogError(e.currentTarget);
   const name = $('#p-name').value.trim();
-  if (!name) { toast('项目名不能为空'); return; }
+  if (!name) { dialogError(e.currentTarget, '项目名不能为空'); return; }
 
   const aliases = $('#p-aliases').value.split(',').map(x => x.trim()).filter(Boolean);
   const dirs = [...$('#dirList').querySelectorAll('.dir-row')].map(row => ({
@@ -6635,18 +7820,27 @@ $('#projForm')?.addEventListener('submit', async e => {
   })).filter(d => d.path);
   const defaultAgent = $('#p-agent').value || null;
   const defaultModel = $('#p-model').value.trim() || null;
+  const verifyEnabled = $('#p-verify').checked;
+  const verifyModel = $('#p-verify-model').value.trim() || null;
+  const verifyDirs = verifyEnabled ? dirs.map(d => d.path) : [];
+  const verifyPatch = {
+    verify_enabled: verifyEnabled,
+    verify_model: verifyModel,
+    verify_dirs: verifyDirs
+  };
 
   try {
     if (editingProjectId) {
       await api('PATCH', '/api/projects/' + encodeURIComponent(editingProjectId), {
-        name, aliases, dirs, default_agent: defaultAgent, default_model: defaultModel
+        name, aliases, dirs, default_agent: defaultAgent, default_model: defaultModel,
+        ...verifyPatch
       });
     } else {
       const saved = await api('POST', '/api/projects', { name, aliases, dirs });
-      // 新建接口只认名字/别名/目录；默认 Agent 和模型补一次 PATCH
-      if (defaultAgent || defaultModel) {
+      // 新建接口只认名字/别名/目录；默认 Agent、模型和查证授权补一次 PATCH
+      if (defaultAgent || defaultModel || verifyEnabled) {
         await api('PATCH', '/api/projects/' + encodeURIComponent(saved.id), {
-          default_agent: defaultAgent, default_model: defaultModel
+          default_agent: defaultAgent, default_model: defaultModel, ...verifyPatch
         });
       }
     }
@@ -6657,36 +7851,38 @@ $('#projForm')?.addEventListener('submit', async e => {
     renderProjList();
     toast('项目已保存');
   } catch (err) {
-    toast('保存失败：' + err.message);
+    if ($('#projDlg').open) dialogError($('#projForm'), '保存失败：' + err.message);
+    else toast('保存失败：' + err.message);
   }
 });
 
 $('#projDelete')?.addEventListener('click', async () => {
-  if (!editingProjectId) return;
-  if (!confirm('删除这个项目？它的任务会移到别的项目。')) return;
+  const projectId = editingProjectId;
+  if (!projectId || !await askConfirm('删除这个项目？', '项目里的任务会移到别的项目。', '删除项目')) return;
   try {
-    await api('DELETE', '/api/projects/' + encodeURIComponent(editingProjectId));
+    await api('DELETE', '/api/projects/' + encodeURIComponent(projectId));
     $('#projDlg').close();
     await refresh();
     await loadArchivedProjects();
     renderProjList();
     toast('已删除');
   } catch (err) {
-    toast('删除失败：' + err.message);
+    dialogError($('#projForm'), '删除失败：' + err.message);
   }
 });
 
 // 归档 / 恢复：归档不是删除，任务和目录都留着，只是侧栏不再显示。
 // 有活跃任务时后端会拒绝 —— 前端不重复判断，原样把条数提示出来。
 $('#projArchive')?.addEventListener('click', async () => {
-  if (!editingProjectId) return;
-  const p = (store.projects || []).find(x => x.id === editingProjectId)
-    || archivedProjects.find(x => x.id === editingProjectId);
+  const projectId = editingProjectId;
+  if (!projectId) return;
+  const p = (store.projects || []).find(x => x.id === projectId)
+    || archivedProjects.find(x => x.id === projectId);
   if (!p) return;
   const restoring = !!p.archived_at;
-  if (!restoring && !confirm('归档后侧栏不再显示这个项目。项目里还有未归档任务时会被拒绝。')) return;
+  if (!restoring && !await askConfirm('归档这个项目？', '归档后项目会从侧栏收起。有未归档任务时须先处理这些任务。', '归档项目')) return;
   try {
-    await api('PATCH', '/api/projects/' + encodeURIComponent(editingProjectId), {
+    await api('PATCH', '/api/projects/' + encodeURIComponent(projectId), {
       archived_at: restoring ? null : new Date().toISOString()
     });
     $('#projDlg').close();
@@ -6695,15 +7891,33 @@ $('#projArchive')?.addEventListener('click', async () => {
     renderProjList();
     toast(restoring ? '项目已恢复' : '项目已归档');
   } catch (err) {
-    toast((restoring ? '恢复' : '归档') + '失败：' + err.message);
+    dialogError($('#projForm'), (restoring ? '恢复' : '归档') + '失败：' + err.message);
   }
 });
 
+$('#c-role')?.addEventListener('change', () => {
+  const p = latestRolePrompt($('#c-role').value);
+  $('#c-role-prompt').value = p ? p.prompt : '';
+  $('#c-role-hint').textContent = p ? '当前 v' + p.version + ' · ' + (p.source || 'default') : '还没有版本';
+});
+$('#c-role-save')?.addEventListener('click', async () => {
+  const role = $('#c-role').value;
+  const prompt = $('#c-role-prompt').value.trim();
+  if (!prompt) { toast('角色 Prompt 不能为空'); return; }
+  try {
+    const r = await api('POST', '/api/roles/' + encodeURIComponent(role), { prompt });
+    rolePrompts = rolePrompts.filter(x => !(x.role === role && x.version === r.prompt.version));
+    rolePrompts.push(r.prompt);
+    $('#c-role-hint').textContent = '已保存 v' + r.prompt.version;
+    toast('角色 Prompt 已保存');
+  } catch (e) { toast('保存失败：' + e.message); }
+});
 $('#settingsBtn').addEventListener('click', openSettings);
 $('#cfgCancel').addEventListener('click', () => $('#cfg').close());
 
 $('#cfgForm').addEventListener('submit', async e => {
   e.preventDefault();
+  dialogError(e.currentTarget);
   try {
     await api('POST', '/api/settings', {
       backend: $('#c-backend').value,
@@ -6714,7 +7928,8 @@ $('#cfgForm').addEventListener('submit', async e => {
     toast('已保存，下一条任务就用新设置');
     await refresh();
   } catch (err) {
-    toast('保存失败：' + err.message);
+    if ($('#cfg').open) dialogError($('#cfgForm'), '保存失败：' + err.message);
+    else toast('保存失败：' + err.message);
   }
 });
 
@@ -6824,9 +8039,16 @@ document.addEventListener('keydown', e => {
   const typing = /input|textarea|select/i.test(document.activeElement.tagName);
 
   if (e.key === 'Escape') {
-    $('#lightbox').classList.remove('on');
+    if (e.defaultPrevented) return;
+    if ($('dialog[open]')) return;
+    if ($('#lightbox').classList.contains('on')) { $('#lightbox').classList.remove('on'); return; }
     if (relEl) { closeRel(); return; }
     if (docDrag) { docDrag = null; $('#drSplit')?.classList.remove('hot'); return; }
+    if ($('#drMore').open) {
+      $('#drMore').open = false;
+      $('#drMore summary').focus({ preventScroll: true });
+      return;
+    }
     // 一层一层退：先收预览栏，再关抽屉
     if ($('#drawer')?.classList.contains('doc-on')) { drDocClose(); return; }
     if ($('#drawer')?.classList.contains('on')) drClose();

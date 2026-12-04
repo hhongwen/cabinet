@@ -21,6 +21,17 @@ test('合并：产物带【合】，原卡变只读历史', async ({ page, reque
   expect(linksA.asTo.some(
     (l) => l.kind === 'merge_parent' && l.from_id === merged.id && l.to_id === a.id
   )).toBeTruthy();
+
+  await card.click();
+  await page.getByLabel('更多操作').click();
+  await page.getByRole('button', { name: '任务属性与关系' }).click();
+  const relations = page.locator('.sect[data-k="rel"]');
+  await relations.locator('.sect-toggle').click();
+  await relations.locator(`[data-goto="${a.id}"]`).click();
+  await expect(page.locator('#drOverview')).toContainText('已合并 · 只读');
+  await page.getByLabel('更多操作').click();
+  await page.getByRole('button', { name: '任务属性与关系' }).click();
+  await expect(page.locator('#drDelete')).toBeHidden();
 });
 
 test('拆分：原卡带【拆】，子卡进入看板', async ({ page, request }) => {

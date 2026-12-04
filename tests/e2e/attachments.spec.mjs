@@ -42,5 +42,8 @@ test('文件：卡片显示附件数量，抽屉能看到文件名', async ({ pa
   await expect(card.locator('.files')).toContainText('1 个附件');
 
   await card.click();
-  await expect(page.locator('#drawer')).toContainText('e2e-note.txt');
+  await page.locator('[data-dr-tab="materials"]').click();
+  const files = page.locator('.sect[data-k="files"]');
+  await files.locator('.sect-toggle').click();
+  await expect(files.getByRole('link', { name: 'e2e-note.txt' })).toBeVisible();
 });

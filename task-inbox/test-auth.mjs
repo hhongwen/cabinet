@@ -55,6 +55,20 @@ ok('未带凭据不能读 /api/state', (await get('/api/state')).status === 401)
 ok('Host 不匹配时拒绝（DNS rebinding）', (await get('/api/ping', { 'x-cabinet-token': TOKEN, host: 'evil.example:46200' })).status === 403);
 ok('Origin 不匹配时拒绝（跨站请求）', (await get('/api/ping', { 'x-cabinet-token': TOKEN, origin: 'http://evil.example' })).status === 403);
 ok('本机 Origin 正常放行', (await get('/api/ping', { 'x-cabinet-token': TOKEN, origin: 'http://127.0.0.1:46200' })).status === 200);
+// 桌面端口回退：实际监听 46002 时，Host/Origin 必须按 46002 校验，
+// 不能继续沿用首选但未监听的 46001。
+handler.setPort(46201);
+ok('回退后旧端口 Host 不再放行', (await get('/api/ping', {
+  'x-cabinet-token': TOKEN, host: '127.0.0.1:46200'
+})).status === 403);
+ok('回退后新端口 Host 放行', (await get('/api/ping', {
+  'x-cabinet-token': TOKEN, host: '127.0.0.1:46201'
+})).status === 200);
+ok('回退后新端口 Origin 放行', (await get('/api/ping', {
+  'x-cabinet-token': TOKEN, host: '127.0.0.1:46201', origin: 'http://127.0.0.1:46201'
+})).status === 200);
+handler.setPort(46200);
+
 ok('未带凭据不能读图片/附件', (await get('/images/x.png')).status === 403);
 ok('Cookie 可以读图片', (await get('/images/x.png', { cookie: 'cabinet_sid=' + SID })).status === 404);
 

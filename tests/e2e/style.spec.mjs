@@ -62,8 +62,7 @@ test('Agent 会话弹窗：字段与按钮同一套形状', async ({ page, reque
   await page.locator(`.card[data-id="${task.id}"]`).click();
   await expect(page.locator('.drawer')).toHaveClass(/on/);
 
-  // 抽屉默认停在「需求整理」，AGENT 会话区在另一个页签里
-  await page.locator('.doc-tab', { hasText: '挂载 AGENTS' }).click();
+  await page.locator('[data-dr-tab="agents"]').click();
   await page.locator('[data-agent-new]').click();
   await expect(page.locator('.rel-dlg')).toBeVisible();
 
@@ -102,6 +101,69 @@ test('Agent 会话弹窗：字段与按钮同一套形状', async ({ page, reque
     return el === b || b.contains(el);
   });
   expect(hit, '提交按钮被别的东西盖住了').toBe(true);
+  await expect(page.getByRole('dialog', { name: '新建 Agent 会话' })).toBeVisible();
+  await expect(page.locator('.rel-dlg [data-cancel]')).toBeFocused();
+  await page.locator('.rel-dlg .agent-dir').clear();
+  await page.locator('.rel-dlg [data-ok]').click();
+  await expect(page.locator('.rel-dlg').getByRole('alert')).toContainText('工作目录不能为空');
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.rel-dlg')).toHaveCount(0);
+  await expect(page.locator('[data-agent-new]')).toBeFocused();
+});
+
+test('窄屏深色：设置和待决定的页脚可达，选项跟随全局主题', async ({ page }) => {
+  await page.setViewportSize({ width:360, height:480 });
+  await page.emulateMedia({ colorScheme:'dark', reducedMotion:'reduce' });
+  await page.route('**/api/models', route => route.fulfill({
+    json:{ from:'test', data:[{ id:'test/a' }, { id:'test/b' }] }
+  }));
+  await page.goto('/');
+  await page.getByRole('button', { name:'设置' }).click();
+  const cfg = page.getByRole('dialog', { name:'设置' });
+  const cancel = cfg.getByRole('button', { name:'取消' });
+  await cancel.click({ trial:true });
+  const model = cfg.getByRole('combobox', { name:'模型' });
+  await model.fill('test/');
+  await cfg.getByRole('option', { name:'test/b' }).click();
+  await expect(model).toHaveValue('test/b');
+  const backend = cfg.locator('.field').first().locator('.sel-btn');
+  await backend.click();
+  const selected = cfg.getByRole('option', { selected:true });
+  const contrast = await selected.evaluate(el => {
+    const lum = (rgb) => {
+      const c = rgb.match(/[\d.]+/g).slice(0, 3).map(Number).map(n => {
+        const s = n / 255;
+        return s <= .04045 ? s / 12.92 : ((s + .055) / 1.055) ** 2.4;
+      });
+      return c[0] * .2126 + c[1] * .7152 + c[2] * .0722;
+    };
+    const ratio = (textColor, backgroundColor) => {
+      const values = [lum(textColor), lum(backgroundColor)].sort((a, b) => b - a);
+      return (values[0] + .05) / (values[1] + .05);
+    };
+    const { color, backgroundColor } = getComputedStyle(el);
+    const sidebar = getComputedStyle(document.querySelector('.sidebar'));
+    const nav = getComputedStyle(document.querySelector('#cntArch'));
+    const stops = sidebar.backgroundImage.match(/rgba?\([^)]+\)/g) || [];
+    return {
+      option: ratio(color, backgroundColor),
+      sidebar: Math.min(...stops.map(stop => ratio(nav.color, stop))),
+      sidebarStops: stops.length
+    };
+  });
+  expect(contrast.sidebarStops).toBeGreaterThan(0);
+  expect(contrast.sidebar).toBeGreaterThanOrEqual(4.5);
+  expect(contrast.option).toBeGreaterThanOrEqual(4.5);
+  await page.keyboard.press('Escape');
+  await expect(cfg).toBeVisible();
+  await cancel.click();
+  await page.locator('#navDecisions').click();
+  const inbox = page.getByRole('dialog', { name:'全局待决定' });
+  await inbox.getByRole('button', { name:'关闭' }).click({ trial:true });
+  const box = await inbox.boundingBox();
+  expect(box.x).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual(360);
+  expect(await inbox.locator('.dlg-content').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
 });
 
 test('关系弹窗：勾选行不许露出原生 checkbox / radio', async ({ page, request }) => {
@@ -117,7 +179,9 @@ test('关系弹窗：勾选行不许露出原生 checkbox / radio', async ({ pag
   await page.goto('/');
   await page.locator('.card').first().click();
   await expect(page.locator('.drawer')).toHaveClass(/on/);
-  await page.locator('.sect-h', { hasText: '关系' }).first().click();
+  await page.getByLabel('更多操作').click();
+  await page.getByRole('button', { name: '任务属性与关系' }).click();
+  await page.locator('.sect[data-k="rel"] .sect-toggle').click();
   await page.locator('[data-merge]').first().click();
   await expect(page.locator('.rel-dlg')).toBeVisible();
 

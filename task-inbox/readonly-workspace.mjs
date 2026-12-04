@@ -18,6 +18,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
@@ -32,6 +33,7 @@ const SKIP_SEGMENTS = new Set([
   '.venv', 'venv', '__pycache__', '.pytest_cache', '.mypy_cache',
   '.ruff_cache', '.tox', '.nox',
   'dist', 'build', 'out', 'coverage', '.next', '.nuxt', '.svelte-kit',
+  'verifications', 'sessions', 'images', 'files',
   'target', 'vendor', 'Pods', 'DerivedData',
   '.idea', '.vscode', '.DS_Store'
 ]);
@@ -45,7 +47,7 @@ const SENSITIVE_SEGMENTS = new Set([
 
 const SENSITIVE_SUFFIXES = [
   '.pem', '.key', '.p12', '.pfx', '.kdbx', '.jks', '.keystore',
-  '.dump', '.bak', '.sqlite', '.sqlite3', '.db', '.log'
+  '.dump', '.bak', '.sqlite', '.sqlite3', '.db', '.db-wal', '.db-shm', '.db-journal', '.log'
 ];
 
 const SENSITIVE_BASENAMES = [
@@ -173,6 +175,16 @@ function ensureInside(root, target) {
   }
 }
 
+function hashFile(file) {
+  const buf = fs.readFileSync(file);
+  return crypto.createHash('sha256').update(buf).digest('hex');
+}
+
+export function hashDirsManifest(manifest) {
+  const sorted = [...manifest].sort((a, b) => a.path.localeCompare(b.path));
+  return crypto.createHash('sha256').update(JSON.stringify(sorted)).digest('hex').slice(0, 32);
+}
+
 function copyOne({ src, destRoot, rel, maxFileBytes, state }) {
   if (isSensitivePath(rel) || isBinaryPath(rel)) {
     state.skip(rel, isSensitivePath(rel) ? 'sensitive' : 'binary');
@@ -191,7 +203,7 @@ function copyOne({ src, destRoot, rel, maxFileBytes, state }) {
   safeMkdir(path.dirname(dest));
   fs.copyFileSync(src, dest);
   try { fs.chmodSync(dest, 0o444); } catch { /* Windows 上可能不生效 */ }
-  state.add(rel, st.size);
+  state.add(rel, st.size, hashFile(dest));
   return true;
 }
 
@@ -228,9 +240,9 @@ function snapshotPlainDir(dir, destRoot, opts, state, depth = 0) {
         const sub = path.join(destRoot, ...rel.split('/'));
         safeMkdir(sub);
         repos.push({ name: rel, ...snapshotGitRepo(abs, sub, opts, state) });
-      } else if (depth === 0) {
-        // 普通目录继续递归时，rel 仍相对 sourceRoot 计算，所以 destRoot
-        // 必须保持工作区根，不能换成当前子目录，否则会复制成 docs/docs/...
+      } else if (depth < (opts.maxDepth == null ? 4 : opts.maxDepth)) {
+        // 非 Git 目录也要能读到 src/a/b 这类嵌套代码；限定层数避免把
+        // 整个数据盘搬进来。rel 仍相对 sourceRoot 计算，destRoot 保持工作区根。
         repos.push(...snapshotPlainDir(abs, destRoot, {
           ...opts, sourceRoot: opts.sourceRoot || dir
         }, state, depth + 1));
@@ -350,7 +362,11 @@ export function prepareReadOnlyWorkspace(opts = {}) {
     bytes: 0,
     truncated: false,
     skipped: [],
-    add(rel, size) { this.files++; this.bytes += size; },
+    manifest: [],
+    add(rel, size, hash) {
+      this.files++; this.bytes += size;
+      this.manifest.push({ path: rel, bytes: size, sha256: hash });
+    },
     skip(rel, reason) {
       if (this.skipped.length < MAX_SKIPPED_REPORT) this.skipped.push({ path: rel, reason });
     }
@@ -366,6 +382,7 @@ export function prepareReadOnlyWorkspace(opts = {}) {
       repos.push({ name: single ? '.' : path.basename(abs), ...snapshotGitRepo(abs, dest, {
         maxFiles: opts.maxFiles || MAX_FILES,
         maxFileBytes: opts.maxFileBytes || MAX_FILE_BYTES,
+        maxDepth: opts.maxDepth == null ? 4 : opts.maxDepth,
         sourceRoot: abs
       }, state) });
     } else {
@@ -375,6 +392,7 @@ export function prepareReadOnlyWorkspace(opts = {}) {
       repos.push(...snapshotPlainDir(abs, dest, {
         maxFiles: opts.maxFiles || MAX_FILES,
         maxFileBytes: opts.maxFileBytes || MAX_FILE_BYTES,
+        maxDepth: opts.maxDepth == null ? 4 : opts.maxDepth,
         sourceRoot: abs
       }, state));
     }
@@ -386,6 +404,7 @@ export function prepareReadOnlyWorkspace(opts = {}) {
     workspace,
     files: state.files,
     bytes: state.bytes,
+    snapshot_hash: hashDirsManifest(state.manifest),
     truncated: state.truncated,
     skipped: state.skipped,
     repos
@@ -410,6 +429,63 @@ export function prepareReadOnlyWorkspace(opts = {}) {
     },
     cleanup() { removeReadOnlyWorkspace(root); }
   };
+}
+
+/**
+ * 轻量的「来源版本」指纹：用于异步查证返回时判断工作区是否已经变了。
+ * Git 仓库用 HEAD + `git diff HEAD --binary`；非 Git 目录用顶层文件 stat。
+ * 它不等于快照 hash，但足以让 dirty 修改、提交/分支变化使旧结果失效。
+ */
+export function sourceVersionHash(dirs) {
+  const parts = [];
+  for (const dir of dirs || []) {
+    const abs = path.resolve(dir);
+    if (isGitRepo(abs)) {
+      const head = (() => { try { return git(abs, ['rev-parse', 'HEAD']); } catch { return ''; } })();
+      const diff = (() => {
+        try {
+          const out = execFileSync('git', ['-C', abs, 'diff', 'HEAD', '--binary'], {
+            encoding: 'buffer', windowsHide: true, maxBuffer: 32 * 1024 * 1024
+          });
+          return crypto.createHash('sha256').update(out).digest('hex');
+        } catch { return ''; }
+      })();
+      parts.push(['git', abs, head, diff].join('\n'));
+    } else {
+      const walk = (dir, root) => {
+        let entries = [];
+        try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+        for (const ent of entries) {
+          const full = path.join(dir, ent.name);
+          const rel = relPath(root, full);
+          if (isSensitivePath(rel)) continue;
+          if (ent.isDirectory()) {
+            if (isGitRepo(full)) {
+              const head = (() => { try { return git(full, ['rev-parse', 'HEAD']); } catch { return ''; } })();
+              const diff = (() => {
+                try {
+                  const out = execFileSync('git', ['-C', full, 'diff', 'HEAD', '--binary'], {
+                    encoding: 'buffer', windowsHide: true, maxBuffer: 32 * 1024 * 1024
+                  });
+                  return crypto.createHash('sha256').update(out).digest('hex');
+                } catch { return ''; }
+              })();
+              parts.push(['git', rel, head, diff].join('\n'));
+            } else {
+              walk(full, root);
+            }
+          } else if (ent.isFile() && !isBinaryPath(rel)) {
+            try {
+              const st = fs.statSync(full);
+              parts.push([rel, st.size, st.mtimeMs].join(':'));
+            } catch { /* ignore */ }
+          }
+        }
+      };
+      walk(abs, abs);
+    }
+  }
+  return crypto.createHash('sha256').update(parts.join('\n---\n')).digest('hex').slice(0, 32);
 }
 
 export const READONLY_LIMITS = {

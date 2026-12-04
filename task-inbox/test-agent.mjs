@@ -8,7 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { createCore } from './core.mjs';
-import { createAgentRunner, buildTaskContext } from './agent.mjs';
+import { createAgentRunner, buildTaskContext, buildContextUpdate } from './agent.mjs';
 import { createOpenCodeAdapter, parseEventLine, summarizeExport } from './opencode-agent.mjs';
 import { resolveCliBin } from './backend.mjs';
 
@@ -583,6 +583,42 @@ console.log('\n=== 19. 首轮任务上下文：新会话带、老会话补一次
 
 core.close();
 fs.rmSync(tmp, { recursive: true, force: true });
+console.log('\n=== 20. TaskContext 注入后续发送 ===');
+{
+  const t = core.add({ title: '共识注入测试', project: 'Cabinet' });
+  const sess = core.createSession({
+    taskId: t.id, role: 'dev', agent: 'opencode', workingDirectory: tmp
+  });
+  const c1 = core.saveTaskContext(t.id, {
+    body: '目标：先做 A', structured: { goals: ['A'] }, expectedVersion: 0
+  });
+  const seen = [];
+  const adapter = {
+    kind: 'opencode',
+    async available() { return true; },
+    async ensureSession() { return { externalSessionId: 'ses_ctx_' + sess.id, created: true }; },
+    async runTurn({ text, onEvent }) {
+      seen.push(text);
+      onEvent({ type: 'step_start', part: { messageID: 'msg_ctx' } });
+      onEvent({ type: 'text', text: '收到', part: {} });
+      onEvent({ type: 'step_finish', part: { reason: 'stop' } });
+      return { resultText: '收到', exitCode: 0, finalReason: 'stop' };
+    },
+    async exportSession() { throw new Error('no'); }
+  };
+  const runner = createAgentRunner({ core, dataDir: tmp, adapters: [adapter], timeoutMs: 2000 });
+  await runner.start({ sessionId: sess.id, text: '第一轮' }).done;
+  ok('首轮带当前共识', seen[0].includes('当前共识 v' + c1.version));
+  core.saveTaskContext(t.id, {
+    body: '目标：改为 B', structured: { goals: ['B'] }, expectedVersion: c1.version
+  });
+  await runner.start({ sessionId: sess.id, text: '第二轮' }).done;
+  ok('共识更新后下一轮带更新块', seen[1].includes('当前共识更新 v2'));
+  ok('第二轮不再重复完整任务背景', !seen[1].includes('【Cabinet 任务上下文】'));
+  eq('会话记录已发送版本', core.getSession(sess.id).context_version, 2);
+  runner.close();
+}
+
 console.log('\n────────────────────────');
 console.log(`通过 ${pass} / 共 ${pass + fail}` + (fail ? `  失败 ${fail}` : '  全绿'));
 process.exit(fail ? 1 : 0);

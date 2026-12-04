@@ -13,6 +13,7 @@ import path from 'node:path';
 
 import { createOpenCodeAdapter } from './opencode-agent.mjs';
 import { prepareReadOnlyWorkspace } from './readonly-workspace.mjs';
+export { prepareReadOnlyWorkspace };
 
 const DEFAULT_MODEL = process.env.CABINET_READONLY_MODEL || 'magpie/auto/deepseek-v4.1-flash';
 const DEFAULT_TIMEOUT = 5 * 60 * 1000;
@@ -52,7 +53,7 @@ export async function runReadOnlyAnalysis(opts = {}) {
   const prompt = String(opts.prompt || '').trim();
   if (!prompt) throw new Error('分析问题不能为空');
 
-  const prepared = prepareReadOnlyWorkspace({
+  const prepared = opts.prepared || prepareReadOnlyWorkspace({
     dirs: opts.dirs,
     baseDir: opts.baseDir,
     runId: opts.runId,
@@ -87,6 +88,10 @@ export async function runReadOnlyAnalysis(opts = {}) {
   const controller = new AbortController();
   let timedOut = false;
   const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
+  if (opts.signal) {
+    if (opts.signal.aborted) controller.abort();
+    else opts.signal.addEventListener('abort', () => controller.abort(), { once: true });
+  }
 
   let result = null;
   let error = null;
@@ -115,10 +120,15 @@ export async function runReadOnlyAnalysis(opts = {}) {
     text: result && result.resultText ? result.resultText : '',
     result,
     error: error ? String(error.message || error) : '',
-    timedOut
+    timedOut,
+    aborted: controller.signal.aborted && !timedOut
   };
 
-  if (opts.keep === true) {
+  // prepared 由调用方拥有：验证结束后它还要校验引用，再由调用方清理。
+  if (opts.prepared) {
+    output.workspace = prepared.workspace;
+    output.cleanup = () => prepared.cleanup();
+  } else if (opts.keep === true) {
     output.cleanup = () => prepared.cleanup();
   } else {
     prepared.cleanupWorkspace();

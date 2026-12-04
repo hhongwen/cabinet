@@ -21,6 +21,40 @@
 | CG-04 | P1（1B/1C 前置） | runtime.stop 关闭 server/runner/core，verifyQueue 未见 close/drain；运行中退出可能导致子进程、事件和 DB 生命周期竞争。静态风险，待复现。 | 隔离库覆盖排队/在途关闭、取消、等待落盘、重启状态、无受控孤儿进程；失败不阻断安全重试。 |
 | CG-05 | P1 | 查证新发现业务取舍不会自动影响 dev_ready；现有首轮 seed 也不更新已发送的任务上下文。 | 区分初判、确认、阻塞问题与跳过；版本化材料发送、过期提示与人工复核，不让模型随意覆盖用户决定。 |
 
+2026-12-02 工作区实现记录：CG-01～CG-05 已有 V0-1～V0-5 的代码与隔离测试；1B-1 的 E1 Artifact、E2 TaskContext、E3 自动摘要与 Context 注入、E4 证据包备份/恢复与删除清理也已落地；1B-2 的 C0 协议、C1 能力/角色版本、C2 材料预览、C3 协作动态、C4 独立复述已有代码与测试；1C-1 的 H1 Codex Adapter、H2 Handoff、H3 真实双向交接、H4 崩溃窗口恢复、H5 D1B 联合验收、1C-2 决策闭环、2A 最小受控审理、2B 全局待决定/接管及隔离副本上的最终本地验收均已落地；Paperclip 对照因环境缺失仍阻塞，尚未提交/推送，原始问题仍待外部评审与真实业务验收；P0/P1 修复证据见下节及[交付计划第 13、14 节](../docs/plans/2026-12-02-collaboration-delivery.md#13-1b-0-门禁实现记录2026-12-02待评审)。
+
+### 2026-12-02 评审 P0/P1 修复记录
+
+本轮只读评审提出的 P0/P1 已修复并在隔离测试中回归；原始 CG 条目仍保留，因为真实业务验收和外部评审尚未完成。
+
+| 问题 | 修复与证据 |
+|---|---|
+| P0 审理旧证据/失败日志误结案 | schema v23 Artifact `meta`；Diff 必须 checked 且晚于当前共识；测试证据必须有命令和 `exitCode=0`；人工 approve 前重算需求 hash、重跑规则并确认引用证据仍存在。`test-review.mjs` 32/32 |
+| P0 Handoff 版本漂移与假 delivered | 发送绑定 `previewId`，材料 hash 变化返回 409；发送前原子抢占，避免并发重复投递；接收 Agent 不可用/无回执保持 failed/unknown。`test-agent-http.mjs` 162/162、`test-handoff.mjs` 13/13 |
+| P0 决策确认半写/会话错绑 | `core.confirmDecision` 在同一事务写 resolved、新共识和待发送 Handoff；只接受创建时保存的原目标 Session；失败可重试同一决策。`test-decision.mjs` 40/40 |
+| P0 查证撤权后在途结果仍生效 | 收尾重读项目授权与需求/来源 hash，撤权后标 superseded；决定接口拒绝过期/失败结果，旧回包不能改 `dev_ready`。`test-verification.mjs` 96/96 |
+| P1 端口回退 Host/Origin 校验错误 | 实际监听端口写回 handler；回退后旧端口 Host 不放行。`test-auth.mjs` 17/17 |
+| P1 锁竞争偶发多实例成功 | 临时文件写全量后用 `link` 原子发布；连续 3 轮 × 6 进程仅一个成功。`test-lock.mjs` 15/15 |
+| H3/最终本地脚本遗漏测试退出码 | 两者成功条件均加入 `testCode === 0` |
+
+全量：`npm test` 全绿，Playwright 31/31，H5 17/17；`npm run test:final-local` 通过（最终测试 38/38、`testCode === 0`、原 OpenCode 外部 ID 不变、测试证据绑定最新 Diff、自动审理 `closed/approved`）；`npm run test:desktop-real` 通过（Electron 入口、真实双 Agent、界面交接/测试证据/审理、人工决策、完成态重启）；DMG 内 `Cabinet.app` 重跑通过（测试 41/0、审理 closed、决策 delivered、运行中 Turn 重启后 unknown 并在外部轮结束后继续完成）。未重跑真实 H3 脚本，未做签名/公证；手工切换计时与 Paperclip 对照仍阻塞，操作路径对照见[安装版与手工切换对照](../docs/plans/2026-12-02-installed-vs-manual.md)。
+
+### 2026-12-02 交接/决策/测试证据收口
+
+| 项 | 修复与证据 |
+|---|---|
+| 普通交接必须用预览 | 缺 `previewId` 400，预览 hash 漂移 409；桌面和 H3/final-local 脚本都先生成预览。真实 final-local 通过 |
+| 决策续办可恢复 | 决策卡分开展示已确认与续办状态；失败且未建 Turn 时可重试原 Session；刷新后仍可操作。Playwright 决策重试用例通过 |
+| 真实测试结果进入结案 | `recordTestEvidence` + `POST /api/tasks/:id/test-evidence`；命令、退出码、日志绑定最新 Diff 的 id+sha；更新 Diff 后旧测试失效。HTTP 与 Playwright 覆盖，final-local 自动审理结案 |
+| 过期锁竞争 | 连续 3 轮 6 进程抢空锁 + 6 进程抢同一把过期锁，均只有一个成功。`test-lock.mjs` 18/18 |
+| 同名证据隔离 | `addArtifact` 查询补 `task_id`，不同任务同名路径不再返回彼此记录。`test-sqlite.mjs` 527/527 |
+| 桌面输入 | Electron 不支持 `window.prompt`；改为页面内 dialog，测试结果/审理授权/人工决定/查证跳过都可用 |
+| 全局审理入口 | `GET /api/reviews/open` + 「待决定」弹窗聚合审理待确认；接管区显示仍在执行的会话/Turn |
+| 桌面真实闭环 | `npm run test:desktop-real` 通过：真实双 Agent、界面交接、测试证据、审理结案、人工决策、重启复验；DMG 内应用同样通过 |
+| 手工基线 | `npm run test:manual-baseline` 实测 CLI 墙钟 135.8s；2 次转发/4 次切换/1 次确认/3 步证据为建模计数，不是真人埋点；中断探针退出检测 44ms、恢复约 36.5s |
+| 固定自动送审 | schema v23 + `runAutoReview`；有效 dev Turn（completed + Diff）自动送固定 **Codex 只读** review Session，人工退回/结案保留。`test:auto-review` 3/3、HTTP 自动送审、Playwright 配置均通过。真实试跑：第一次 OpenCode 完成并自动生成 Codex Handoff，但 Codex 停在 sending/空事件；第二次 OpenCode 首响应约 15m44s，Cabinet 等待提前结束。固定小 Diff 的 Codex 单独探针已通过（4.0s thread.started、16.1s 首正文、54.2s delivered）；OpenCode 小任务探针 8.0s 首事件、16.3s 完成；端到端 `test:auto-review-real` 已通过（一条 Handoff delivered、审阅 Turn completed、无重复） |
+
+
 ### 规划缺口（不是现有功能回归）
 
 | ID | 阶段 | 缺口 | 验收 |

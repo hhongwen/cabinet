@@ -26,7 +26,16 @@ const { createClassifier } = await loadLocal('classify.mjs');
 const { listRoots, listDir } = await loadLocal('browse.mjs');
 const { createChat } = await loadLocal('chat.mjs');
 const { createBriefWriter } = await loadLocal('brief.mjs');
-const { createVerificationQueue, shouldVerify } = await loadLocal('verification.mjs');
+const {
+  createVerificationQueue, shouldVerify, requirementHash, authorizationSnapshot
+} = await loadLocal('verification.mjs');
+const { sourceVersionHash } = await loadLocal('readonly-workspace.mjs');
+const { createTurnSummarizer } = await loadLocal('summary.mjs');
+const { startReview, decideReview } = await loadLocal('review.mjs');
+const {
+  parseCollaborationProtocol, buildMaterialPreview, buildCollaborationTimeline,
+  buildDecisionMaterial, buildDecisionInbox
+} = await loadLocal('collaboration.mjs');
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -126,10 +135,22 @@ export function acquireDataLock(dataDir) {
   }) + '\n';
 
   // 先检查再写会有窗口：两个进程可能同时看到「没有锁」然后都写。
-  // 用 wx（O_CREAT|O_EXCL）创建才是原子的；已存在时再判断是活锁还是过期锁。
-  for (let attempt = 0; attempt < 5; attempt++) {
+  // 直接 write(..., {flag:'wx'}) 虽然能原子地「创建」，但文件内容是分两步
+  // 写进去的；竞争者可能读到刚创建的空文件，把它当成坏锁抢走。
+  // 因此先把完整内容写进临时文件，再用 link 原子发布到 server.lock：
+  // link 成功时目标一定已有完整 JSON。
+  const tmpFile = file + '.tmp-' + process.pid + '-' + id;
+  fs.writeFileSync(tmpFile, payload, { flag: 'wx' });
+  for (let attempt = 0; attempt < 8; attempt++) {
+    let linked = false;
     try {
-      fs.writeFileSync(file, payload, { flag: 'wx' });
+      fs.linkSync(tmpFile, file);
+      linked = true;
+    } catch (e) {
+      if (e.code !== 'EEXIST') { try { fs.unlinkSync(tmpFile); } catch {} throw e; }
+    }
+    if (linked) {
+      try { fs.unlinkSync(tmpFile); } catch { /* 临时文件清不掉不影响锁 */ }
       let released = false;
       return {
         file,
@@ -144,13 +165,12 @@ export function acquireDataLock(dataDir) {
           } catch { /* 文件没了或读不懂，不动它 */ }
         }
       };
-    } catch (e) {
-      if (e.code !== 'EEXIST') throw e;
     }
 
     let info = null;
     try { info = JSON.parse(fs.readFileSync(file, 'utf8')); } catch { /* 坏锁当过期 */ }
     if (info && info.pid && pidAlive(info.pid)) {
+      try { fs.unlinkSync(tmpFile); } catch { /* 清理临时锁 */ }
       const err = new Error('这个数据目录已经有一个 Cabinet 在跑（pid ' + info.pid + '）');
       err.code = 'ELOCKED';
       throw err;
@@ -167,6 +187,7 @@ export function acquireDataLock(dataDir) {
     }
   }
 
+  try { fs.unlinkSync(tmpFile); } catch { /* 清理临时锁 */ }
   const err = new Error('抢数据目录锁失败：多次重试仍被占用');
   err.code = 'ELOCK_FAILED';
   throw err;
@@ -327,6 +348,8 @@ export function createClassifyQueue(core, opts = {}) {
       if (r.dev_ready !== undefined) {
         patch.dev_ready = r.dev_ready ? 1 : 0;
         patch.dev_gaps = r.dev_ready ? [] : (r.dev_gaps || []);
+        patch.dev_ready_source = 'classify';
+        patch.dev_ready_at = new Date().toISOString();
       }
       if (projectId && projectId !== t.project_id) {
         patch.project_id = projectId;
@@ -506,13 +529,134 @@ async function listModels() {
   return { at: Date.now(), data: [], from: 'none' };
 }
 
+function currentVerificationFor(core, task) {
+  if (!task) return { verification: null, current: false };
+  const project = task.project_id ? core.getProject(task.project_id) : core.findProject(task.project);
+  if (!project) return { verification: core.latestVerification(task.id), current: false };
+  const auth = authorizationSnapshot(project);
+  const hash = requirementHash(task, project, { filesDir: core.filesDir, imagesDir: core.imagesDir });
+  const source = auth.enabled ? sourceVersionHash(auth.dirs) : '';
+  const v = core.latestValidVerification(task.id, {
+    requirementHash: hash, authorizationHash: auth.hash, sourceHash: source
+  });
+  return { verification: core.latestVerification(task.id), current: !!v, valid: v };
+}
+
+function taskTurnsFor(core, taskId) {
+  const out = [];
+  for (const s of core.listSessions(taskId)) {
+    for (const t of core.listTurns(s.id, 50)) out.push({ ...t, session_role: s.role });
+  }
+  return out.sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
+}
+
+function materialForTask(core, task, role) {
+  const turns = taskTurnsFor(core, task.id);
+  // 材料给审阅时，不能把审阅自己的上一轮算进「开发交付」；否则每发一次，
+  // 材料 hash 就变，幂等键也跟着失效。
+  const sourceTurns = turns.filter((x) => x.session_role !== role);
+  const targetSessions = core.listSessions(task.id).filter((s) => s.role === role);
+  const targetSessionIds = new Set(targetSessions.map((s) => s.id));
+  const targetTurnIds = new Set(turns.filter((x) => x.session_role === role).map((x) => x.id));
+  const cv = currentVerificationFor(core, task);
+  const rp = core.latestRolePrompt(role);
+  return buildMaterialPreview({
+    task, role,
+    rolePrompt: rp ? rp.prompt : undefined,
+    rolePromptVersion: rp ? rp.version : 0,
+    context: core.getTaskContext(task.id),
+    verification: cv.valid || null,
+    artifacts: core.listArtifacts(task.id, 200)
+      .filter((a) => !(a.source_kind === 'turn' && targetTurnIds.has(a.source_id)))
+      .map((a) => {
+        if (a.kind !== 'diff' && a.kind !== 'log') return a;
+        try {
+          return { ...a, excerpt: fs.readFileSync(core.artifactPath(a.id), 'utf8').slice(0, 12000) };
+        } catch { return a; }
+      }),
+    lastTurn: sourceTurns.length ? sourceTurns[sourceTurns.length - 1] : null,
+    intents: core.listCollaborationIntents(task.id, 10)
+      .filter((i) => !targetSessionIds.has(i.session_id))
+  });
+}
+
+function handoffDeliveryFor(turn) {
+  if (!turn) return { status: 'unknown', receipt: '{}' };
+  const receipt = JSON.stringify({
+    turn_id: turn.id,
+    status: turn.status,
+    external_ref: turn.external_ref || null,
+    delivery: turn.external_ref ? 'external_accepted' : 'completed'
+  });
+  if (turn.status === 'completed' || turn.external_ref) {
+    return { status: 'delivered', receipt };
+  }
+  if (turn.status === 'unknown') return { status: 'unknown', receipt };
+  return { status: 'failed', receipt };
+}
+
+/**
+* 有效 dev Turn（completed 且产生 Diff）自动送固定 review Session。
+* 供 start() 的 Turn 监听器和测试直接调用；不处理退回/结案。
+*/
+export async function runAutoReview({ core, runner, turn, session, task } = {}) {
+  if (!turn || !session || !task) return null;
+  if (session.role !== 'dev' || turn.status !== 'completed') return null;
+  const targetId = String(task.auto_review_session_id || '');
+  if (!targetId) return null;
+  const currentTask = core.getTask(task.id);
+  if (!currentTask || currentTask.auto_review_session_id !== targetId) return null;
+  if (['paused', 'taken_over'].includes(currentTask.runtime_state)) return null;
+  const target = core.getSession(targetId);
+  if (!target || target.task_id !== task.id || target.role !== 'review'
+    || target.agent !== 'codex') return null;
+  const hasDiff = core.listArtifacts(task.id, 200).some((a) =>
+    a.kind === 'diff' && a.source_kind === 'turn' && String(a.source_id) === String(turn.id));
+  if (!hasDiff) return null;
+  const preview = materialForTask(core, currentTask, 'review');
+  const saved = core.saveMaterialPreview({
+    taskId: task.id, role: 'review', body: preview.body, refs: preview.refs, hash: preview.hash
+  });
+  const key = crypto.createHash('sha256').update([
+    task.id, 'review', target.id, target.agent, saved.hash
+  ].join('|')).digest('hex');
+  if (core.getHandoffByKey(key)) return core.getHandoffByKey(key);
+  const handoff = core.createHandoff({
+    taskId: task.id, role: 'review', targetSessionId: target.id, targetAgent: target.agent,
+    materialHash: saved.hash, body: saved.body, refs: saved.refs,
+    idempotencyKey: key, status: 'created'
+  });
+  if (!core.claimHandoff(handoff.id)) return core.getHandoff(handoff.id);
+  try {
+    const started = runner.start({ sessionId: target.id, text: saved.body, raw: true });
+    core.updateHandoff(handoff.id, { turnId: started.turn.id });
+    Promise.resolve(started.done).then((t) => {
+      const delivery = handoffDeliveryFor(t);
+      core.updateHandoff(handoff.id, {
+        status: delivery.status,
+        externalRef: t && t.external_ref || null,
+        receipt: delivery.receipt,
+        deliveredAt: delivery.status === 'delivered' ? new Date().toISOString() : null
+      });
+    }).catch((e) => core.updateHandoff(handoff.id, {
+      status: 'unknown', error: String(e.message || e).slice(0, 2000)
+    }));
+    return core.getHandoff(handoff.id);
+  } catch (e) {
+    core.releaseHandoff(handoff.id);
+    core.updateHandoff(handoff.id, { status: 'failed', error: String(e.message || e).slice(0, 2000) });
+    return core.getHandoff(handoff.id);
+  }
+}
+
 export function createHandler(core, opts = {}) {
   const webDir = opts.webDir || HERE;
   const queue = opts.queue || null;
   const verifyQueue = opts.verifyQueue || null;
+  const summarizer = opts.summarizer || null;
   const runner = opts.runner || null;
   const authToken = opts.authToken || '';
-  const listenPort = Number(opts.port) || 0;
+  let listenPort = Number(opts.port) || 0;
   const BROWSER_COOKIE = 'cabinet_sid';
   // Cookie 里放的是由 token 派生的会话标识，不是 token 本身。
   const BROWSER_SID = authToken
@@ -563,7 +707,28 @@ export function createHandler(core, opts = {}) {
     return await queue.runOne(id);
   };
 
-  return async function handle(req, res) {
+  const currentVerification = (task) => currentVerificationFor(core, task);
+  const taskTurns = (taskId) => taskTurnsFor(core, taskId);
+  const materialFor = (task, role) => materialForTask(core, task, role);
+  const handoffDelivery = (turn) => handoffDeliveryFor(turn);
+
+  const timelineFor = (task) => {
+    const cv = currentVerification(task);
+    return buildCollaborationTimeline({
+      task,
+      verifications: core.listVerifications(task.id, 50),
+      contexts: core.listTaskContext(task.id, 50),
+      artifacts: core.listArtifacts(task.id, 200),
+      turns: taskTurns(task.id),
+      intents: core.listCollaborationIntents(task.id, 50),
+      materials: core.listMaterialPreviews(task.id, 50),
+      handoffs: core.listHandoffs(task.id, 50),
+      decisions: core.listDecisions(task.id, 50),
+      reviews: core.listReviewCases(task.id, 50)
+    });
+  };
+
+  const handle = async function handle(req, res) {
     const url = new URL(req.url || '/', 'http://127.0.0.1');
     const p = url.pathname;
 
@@ -669,6 +834,29 @@ export function createHandler(core, opts = {}) {
       }
       // Agent 能力清单：前端新建会话时用它决定下拉里哪些可用。
       // 没有 runner 不算错，返回空清单即可（CLI 入口、只读客户端都能跑）。
+      if (p === '/api/capabilities' && req.method === 'GET') {
+        if (!runner) return json(res, 200, { capabilities: [] });
+        const list = await runner.listCapabilities();
+        for (const c of list) {
+          try { core.saveAgentCapability({ ...c, source: 'probe' }); } catch { /* 不影响清单 */ }
+        }
+        return json(res, 200, { capabilities: list, history: core.latestAgentCapabilities() });
+      }
+      if (p === '/api/roles' && req.method === 'GET') {
+        return json(res, 200, {
+          roles: core.listRolePrompts(null, 100)
+        });
+      }
+      {
+        const rm = p.match(/^\/api\/roles\/([^/]+)$/);
+        if (rm && req.method === 'POST') {
+          const b = await readBody(req);
+          try {
+            const saved = core.saveRolePrompt(decodeURIComponent(rm[1]), b.prompt, { source: 'user' });
+            return json(res, 200, { prompt: saved });
+          } catch (e) { return json(res, 400, { error: e.message }); }
+        }
+      }
       if (p === '/api/agents' && req.method === 'GET') {
         if (!runner) return json(res, 200, { agents: [], roles: AGENT_ROLES, running: 0 });
         return json(res, 200, {
@@ -1043,6 +1231,19 @@ export function createHandler(core, opts = {}) {
       }
 
       {
+        const sm = p.match(/^\/api\/turns\/([^/]+)\/summary$/);
+        if (sm) {
+          if (req.method !== 'POST') return json(res, 405, { error: '用 POST' });
+          if (!summarizer) return json(res, 400, { error: '摘要未启用' });
+          const turnId = decodeURIComponent(sm[1]);
+          if (!core.getTurn(turnId)) return json(res, 404, { error: 'Turn 不存在' });
+          const b = await readBody(req).catch(() => ({}));
+          const turn = await summarizer.summarize(turnId, { force: b.force !== false });
+          return json(res, 200, { turn });
+        }
+      }
+
+      {
         const im = p.match(/^\/api\/turns\/([^/]+)\/interrupt$/);
         if (im) {
           if (req.method !== 'POST') return json(res, 405, { error: '用 POST' });
@@ -1070,11 +1271,15 @@ export function createHandler(core, opts = {}) {
 
           if (vm[2] === 'verify' && req.method === 'POST') {
             const b = await readBody(req);
-            const r = verifyQueue.enqueue(id, { force: b.force === true });
-            const { done, task, project, dirs, ...rest } = r;
-            // 后台跑，不等结果；先返回 pending 记录，前端轮询。
+            const r = verifyQueue.enqueue(id, { force: b.force === true, requestedBy: 'manual' });
+            const { done, task, project, dirs, snapshot, auth, ...rest } = r;
             if (!r.skipped && done && typeof done.catch === 'function') {
               done.catch(() => { /* runOne 内部已经落 failed */ });
+            }
+            if (r.skipped && /未开启查证授权/.test(String(r.reason || ''))) {
+              return json(res, 403, {
+                error: r.reason, queued: false, verification: r.verification || null
+              });
             }
             return json(res, r.skipped ? 200 : 202, {
               ...rest,
@@ -1086,6 +1291,494 @@ export function createHandler(core, opts = {}) {
         }
       }
 
+      // 1B-0：用户对未决业务取舍的决定。只有用户决定才改 dev_ready。
+      {
+        const dm = p.match(/^\/api\/verifications\/([^/]+)\/decision$/);
+        if (dm && req.method === 'POST') {
+          const b = await readBody(req);
+          const id = decodeURIComponent(dm[1]);
+          const v = core.getVerification(id);
+          if (!v) return json(res, 404, { error: '查证不存在' });
+          const task = core.getTask(v.task_id);
+          if (!task) return json(res, 404, { error: '任务不存在' });
+          const project = task.project_id
+            ? core.getProject(task.project_id)
+            : core.findProject(task.project);
+          const auth = authorizationSnapshot(project);
+          const reqNow = project ? requirementHash(task, project, {
+            filesDir: core.filesDir, imagesDir: core.imagesDir
+          }) : '';
+          const srcNow = project ? sourceVersionHash(auth.dirs) : '';
+          if (!auth.enabled
+            || v.authorization_hash !== auth.hash
+            || v.requirement_hash !== reqNow
+            || v.source_hash !== srcNow) {
+            return json(res, 409, {
+              error: '查证结果已过期（需求、工作区或授权已变化），不能据此改动开工状态',
+              verification: v, task
+            });
+          }
+          try {
+            const r = core.setVerificationDecision(id, b.decision, b.note || '');
+            return json(res, 200, r);
+          } catch (e) {
+            return json(res, 400, { error: e.message });
+          }
+        }
+      }
+
+      // 1B-2：结构化协作意图 / 角色材料预览 / 协作动态
+      {
+        const cm = p.match(/^\/api\/tasks\/([^/]+)\/(intents|materials|timeline)$/);
+        if (cm) {
+          const id = decodeURIComponent(cm[1]);
+          const t = core.getTask(id);
+          if (!t) return json(res, 404, { error: '任务不存在' });
+          if (cm[2] === 'intents' && req.method === 'GET') {
+            return json(res, 200, { intents: core.listCollaborationIntents(id, 50) });
+          }
+          if (cm[2] === 'timeline' && req.method === 'GET') {
+            return json(res, 200, { items: timelineFor(t) });
+          }
+          if (cm[2] === 'materials') {
+            if (req.method === 'GET') {
+              const role = url.searchParams.get('role');
+              return json(res, 200, {
+                preview: core.latestMaterialPreview(id, role),
+                previews: core.listMaterialPreviews(id, 20)
+              });
+            }
+            if (req.method === 'POST') {
+              const b = await readBody(req);
+              const role = String(b.role || '').trim();
+              try {
+                const preview = materialFor(t, role);
+                const saved = core.saveMaterialPreview({
+                  taskId: id, role, body: preview.body, refs: preview.refs, hash: preview.hash
+                });
+                return json(res, 200, { preview: saved, hash: saved.hash });
+              } catch (e) {
+                return json(res, 400, { error: e.message });
+              }
+            }
+          }
+          return json(res, 405, { error: '方法不支持' });
+        }
+      }
+
+      // 2A：最小受控审理
+      {
+        const rm = p.match(/^\/api\/tasks\/([^/]+)\/(reviews|review\/start|review-policies)$/);
+        if (rm) {
+          const id = decodeURIComponent(rm[1]);
+          const t = core.getTask(id);
+          if (!t) return json(res, 404, { error: '任务不存在' });
+          if (rm[2] === 'reviews' && req.method === 'GET') {
+            const cases = core.listReviewCases(id, 50);
+            const selected = url.searchParams.get('selected');
+            if (selected && !cases.some(r => r.id === selected)) {
+              const review = core.getReviewCase(selected);
+              if (review?.task_id === id) cases.push(review);
+            }
+            return json(res, 200, {
+              latest: core.latestReviewCase(id),
+              cases,
+              policies: core.listReviewPolicies(id)
+            });
+          }
+          if (rm[2] === 'review/start' && req.method === 'POST') {
+            const b = await readBody(req);
+            try { return json(res, 200, startReview(core, id, b || {})); }
+            catch (e) { return json(res, 400, { error: e.message }); }
+          }
+          if (rm[2] === 'review-policies' && req.method === 'POST') {
+            const b = await readBody(req);
+            try {
+              return json(res, 200, { policy: core.createReviewPolicy({
+                taskId: id, autoClose: b.autoClose === true,
+                maxRounds: b.maxRounds, maxMinutes: b.maxMinutes, maxCost: b.maxCost,
+                requireDiff: b.requireDiff, requireTest: b.requireTest,
+                acceptance: b.acceptance, allowedActions: b.allowedActions
+              }) });
+            } catch (e) { return json(res, 400, { error: e.message }); }
+          }
+          return json(res, 405, { error: '方法不支持' });
+        }
+        const rp = p.match(/^\/api\/review-policies\/([^/]+)\/revoke$/);
+        if (rp && req.method === 'POST') {
+          try { return json(res, 200, { policy: core.revokeReviewPolicy(decodeURIComponent(rp[1])) }); }
+          catch (e) { return json(res, 400, { error: e.message }); }
+        }
+        const rd = p.match(/^\/api\/reviews\/([^/]+)\/decision$/);
+        if (rd && req.method === 'POST') {
+          const b = await readBody(req);
+          try { return json(res, 200, { review: decideReview(core, decodeURIComponent(rd[1]), b) }); }
+          catch (e) { return json(res, 400, { error: e.message }); }
+        }
+      }
+
+      if (p === '/api/decisions/open' && req.method === 'GET') {
+        return json(res, 200, { items: buildDecisionInbox(core.listOpenDecisions(200)) });
+      }
+      if (p === '/api/reviews/open' && req.method === 'GET') {
+        return json(res, 200, { reviews: core.listOpenReviewCases(200) });
+      }
+
+      // 2B：任务暂停 / 人工接管 / 恢复
+      {
+        const rm = p.match(/^\/api\/tasks\/([^/]+)\/runtime$/);
+        if (rm && req.method === 'POST') {
+          const id = decodeURIComponent(rm[1]);
+          const b = await readBody(req);
+          try {
+            const task = core.setTaskRuntimeState(id, b.state, b.note || '');
+            return json(res, 200, { task });
+          } catch (e) { return json(res, 400, { error: e.message }); }
+        }
+      }
+      {
+        const rr = p.match(/^\/api\/reviews\/([^/]+)\/report$/);
+        if (rr && req.method === 'POST') {
+          const b = await readBody(req);
+          try {
+            return json(res, 200, { review: core.reportReviewCase(decodeURIComponent(rr[1]), b) });
+          } catch (e) { return json(res, 400, { error: e.message }); }
+        }
+      }
+
+      // 1C-2：决策卡生命周期与确认后续办
+      {
+        const dm = p.match(/^\/api\/tasks\/([^/]+)\/decisions$/);
+        if (dm) {
+          const id = decodeURIComponent(dm[1]);
+          const t = core.getTask(id);
+          if (!t) return json(res, 404, { error: '任务不存在' });
+          if (req.method === 'GET') {
+            const decisions = core.listDecisions(id, 50);
+            const selected = url.searchParams.get('selected');
+            if (selected && !decisions.some(d => d.id === selected)) {
+              const decision = core.getDecision(selected);
+              if (decision?.task_id === id) decisions.push(decision);
+            }
+            return json(res, 200, {
+              decisions: decisions.map((d) => ({
+                ...d,
+                handoff: d.handoff_id ? core.getHandoff(d.handoff_id) : null
+              }))
+            });
+          }
+          if (req.method === 'POST') {
+            const b = await readBody(req);
+            const project = t.project_id ? core.getProject(t.project_id) : core.findProject(t.project);
+            const auth = project ? authorizationSnapshot(project) : { enabled: false, hash: '' };
+            const hash = project ? requirementHash(t, project, {
+              filesDir: core.filesDir, imagesDir: core.imagesDir
+            }) : '';
+            try {
+              const decision = core.createDecision({
+                taskId: id, question: b.question, options: b.options,
+                evidence: b.evidence || {}, recommendation: b.recommendation,
+                targetSessionId: b.targetSessionId,
+                requirementHash: hash,
+                ...(auth.enabled ? {} : {})
+              });
+              return json(res, 200, { decision });
+            } catch (e) { return json(res, 400, { error: e.message }); }
+          }
+          return json(res, 405, { error: '用 GET 或 POST' });
+        }
+        const one = p.match(/^\/api\/decisions\/([^/]+)(?:\/(transition|resolve))?$/);
+        if (one) {
+          const id = decodeURIComponent(one[1]);
+          const d = core.getDecision(id);
+          if (!d) return json(res, 404, { error: '决策不存在' });
+          const action = one[2] || '';
+          if (!action && req.method === 'GET') {
+            return json(res, 200, {
+              decision: { ...d, handoff: d.handoff_id ? core.getHandoff(d.handoff_id) : null }
+            });
+          }
+          if (action === 'transition' && req.method === 'POST') {
+            const b = await readBody(req);
+            try { return json(res, 200, { decision: core.transitionDecision(id, b.action, b.note) }); }
+            catch (e) { return json(res, 400, { error: e.message }); }
+          }
+          if (action === 'resolve' && req.method === 'POST') {
+            const b = await readBody(req);
+            const task = core.getTask(d.task_id);
+            if (!task) return json(res, 404, { error: '任务不存在' });
+            const project = task.project_id ? core.getProject(task.project_id) : core.findProject(task.project);
+            const currentHash = project ? requirementHash(task, project, {
+              filesDir: core.filesDir, imagesDir: core.imagesDir
+            }) : '';
+            let result;
+            try {
+              result = core.confirmDecision(id, {
+                optionId: b.optionId, note: b.note || '',
+                requirementHash: currentHash,
+                targetSessionId: b.targetSessionId
+              });
+            } catch (e) {
+              if (e.code === 'ECONFLICT') {
+                const cur = core.getDecision(id);
+                if (cur && !['resolved', 'superseded', 'cancelled'].includes(cur.status)) {
+                  try { core.transitionDecision(id, 'supersede', e.message); } catch { /* 已结束 */ }
+                }
+                return json(res, 409, { error: e.message, decision: core.getDecision(id) });
+              }
+              if (e.code === 'EUNCERTAIN') {
+                return json(res, 409, {
+                  error: e.message, decision: d, handoff: e.handoff || null
+                });
+              }
+              return json(res, 400, { error: e.message, decision: core.getDecision(id) });
+            }
+            let handoff = result.handoff;
+            if (handoff && handoff.status === 'delivered') {
+              return json(res, 200, { decision: result.decision, handoff, queued: false });
+            }
+            if (handoff && ['sending', 'unknown'].includes(handoff.status)) {
+              return json(res, 409, {
+                error: '续办投递状态不确定，不能重复发送；请人工核对目标 Session',
+                decision: result.decision, handoff
+              });
+            }
+            if (!handoff) {
+              return json(res, 200, { decision: result.decision, handoff: null, queued: false });
+            }
+            if (!core.claimHandoff(handoff.id)) {
+              return json(res, 409, {
+                error: '续办正在发送或状态不确定，不能重复发送',
+                decision: result.decision, handoff: core.getHandoff(handoff.id)
+              });
+            }
+            const target = core.getSession(String(result.decision.target_session_id || ''));
+            if (!target) {
+              core.releaseHandoff(handoff.id);
+              return json(res, 409, {
+                error: '决策创建时的目标 Session 已不存在，待发送记录已保留',
+                decision: result.decision, handoff: core.getHandoff(handoff.id)
+              });
+            }
+            try {
+              const started = runner.start({ sessionId: target.id, text: handoff.body, raw: true });
+              core.updateHandoff(handoff.id, { turnId: started.turn.id });
+              Promise.resolve(started.done).then((turn) => {
+                const delivery = handoffDelivery(turn);
+                core.updateHandoff(handoff.id, {
+                  status: delivery.status,
+                  externalRef: turn && turn.external_ref || null,
+                  receipt: delivery.receipt,
+                  deliveredAt: delivery.status === 'delivered' ? new Date().toISOString() : null
+                });
+              }).catch((e) => core.updateHandoff(handoff.id, {
+                status: 'unknown', error: String(e.message || e).slice(0, 2000)
+              }));
+              return json(res, 202, {
+                decision: core.getDecision(id), handoff: core.getHandoff(handoff.id), queued: true
+              });
+            } catch (e) {
+              // 决策、共识和待发送记录已经原子落盘；只回收尚未创建 Turn 的抢占，
+              // 让用户可以对同一决策重试，而不是重新建卡。
+              core.releaseHandoff(handoff.id);
+              return json(res, 502, {
+                error: '已确认并记录待发送，但启动目标 Session 失败，可重试同一决策',
+                detail: String(e.message || e).slice(0, 2000),
+                decision: core.getDecision(id), handoff: core.getHandoff(handoff.id)
+              });
+            }
+          }
+        }
+      }
+
+      // 1C-1：固定材料交接（用户手动选择接收 Session）
+      {
+        const hm = p.match(/^\/api\/tasks\/([^/]+)\/handoffs$/);
+        if (hm) {
+          const id = decodeURIComponent(hm[1]);
+          const t = core.getTask(id);
+          if (!t) return json(res, 404, { error: '任务不存在' });
+          if (req.method === 'GET') {
+            return json(res, 200, { handoffs: core.listHandoffs(id, 50) });
+          }
+          if (req.method === 'POST') {
+            const b = await readBody(req);
+            const role = String(b.role || 'review');
+            const target = core.getSession(String(b.targetSessionId || ''));
+            if (!target) return json(res, 404, { error: '接收 Session 不存在' });
+            if (target.task_id !== id) return json(res, 400, { error: '接收 Session 不属于这个任务' });
+            if (!runner) return json(res, 400, { error: 'Agent 未启用' });
+            // 交接只能发送用户实际预览并确认过的固定材料；缺预览或预览
+            // 与当前依据不一致都不能发送，避免“看到的”和“发出去的”不同。
+            if (!b.previewId) {
+              return json(res, 400, { error: '发送固定材料前必须先生成并确认预览' });
+            }
+            const saved = core.getMaterialPreview(String(b.previewId));
+            if (!saved || saved.task_id !== id) return json(res, 400, { error: '材料预览不存在' });
+            if (saved.role !== role) return json(res, 400, { error: '材料角色不匹配' });
+            const current = materialFor(t, role);
+            if (current.hash !== saved.hash) {
+              return json(res, 409, { error: '材料依据已变化，请重新预览再发送', preview: saved });
+            }
+            const preview = saved;
+            const key = crypto.createHash('sha256').update([
+              id, role, target.id, target.agent, preview.hash
+            ].join('|')).digest('hex');
+            const prior = core.getHandoffByKey(key);
+            if (prior && prior.status !== 'failed') {
+              return json(res, 200, { handoff: prior, queued: false, reason: 'same handoff already exists' });
+            }
+            const handoff = core.createHandoff({
+              taskId: id, role, targetSessionId: target.id, targetAgent: target.agent,
+              materialHash: preview.hash, body: preview.body, refs: preview.refs,
+              idempotencyKey: key, status: 'created'
+            });
+            if (!core.claimHandoff(handoff.id)) {
+              return json(res, 409, {
+                error: '交接正在发送或状态不确定，不能重复发送',
+                handoff: core.getHandoff(handoff.id)
+              });
+            }
+            try {
+              const started = runner.start({ sessionId: target.id, text: preview.body, raw: true });
+              // turn_id 先落库：进程如果死在「已发送、未回执」窗口，重启才能核对。
+              core.updateHandoff(handoff.id, { turnId: started.turn.id });
+              Promise.resolve(started.done).then((turn) => {
+                const delivery = handoffDelivery(turn);
+                core.updateHandoff(handoff.id, {
+                  status: delivery.status,
+                  externalRef: turn && turn.external_ref || null,
+                  receipt: delivery.receipt,
+                  error: turn && turn.status !== 'completed' ? String(turn.error || '') : '',
+                  deliveredAt: delivery.status === 'delivered' ? new Date().toISOString() : null
+                });
+              }).catch((e) => {
+                core.updateHandoff(handoff.id, {
+                  status: 'unknown',
+                  error: '投递后未拿到回执：' + String(e.message || e).slice(0, 1800)
+                });
+              });
+              return json(res, 202, { handoff: core.getHandoff(handoff.id), queued: true });
+            } catch (e) {
+              core.releaseHandoff(handoff.id);
+              core.updateHandoff(handoff.id, { status: 'failed', error: String(e.message || e).slice(0, 2000) });
+              return json(res, 400, { error: e.message, handoff: core.getHandoff(handoff.id) });
+            }
+          }
+          return json(res, 405, { error: '用 GET 或 POST' });
+        }
+      }
+
+      // H4：只重试「确认未发送」的交接；sending/unknown/有 turn_id 的 failed 一律拒绝。
+      {
+        const rm = p.match(/^\/api\/handoffs\/([^/]+)\/retry$/);
+        if (rm && req.method === 'POST') {
+          const h = core.getHandoff(decodeURIComponent(rm[1]));
+          if (!h) return json(res, 404, { error: '交接不存在' });
+          if (h.status === 'delivered') return json(res, 200, { handoff: h, queued: false, reason: 'already delivered' });
+          if (h.status === 'sending' || h.status === 'unknown' || h.turn_id) {
+            return json(res, 409, {
+              error: '投递状态不确定，不能自动重发；请人工核对目标 Session',
+              handoff: h
+            });
+          }
+          if (!runner) return json(res, 400, { error: 'Agent 未启用' });
+          const target = core.getSession(h.target_session_id);
+          if (!target) return json(res, 404, { error: '接收 Session 不存在' });
+          if (!core.claimHandoff(h.id)) {
+            return json(res, 409, {
+              error: '交接正在发送或状态不确定，不能重复发送',
+              handoff: core.getHandoff(h.id)
+            });
+          }
+          try {
+            const started = runner.start({ sessionId: target.id, text: h.body, raw: true });
+            core.updateHandoff(h.id, { turnId: started.turn.id, error: '' });
+            Promise.resolve(started.done).then((turn) => {
+              const delivery = handoffDelivery(turn);
+              core.updateHandoff(h.id, {
+                status: delivery.status,
+                externalRef: turn && turn.external_ref || null,
+                receipt: delivery.receipt,
+                deliveredAt: delivery.status === 'delivered' ? new Date().toISOString() : null
+              });
+            }).catch((e) => {
+              core.updateHandoff(h.id, { status: 'unknown', error: String(e.message || e).slice(0, 2000) });
+            });
+            return json(res, 202, { handoff: core.getHandoff(h.id), queued: true });
+          } catch (e) {
+            core.releaseHandoff(h.id);
+            core.updateHandoff(h.id, { status: 'failed', error: String(e.message || e).slice(0, 2000) });
+            return json(res, 400, { error: e.message, handoff: core.getHandoff(h.id) });
+          }
+        }
+      }
+
+      // 真实测试证据：命令 + 退出码 + 日志，必须绑定当前已核验的 Diff。
+      {
+        const tm = p.match(/^\/api\/tasks\/([^/]+)\/test-evidence$/);
+        if (tm && req.method === 'POST') {
+          const id = decodeURIComponent(tm[1]);
+          const task = core.getTask(id);
+          if (!task) return json(res, 404, { error: '任务不存在' });
+          const project = task.project_id ? core.getProject(task.project_id) : core.findProject(task.project);
+          const hash = project ? requirementHash(task, project, {
+            filesDir: core.filesDir, imagesDir: core.imagesDir
+          }) : '';
+          const b = await readBody(req);
+          try {
+            const artifact = core.recordTestEvidence({
+              taskId: id, command: b.command, exitCode: b.exitCode,
+              log: b.log || b.content, note: b.note,
+              diffArtifactId: b.diffArtifactId, requirementHash: hash
+            });
+            return json(res, 200, { artifact });
+          } catch (e) {
+            return json(res, 400, { error: e.message });
+          }
+        }
+      }
+
+      // 1B-1：证据列表 / 内容 / 版本化共识
+      {
+        const am = p.match(/^\/api\/tasks\/([^/]+)\/(artifacts|context)$/);
+        if (am) {
+          const id = decodeURIComponent(am[1]);
+          if (!core.getTask(id)) return json(res, 404, { error: '任务不存在' });
+          if (am[2] === 'artifacts' && req.method === 'GET') {
+            return json(res, 200, { artifacts: core.listArtifacts(id) });
+          }
+          if (am[2] === 'context') {
+            if (req.method === 'GET') {
+              return json(res, 200, {
+                context: core.getTaskContext(id),
+                versions: core.listTaskContext(id, 50)
+              });
+            }
+            if (req.method === 'POST' || req.method === 'PUT') {
+              const b = await readBody(req);
+              try {
+                const context = core.saveTaskContext(id, {
+                  body: b.body, structured: b.structured, source: b.source || 'manual',
+                  requirementHash: b.requirement_hash || '', expectedVersion: b.expectedVersion
+                });
+                return json(res, 200, { context });
+              } catch (e) {
+                if (e.code === 'ECONFLICT') return json(res, 409, { error: e.message });
+                throw e;
+              }
+            }
+          }
+          return json(res, 405, { error: '方法不支持' });
+        }
+        const ar = p.match(/^\/api\/artifacts\/([^/]+)$/);
+        if (ar && req.method === 'GET') {
+          const a = core.getArtifact(decodeURIComponent(ar[1]));
+          if (!a) return json(res, 404, { error: '证据不存在' });
+          return serveFile(res, core.artifactPath(a.id), a.media_type);
+        }
+      }
+
       // 单条任务 + 它的对话 + 最近一次查证
       {
         const dm = p.match(/^\/api\/tasks\/([^/]+)$/);
@@ -1093,10 +1786,12 @@ export function createHandler(core, opts = {}) {
           const id = decodeURIComponent(dm[1]);
           const t = core.getTask(id);
           if (!t) return json(res, 404, { error: '任务不存在' });
+          const cv = currentVerification(t);
           return json(res, 200, {
             task: t,
             messages: core.listMessages(id),
-            verification: core.latestVerification(id)
+            verification: cv.verification,
+            verification_current: cv.current
           });
         }
       }
@@ -1108,11 +1803,17 @@ export function createHandler(core, opts = {}) {
         const t = core.getTask(b.taskId);
         if (!t) return json(res, 404, { error: '任务不存在' });
 
-        const verification = core.latestVerification(t.id);
-        // 用户手改过的说明，不覆盖；自动稿如果比最新查证旧，可以静默刷新。
+        const cv = currentVerification(t);
+        const verification = cv.valid || null;
+        const latest = core.latestVerification(t.id);
+        // 用户手改过的说明，不覆盖；自动稿只要比最近一次查证旧就刷新，
+        // 即使最近一次已经过期 —— 过期事实不能继续留在 Brief 里。
+        // 只在「最近一次查证比 Brief 新」时刷新自动稿。不要在 current=false
+        // 时无条件刷新：失败/过期结果不会再产生新 finished_at，否则每次打开
+        // Brief 都会重新生成一次，形成空转。
         const staleAuto = !!(t.brief && t.brief_source === 'auto'
-          && verification && verification.finished_at
-          && String(t.brief_at || '') < String(verification.finished_at));
+          && latest && latest.finished_at
+          && String(t.brief_at || '') < String(latest.finished_at));
         if (t.brief && b.force !== true && !staleAuto) {
           return json(res, 200, {
             brief: t.brief, brief_at: t.brief_at, brief_source: t.brief_source, cached: true
@@ -1125,6 +1826,7 @@ export function createHandler(core, opts = {}) {
 
         // 老版本靠 task.messages 拿上下文，现在单独查最近几条
         const briefTask = { ...t, messages: core.recentMessages(t.id, 6) };
+        const briefBefore = { at: t.brief_at, source: t.brief_source, text: t.brief };
 
         const writer = createBriefWriter({
           ...opts,
@@ -1136,6 +1838,15 @@ export function createHandler(core, opts = {}) {
 
         try {
           const r = await writer.write({ task: briefTask, project, verification });
+          // 生成期间用户手改了 Brief：以用户版本为准，自动稿不能覆盖。
+          const now = core.getTask(t.id);
+          if (now.brief_source === 'user'
+            && (now.brief_at !== briefBefore.at || now.brief !== briefBefore.text)) {
+            return json(res, 200, {
+              brief: now.brief, brief_at: now.brief_at, brief_source: now.brief_source,
+              cached: true, conflict: true
+            });
+          }
           const updated = core.setBrief(t.id, r.brief, { source: 'auto' });
           return json(res, 200, { brief: updated.brief, brief_at: updated.brief_at, from: r.backend });
         } catch (e) {
@@ -1267,6 +1978,20 @@ export function createHandler(core, opts = {}) {
           // 只会把卡片永远钉在「判断中…」（实测过）。要重判走 /reclassify。
           const body = { ...b };
           for (const k of ['classify_state', 'classify_reason', 'classify_model']) delete body[k];
+          if ('auto_review_session_id' in body) {
+            const sid = String(body.auto_review_session_id || '').trim();
+            if (sid) {
+              const target = core.getSession(sid);
+              if (!target) return json(res, 400, { error: '自动送审目标 Session 不存在' });
+              if (target.task_id !== id) return json(res, 400, { error: '自动送审目标不属于这个任务' });
+              if (target.role !== 'review' || target.agent !== 'codex') {
+                return json(res, 400, { error: '自动送审目标必须是具备只读沙箱的 Codex review 会话' });
+              }
+              body.auto_review_session_id = sid;
+            } else {
+              body.auto_review_session_id = null;
+            }
+          }
           return json(res, 200, core.patch(id, body));
         }
 
@@ -1294,6 +2019,11 @@ export function createHandler(core, opts = {}) {
       json(res, status, { error: e instanceof Error ? e.message : String(e) });
     }
   };
+
+  // 端口实际监听成功后才确定（可能发生过 46001→46002 回退）。Host/Origin
+  // 校验必须跟着实际端口走，不能用启动时的首选端口一直卡着。
+  handle.setPort = (port) => { listenPort = Number(port) || 0; };
+  return handle;
 }
 
 // 起服务。返回 { server, port } 或 null（所有端口都被占）
@@ -1334,9 +2064,68 @@ export function start(core, opts = {}) {
     timeoutMs: opts.agentTimeoutMs
   });
   const recoveredTurns = runner.recover();
+  // 能力登记是观测事实，不阻塞启动；失败标 unknown 即可。
+  Promise.resolve(runner.listCapabilities?.()).then((list) => {
+    for (const c of list || []) {
+      try { core.saveAgentCapability({ ...c, source: 'startup' }); } catch { /* 记不上不影响运行 */ }
+    }
+  }).catch(() => {});
   // 上次退出时还没跑完的查证不能留成 pending —— 否则同一版本会一直被去重挡住。
   const recoveredVerifications = core.recoverOpenVerifications();
-  const handler = createHandler(core, { ...opts, queue, runner, verifyQueue });
+  // 先让 runner 收 Turn，再核对 Handoff：sending/failed+turn 只能按回执收口，
+  // 不能在这里重新发送。
+  const recoveredHandoffs = core.recoverHandoffs();
+  // Turn 结束自动摘要。测试/桌面冒烟可以显式 summarize:false，避免假 Turn 也去调模型。
+  const summarizer = opts.summarize === false
+    ? null
+    : (opts.summarizer || createTurnSummarizer({ core, backend: opts.summaryBackend }));
+  const offSummary = summarizer
+    ? core.onTurnFinished(({ turn }) => {
+      if (!turn) return;
+      summarizer.summarize(turn.id).catch((e) => {
+        console.warn('[task-inbox] Turn 摘要失败：' + String(e.message || e).slice(0, 200));
+      });
+    })
+    : () => {};
+  const offIntent = core.onTurnFinished(({ turn, session, task }) => {
+    if (!turn || !task) return;
+    const allowed = core.listArtifacts(task.id, 500).map((a) => a.id);
+    const parsed = parseCollaborationProtocol(turn.result_text, { allowedArtifactIds: allowed });
+    if (parsed.state === 'absent') return;
+    try {
+      core.addCollaborationIntent({
+        taskId: task.id, sessionId: session?.id, turnId: turn.id,
+        protocolVersion: parsed.intent?.protocolVersion,
+        outcome: parsed.intent?.outcome,
+        summary: parsed.intent?.summary,
+        artifactRefs: parsed.intent?.artifactRefs,
+        unresolved: parsed.intent?.unresolved,
+        nextAction: parsed.intent?.nextAction,
+        rawText: turn.result_text,
+        state: parsed.state, errors: parsed.errors
+      });
+    } catch (e) {
+      console.warn('[task-inbox] 协作意图落库失败：' + String(e.message || e).slice(0, 200));
+    }
+  });
+  // 规则明确的重复动作：有效 dev Turn（completed 且产生 Diff）自动送固定
+  // 只读 review Session。退回、驳回和结案仍由人处理。
+  const offAutoReview = core.onTurnFinished(({ turn, session, task }) => {
+    if (!turn || !session || !task) return;
+    if (session.role !== 'dev' || turn.status !== 'completed') return;
+    if (!task.auto_review_session_id) return;
+    setTimeout(() => {
+      runAutoReview({ core, runner, turn, session, task }).catch((e) => {
+        console.warn('[task-inbox] 自动送审失败：' + String(e.message || e).slice(0, 200));
+      });
+    }, 80);
+  });
+  const stopSummary = () => {
+    try { offSummary(); } catch { /* 已解绑 */ }
+    try { offIntent(); } catch { /* 已解绑 */ }
+    try { offAutoReview(); } catch { /* 已解绑 */ }
+  };
+  const handler = createHandler(core, { ...opts, queue, runner, verifyQueue, summarizer });
   const portQueue = opts.ports || [preferred, ...FALLBACK_PORTS.filter((x) => x !== preferred)];
 
   return new Promise((resolve) => {
@@ -1348,9 +2137,13 @@ export function start(core, opts = {}) {
         if (e && e.code === 'EADDRINUSE') return tryNext(i + 1);
         resolve(null);
       });
-      s.listen(p, '127.0.0.1', () => resolve({
-        server: s, port: p, queue, verifyQueue, runner, recoveredTurns, recoveredVerifications
-      }));
+      s.listen(p, '127.0.0.1', () => {
+        handler.setPort(p);
+        resolve({
+          server: s, port: p, queue, verifyQueue, runner, summarizer, stopSummary,
+          recoveredTurns, recoveredVerifications, recoveredHandoffs
+        });
+      });
     };
     tryNext(0);
   });

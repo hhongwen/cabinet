@@ -144,6 +144,36 @@ export function createOpenCodeAdapter(opts = {}) {
   const env = opts.env || process.env;
   const exportTimeoutMs = Number(opts.exportTimeoutMs) > 0 ? Number(opts.exportTimeoutMs) : 15000;
 
+  async function capabilityInfo() {
+    const isAvailable = await available();
+    let version = '';
+    try {
+      const r = spawnSync('opencode --version', { timeout: 5000, windowsHide: true, shell: true });
+      if (!r.error && r.status === 0) version = String(r.stdout || '').trim().split('\n')[0].slice(0, 80);
+    } catch { /* version unknown */ }
+    return {
+      adapter: 'opencode',
+      version,
+      available: isAvailable,
+      capabilities: {
+        roles: ['plan', 'dev', 'review', 'test', 'verification'],
+        session_create: true,
+        session_resume: true,
+        session_export: true,
+        stop: true,
+        jsonl_events: true,
+        read_only: 'dedicated cabinet-readonly agent + isolated snapshot; tested',
+        write: 'available in normal agent; not authorized for verification/review unless explicitly granted',
+        shell: 'available in normal agent; denied in cabinet-readonly',
+        permissions: 'explicit deny is honored; --auto does not override deny',
+        isolation: 'read-only uses --standalone private server',
+        cost_observability: 'unknown',
+        input_limit: 'prompt via stdin; result_text capped 200KB',
+        source: 'local adapter probe'
+      }
+    };
+  }
+
   async function available() {
     try {
       // resolveCliBin 找不到已知 npm 全局目录时退回裸命令名。Homebrew、
@@ -334,5 +364,5 @@ export function createOpenCodeAdapter(opts = {}) {
     return summarizeExport(json);
   }
 
-  return { kind: 'opencode', available, ensureSession, runTurn, exportSession };
+  return { kind: 'opencode', available, capabilityInfo, ensureSession, runTurn, exportSession };
 }

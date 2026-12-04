@@ -1,0 +1,134 @@
+// test-collaboration.mjs —— 1B-2 协议、角色材料与协作动态
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+import { createCore } from './core.mjs';
+import {
+  parseCollaborationProtocol, buildMaterialPreview, buildCollaborationTimeline, ROLES
+} from './collaboration.mjs';
+import { buildRecallPrompt, parseRecall, scoreRecall } from './recall.mjs';
+
+let pass = 0, fail = 0;
+const ok = (name, cond, extra = '') => {
+  if (cond) { pass++; console.log('  ✓ ' + name); }
+  else { fail++; console.log('  ✗ ' + name + (extra ? '  → ' + extra : '')); }
+};
+const eq = (name, a, b) => ok(name, JSON.stringify(a) === JSON.stringify(b),
+  JSON.stringify(a) + ' ≠ ' + JSON.stringify(b));
+
+console.log('\n=== 1. 协议 v1 ===');
+{
+  const good = JSON.stringify({
+    protocol_version: 1,
+    outcome: 'request_review',
+    summary: '完成静默窗口实现',
+    artifact_refs: ['art_1'],
+    unresolved: ['严重告警是否穿透'],
+    next_action: { role: 'review', reason: '核对穿透逻辑' }
+  });
+  const r = parseCollaborationProtocol('说明\n```json\n' + good + '\n```', { allowedArtifactIds: ['art_1'] });
+  eq('有效协议 state', r.state, 'valid');
+  eq('outcome 保留', r.intent.outcome, 'request_review');
+  eq('下一步角色', r.intent.nextAction.role, 'review');
+
+  const unknown = parseCollaborationProtocol('{"protocol_version":2,"outcome":"completed","summary":"x"}');
+  eq('未知版本 unknown', unknown.state, 'unknown');
+
+  const badRole = parseCollaborationProtocol(JSON.stringify({
+    protocol_version: 1, outcome: 'request_review', summary: 'x',
+    next_action: { role: 'admin' }
+  }));
+  eq('未知角色 invalid', badRole.state, 'invalid');
+  ok('错误说清角色', badRole.errors.some((e) => /角色/.test(e)));
+
+  const cross = parseCollaborationProtocol(JSON.stringify({
+    protocol_version: 1, outcome: 'completed', summary: 'x', artifact_refs: ['art_other']
+  }), { allowedArtifactIds: ['art_1'] });
+  eq('跨任务证据 invalid', cross.state, 'invalid');
+  ok('错误说清引用', cross.errors.some((e) => /证据引用/.test(e)));
+
+  eq('无协议 absent', parseCollaborationProtocol('普通回答').state, 'absent');
+  eq('坏 JSON invalid', parseCollaborationProtocol('{"protocol_version":1,').state, 'invalid');
+}
+
+console.log('\n=== 2. 角色材料 ===');
+{
+  const task = { id: 't1', title: '通知降频', brief: '把凌晨通知降频', payload: { text: '原文' } };
+  const context = { version: 2, source: 'manual', body: '目标：只压投递' };
+  const verification = {
+    id: 'v1', requirement_hash: 'rh',
+    findings: { facts: [{ claim: '每 10 分钟', path: 'a.py', line: 1 }],
+      questions: [{ question: '是否穿透失败' }], unverified: ['生产配置'] }
+  };
+  const artifacts = [{ id: 'art1', kind: 'events', path: 'sessions/a.jsonl', sha256: 'abc' }];
+  const p = buildMaterialPreview({ task, role: 'review', context, verification, artifacts });
+  ok('按角色输出', p.body.includes('审阅职责'));
+  ok('带目标', p.body.includes('把凌晨通知降频'));
+  ok('带共识版本', p.body.includes('当前共识 v2'));
+  ok('带查证事实', p.body.includes('每 10 分钟'));
+  ok('带待确认', p.body.includes('是否穿透失败'));
+  ok('带证据 hash', p.body.includes('sha256:abc'));
+  eq('refs 固定版本', p.refs.context_version, 2);
+  eq('refs 证据', p.refs.artifact_ids, ['art1']);
+  ok('hash 稳定', p.hash === buildMaterialPreview({ task, role: 'review', context, verification, artifacts }).hash);
+  let bad = null;
+  try { buildMaterialPreview({ task, role: 'admin' }); } catch (e) { bad = e.message; }
+  ok('未知角色被拒', /未知角色/.test(String(bad)));
+  eq('角色清单包含 review', ROLES.includes('review'), true);
+}
+
+console.log('\n=== 3. 协作动态 ===');
+{
+  const items = buildCollaborationTimeline({
+    task: { id: 't1', title: 'T', created_at: '2026-12-02T01:00:00Z' },
+    verifications: [{ id: 'v1', state: 'done', created_at: '2026-12-02T02:00:00Z', finished_at: '2026-12-02T02:05:00Z' }],
+    contexts: [{ version: 1, source: 'manual', created_at: '2026-12-02T03:00:00Z' }],
+    artifacts: [{ id: 'a1', kind: 'events', path: 'a.jsonl', sha256: 'abcdef', created_at: '2026-12-02T02:30:00Z' }],
+    turns: [{ id: 'turn1', status: 'completed', summary: '完成', created_at: '2026-12-02T04:00:00Z' }],
+    intents: [{ id: 'i1', outcome: 'request_review', summary: '请审阅', created_at: '2026-12-02T04:10:00Z', state: 'valid' }],
+    materials: [{ id: 'm1', role: 'review', hash: '1234567890', created_at: '2026-12-02T04:20:00Z' }]
+  });
+  ok('动态按时间倒序', items[0].at >= items[items.length - 1].at);
+  ok('包含 Turn', items.some((x) => x.kind === 'turn'));
+  ok('包含意图', items.some((x) => x.kind === 'intent'));
+  ok('包含材料', items.some((x) => x.kind === 'material'));
+}
+
+console.log('\n=== 3b. 独立复述 ===');
+{
+  const prompt = buildRecallPrompt('任务材料：目标 A；验收 B');
+  ok('复述提示带材料', prompt.includes('目标 A'));
+  const good = parseRecall(JSON.stringify({
+    goal: '目标 A', status: '进行中', acceptance: ['验收 B'],
+    evidence: ['art1'], unresolved: ['问题 C']
+  }));
+  eq('复述解析 ok', good.ok, true);
+  const score = scoreRecall(good.recall, {
+    goal: '目标 A', status: '进行中', acceptance: ['验收 B'], evidence: ['art1'], unresolved: ['问题 C']
+  });
+  eq('复述覆盖完整', score.ok, true);
+  const miss = scoreRecall(good.recall, { unresolved: ['问题 D'] });
+  eq('漏掉待决项失败', miss.ok, false);
+  eq('无 JSON invalid', parseRecall('普通文字').ok, false);
+}
+
+console.log('\n=== 4. 落库 ===');
+{
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ti-collab-'));
+  const core = createCore(tmp); core.init();
+  const t = core.add({ title: '协作任务', project: 'Cabinet' });
+  const i = core.addCollaborationIntent({
+    taskId: t.id, turnId: 'turn1', protocolVersion: 1, outcome: 'request_review',
+    summary: '请审阅', artifactRefs: ['a1'], state: 'valid', errors: []
+  });
+  ok('意图落库', !!i.id);
+  eq('意图可列回', core.listCollaborationIntents(t.id)[0].outcome, 'request_review');
+  const m = core.saveMaterialPreview({ taskId: t.id, role: 'dev', body: '材料', refs: { a: 1 }, hash: 'h1' });
+  ok('材料落库', !!m.id);
+  eq('最新材料', core.latestMaterialPreview(t.id, 'dev').hash, 'h1');
+  core.close(); fs.rmSync(tmp, { recursive: true, force: true });
+}
+
+console.log('\n结果: ' + pass + ' 通过, ' + fail + ' 失败');
+process.exit(fail ? 1 : 0);

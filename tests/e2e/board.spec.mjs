@@ -35,14 +35,36 @@ test('看板加载与底栏新增任务', async ({ page }) => {
 
 test('抽屉打开与页签切换', async ({ page, request }) => {
   const project = await newProject(request, title('p-drawer'));
-  const task = await addTask(request, project, { title: title('抽屉') });
+  const task = await addTask(request, project, { title: title('长标题'.repeat(12)), text: '长需求 '.repeat(70) });
+  const second = await addTask(request, project, { title: title('第二张卡') });
   await page.goto('/');
-  await page.locator(`.card[data-id="${task.id}"]`).click();
+  const firstCard = page.locator(`.card[data-id="${task.id}"]`);
+  const secondCard = page.locator(`.card[data-id="${second.id}"]`);
+  await firstCard.focus();
+  await firstCard.press('Enter');
   await expect(page.locator('#drawer')).toHaveClass(/on/);
+  await expect(page.locator('#drOverview')).toContainText('当前状态');
   await page.click('[data-dr-tab="agents"]');
   await expect(page.locator('#drTabBody')).toHaveAttribute('data-tab', 'agents');
-  await page.click('[data-dr-tab="req"]');
-  await expect(page.locator('#drTabBody')).toHaveAttribute('data-tab', 'req');
+  await secondCard.click();
+  await expect(page.locator('#drTitle')).toHaveText(second.title);
+  await page.keyboard.press('Escape');
+  await expect(secondCard).toBeFocused();
+  await expect(page.locator('#drawer')).not.toHaveClass(/on/);
+
+  await page.setViewportSize({ width: 560, height: 750 });
+  await firstCard.click();
+  await expect(page.locator('#app')).toHaveAttribute('inert', '');
+  await page.getByRole('button', { name: '查看需求' }).click();
+  await page.locator('[data-doc-open="raw"]').click();
+  await expect(page.locator('#drawer')).toHaveClass(/doc-full/);
+  await expect(page.locator('#drDocBody')).toContainText('长需求');
+  await expect(page.locator('#drDocClose')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('#drTabBody')).toHaveAttribute('data-tab', 'materials');
+  await expect(page.locator('[data-doc-open="raw"]')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(firstCard).toBeFocused();
 });
 
 test('表格视图与行内编辑负责人', async ({ page, request }) => {
@@ -101,8 +123,12 @@ test('归档视图取回任务', async ({ page, request }) => {
   });
   expect(patched.ok()).toBeTruthy();
 
+  await page.setViewportSize({ width:768, height:900 });
   await page.goto('/');
-  await page.click('#cntArch');
+  const archive = page.getByRole('button', { name:'已归档任务' });
+  await expect(archive).toBeVisible();
+  await archive.press('Enter');
+  await expect(archive).toHaveAttribute('aria-pressed', 'true');
   await expect(page.locator(`.card[data-id="${task.id}"]`)).toBeVisible();
   await page.locator(`[data-unarchive="${task.id}"]`).click();
   await page.waitForTimeout(400);

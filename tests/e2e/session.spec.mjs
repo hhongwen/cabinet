@@ -20,17 +20,30 @@ async function sessions(request, taskId) {
 
 test('Agent 会话可以发送并返回结果', async ({ page, request }) => {
   const { task, session } = await setupSession(request);
+  const review = (await (await request.post(`/api/tasks/${task.id}/sessions`, {
+    data: { role: 'review', agent: 'codex', working_directory: process.cwd() }
+  })).json()).session;
   await page.goto('/');
   await page.locator(`.card[data-id="${task.id}"]`).click();
   await page.click('[data-dr-tab="agents"]');
 
+  const devButton = page.locator(`[data-agent-open="${session.id}"]`);
+  await expect(page.locator('#drAgents')).toContainText('Codex');
+  if (await devButton.isVisible()) await devButton.click();
+  await expect(page.locator('#drRecipient')).toHaveText('OpenCode · 开发');
   await page.fill('#drInput', 'hello');
+  await page.locator(`[data-agent-open="${review.id}"]`).click();
+  await expect(page.locator('#drRecipient')).toHaveText('Codex · 只读审阅');
+  await expect(page.locator('#drInput')).toBeEmpty();
+  await devButton.click();
+  await expect(page.locator('#drInput')).toHaveValue('hello');
   await page.press('#drInput', 'Control+Enter');
   await expect(page.locator('#drAgents')).toContainText('假回复：', { timeout: 15000 });
 
   const list = await sessions(request, task.id);
-  expect(list[0].last_turn.status).toBe('completed');
-  expect(list[0].last_turn.result_text).toContain('hello');
+  const dev = list.find(item => item.id === session.id);
+  expect(dev.last_turn.status).toBe('completed');
+  expect(dev.last_turn.result_text).toContain('hello');
 });
 
 test('运行中的 Agent 可以停止', async ({ page, request }) => {

@@ -79,10 +79,43 @@ ok('回收后没有残留 stale 文件', leftovers.length === 0, leftovers.join(
     c.stdout.on('data', (d) => { out += String(d); });
     c.on('exit', () => resolve(out.trim()));
   });
+  // 单轮可能撞不上；连续多轮覆盖「文件已创建但内容未写完」的窗口。
+  let allOk = true, allLocked = true, clean = true;
+  const seen = [];
+  for (let round = 0; round < 3; round++) {
+    const results = await Promise.all(Array.from({ length: 6 }, runOne));
+    seen.push(results.join(','));
+    if (results.filter((r) => r === 'OK').length !== 1) allOk = false;
+    if (results.filter((r) => r === 'ELOCKED').length !== results.length - 1) allLocked = false;
+    if (fs.existsSync(lockFile)) clean = false;
+    await new Promise((r) => setTimeout(r, 120));
+  }
+  ok('连续 3 轮 6 进程抢锁都只有一个成功', allOk, seen.join(' | '));
+  ok('其余进程每轮都被 ELOCKED 拒绝', allLocked, seen.join(' | '));
+  ok('每轮竞争结束后没有残留锁', clean);
+}
+
+// 8. 两个以上进程同时回收同一把过期锁：只能有一个成功
+{
+  const { spawn } = await import('node:child_process');
+  const serverUrl = new URL('./server.mjs', import.meta.url).href;
+  const script = 'const { acquireDataLock } = await import(' + JSON.stringify(serverUrl) + ');'
+    + ' const dir = process.argv[1];'
+    + ' try { const l = acquireDataLock(dir); console.log("OK"); setTimeout(() => { l.release(); }, 500); }'
+    + ' catch (e) { console.log(e.code || "ERR"); }';
+  const runOne = () => new Promise((resolve) => {
+    const c = spawn(process.execPath, ['--input-type=module', '-e', script, tmp], {
+      stdio: ['ignore', 'pipe', 'ignore']
+    });
+    let out = '';
+    c.stdout.on('data', (d) => { out += String(d); });
+    c.on('exit', () => resolve(out.trim()));
+  });
+  writeLock({ pid: 99999999, id: 'dead-race', started_at: '2025-01-01T00:00:00.000Z' });
   const results = await Promise.all(Array.from({ length: 6 }, runOne));
-  ok('6 个进程同时抢锁只有一个成功', results.filter((r) => r === 'OK').length === 1, results.join(','));
-  ok('其余进程都被 ELOCKED 拒绝', results.filter((r) => r === 'ELOCKED').length === results.length - 1, results.join(','));
-  ok('竞争结束后没有残留锁', !fs.existsSync(lockFile));
+  ok('6 进程同时回收过期锁只有一个成功', results.filter((r) => r === 'OK').length === 1, results.join(','));
+  ok('回收竞争者其余都被 ELOCKED 拒绝', results.filter((r) => r === 'ELOCKED').length === results.length - 1, results.join(','));
+  ok('过期锁竞争结束后没有残留锁', !fs.existsSync(lockFile));
 }
 
 try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {}

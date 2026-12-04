@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { createOpenCodeAdapter } from './opencode-agent.mjs';
+import { createCodexAdapter } from './codex-agent.mjs';
 
 const DEFAULT_TIMEOUT = 30 * 60 * 1000;
 // 任务上下文只随首轮发送，但 brief 可能很长；截断避免一次 prompt 过大。
@@ -29,7 +30,7 @@ function clipContext(text) {
  * 不把优先级、状态这些 Cabinet 自己的字段塞进去 —— 那会让 prompt 变成
  * 任务管理器的 UI 文本，而不是一条可执行的需求。
  */
-export function buildTaskContext(task, session) {
+export function buildTaskContext(task, session, context = null) {
   const t = task || {};
   const lines = ['【Cabinet 任务上下文】'];
   if (t.title) lines.push('标题：' + t.title);
@@ -42,10 +43,20 @@ export function buildTaskContext(task, session) {
   if (original) lines.push('原始描述：\n' + original);
   const brief = clipContext(t.brief);
   if (brief) lines.push('整理后的需求：\n' + brief);
+  if (context && context.body) {
+    lines.push('当前共识 v' + context.version + '（来源：' + (context.source || 'manual') + '）：\n'
+      + clipContext(context.body));
+  }
   if (!original && !brief && t.note) lines.push('备注：\n' + clipContext(t.note));
 
   lines.push('【以上是任务背景。下面是我这一轮要你做的事】');
   return lines.join('\n');
+}
+
+export function buildContextUpdate(context) {
+  if (!context || !context.body) return '';
+  return '【当前共识更新 v' + context.version + '】\n' + clipContext(context.body)
+    + '\n【以上是更新后的共识。下面是我这一轮要你做的事】';
 }
 
 function timeoutFromEnv() {
@@ -65,7 +76,7 @@ export function createAgentRunner(opts = {}) {
   const timeoutMs = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : timeoutFromEnv();
   const adapters = Array.isArray(opts.adapters) && opts.adapters.length
     ? opts.adapters
-    : [createOpenCodeAdapter()];
+    : [createOpenCodeAdapter(), createCodexAdapter()];
 
   // turnId -> { turnId, sessionId, controller, timedOut, done }
   const running = new Map();
@@ -112,6 +123,20 @@ export function createAgentRunner(opts = {}) {
     })));
   }
 
+  async function listCapabilities() {
+    return Promise.all(adapters.map(async (a) => {
+      if (typeof a.capabilityInfo === 'function') {
+        try { return await a.capabilityInfo(); } catch { /* 降级到 unknown */ }
+      }
+      return {
+        adapter: a.kind,
+        version: '',
+        available: await a.available(),
+        capabilities: { source: 'adapter has no capabilityInfo', unknown: true }
+      };
+    }));
+  }
+
   function ensureDir(dir) {
     try {
       if (!fs.statSync(dir).isDirectory()) throw new Error('不是目录');
@@ -120,7 +145,7 @@ export function createAgentRunner(opts = {}) {
     }
   }
 
-  function start({ sessionId, text }) {
+  function start({ sessionId, text, raw = false }) {
     const session = core.getSession(sessionId);
     if (!session) throw new Error('会话不存在: ' + sessionId);
     const clean = String(text || '').trim();
@@ -130,10 +155,20 @@ export function createAgentRunner(opts = {}) {
     // 首轮（或补丁前创建、还没 seed 的 Session）把任务卡背景拼进 prompt；
     // 之后只发用户这一轮写的内容，避免每轮重复几千字。
     const task = core.getTask(session.task_id);
-    const needsContext = !session.context_seeded_at;
+    if (task && ['paused', 'taken_over'].includes(task.runtime_state)) {
+      throw new Error(task.runtime_state === 'paused'
+        ? '任务已暂停；恢复后再发送'
+        : '任务已由人工接管；恢复运行状态后再发送');
+    }
+    const context = task ? core.getTaskContext(task.id) : null;
+    const contextVersion = context ? Number(context.version || 0) : 0;
+    const needsContext = !raw && !session.context_seeded_at;
+    const contextChanged = !needsContext && contextVersion > Number(session.context_version || 0);
     const prompt = needsContext
-      ? buildTaskContext(task, session) + '\n\n---\n\n' + clean
-      : clean;
+      ? buildTaskContext(task, session, context) + '\n\n---\n\n' + clean
+      : (!raw && contextChanged)
+        ? buildContextUpdate(context) + '\n\n---\n\n' + clean
+        : clean;
 
     const adapter = adapterFor(session.agent);
     if (!adapter) throw new Error('这个 Agent 还没有接入: ' + session.agent);
@@ -173,7 +208,7 @@ export function createAgentRunner(opts = {}) {
     });
 
     let stderrText = '';
-    let contextMarked = !!session.context_seeded_at;
+    let contextMarked = false;
     const onEvent = (ev) => {
       if (streamClosed) return;
       try { stream.write(JSON.stringify(ev) + '\n'); } catch { /* 文件已关，不阻断执行 */ }
@@ -186,9 +221,9 @@ export function createAgentRunner(opts = {}) {
       }
       // step_start 说明 CLI 已经真的开始跑了，这时才敢把「上下文已发」记下来。
       // 早退 / 参数错误时不会到这一步，下一轮还会补。
-      if (!contextMarked && ev && ev.type === 'step_start') {
+      if (!contextMarked && (needsContext || contextChanged) && ev && ev.type === 'step_start') {
         try {
-          core.markContextSeeded(sessionId);
+          core.markContextSeeded(sessionId, contextVersion);
           contextMarked = true;
         } catch { /* 标记失败不影响执行 */ }
       }
@@ -205,7 +240,7 @@ export function createAgentRunner(opts = {}) {
         if (!available) throw new Error('Agent 不可用: ' + session.agent);
 
         const ensured = await adapter.ensureSession({ session });
-        core.bindExternalSession(sessionId, ensured.externalSessionId);
+        if (ensured.externalSessionId) core.bindExternalSession(sessionId, ensured.externalSessionId);
         // 新建的会话这一轮还没落盘，等下一轮再核对；已有会话必须先核对，
         // 防止「会话在 Cabinet、工作目录写 novartis」继续跑。
         if (!ensured.created) {
@@ -238,6 +273,11 @@ export function createAgentRunner(opts = {}) {
           }),
           abortP
         ]);
+        // Codex 的 thread_id 在首轮 thread.started 才出现，跑完再绑定。
+        if (result && result.externalSessionId) {
+          const live = core.getSession(sessionId);
+          if (live && !live.external_session_id) core.bindExternalSession(sessionId, result.externalSessionId);
+        }
       } catch (e) {
         thrown = e;
       } finally {
@@ -273,7 +313,7 @@ export function createAgentRunner(opts = {}) {
         status = 'failed';
         error = 'Agent 退出码 ' + result.exitCode
           + (result.stderr || stderrText ? '：' + tail(result.stderr || stderrText) : '');
-      } else if (result.finalReason === 'stop') {
+      } else if (result.finalReason === 'stop' || result.finalReason === 'completed') {
         status = 'completed';
       } else if (result.finalReason === 'length') {
         status = 'completed';
@@ -299,6 +339,10 @@ export function createAgentRunner(opts = {}) {
           error,
           exitCode: result ? result.exitCode : null
         });
+        // 开发/修订轮产生实际 Diff 时登记为证据；只读审阅通常为空。
+        try {
+          core.captureGitDiff({ taskId: session.task_id, turnId: turn.id, dir: session.working_directory });
+        } catch { /* Diff 采集失败不改变 Turn 终态 */ }
       } finally {
         running.delete(turn.id);
       }
@@ -431,6 +475,7 @@ export function createAgentRunner(opts = {}) {
     interrupt,
     close,
     listAgents,
+    listCapabilities,
     get runningCount() { return running.size; }
   };
 }

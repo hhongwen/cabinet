@@ -65,6 +65,10 @@ export async function openRuntime(opts = {}) {
     if (closed) return;
     closed = true;
     try { started?.server.close(); } catch {}
+    try { started?.stopSummary?.(); } catch {}
+    // 先让查证队列停止接新活、取消在途并等事件落盘，再关 Agent/DB。
+    // 顺序反了会出现：OpenCode 收尾时写已关闭的库，或者留下孤儿子进程。
+    try { await started?.verifyQueue?.close(); } catch {}
     // 先把子进程收掉，再关库：反过来的话，正在跑的 Agent 收尾时会写一个
     // 已经关掉的连接，日志里全是「database is closed」。
     try { await started?.runner?.close(); } catch {}

@@ -172,6 +172,7 @@ const BUTTON_EXEMPT = new Set([
   '.thumb button',      // 缩略图右上角的 ✕，浮在图上
   '.combo-toggle',      // 输入框右侧的箭头，是输入框的一部分
   '.sel-btn',           // 自定义下拉的触发器，有自己的三档尺寸
+  '.nav-link',          // 侧栏导航项使用统一的导航样式
   '.mini-btn',          // 已挂在总则里，这里列上防误报
   '.tag-retry',         // 抽屉里的「未判断·重试」：贴着 tag 行的行内补救入口，
                         // 刻意不长成瓷底按钮，否则会跟正常卡片抢注意力
@@ -287,20 +288,16 @@ const INPUT_POOL = ['.dock textarea', '.dr-foot textarea', '.dr-fields select', 
     r.atRule && /backdrop-filter|prefers-reduced-transparency/i.test(r.atRule)
   );
 
-  const covered = new Set();
-  for (const fb of fallbacks) {
-    for (const one of fb.sel.split(',').map((s) => s.trim())) {
-      if (glassSels.has(one)) { covered.add(one); continue; }
-      for (const g of glassSels) if (one.endsWith(g)) covered.add(g);
-    }
-  }
-
   for (const g of glassSels) {
-    if (covered.has(g)) continue;
-    // 伪元素（如 dialog::backdrop）跟着宿主一起降级，不单独报
-    const host = g.split('::')[0];
-    if (host !== g && covered.has(host)) continue;
-    warn('glass-fallback', `"${g}" 用了 backdrop-filter，但降级查询里没看到它的实色回退`, 0);
+    const matches = fallbacks.filter((r) => r.sel.split(',').some((sel) => sel.trim() === g));
+    const opaque = (r) => /(?:^|[;\s])background(?:-color)?\s*:\s*var\(--solid-/.test(r.body);
+    const unsupported = matches.some((r) => /@supports not/i.test(r.atRule) && opaque(r));
+    const reduced = matches.some((r) => /prefers-reduced-transparency/i.test(r.atRule)
+      && opaque(r) && /-webkit-backdrop-filter\s*:\s*none/.test(r.body)
+      && /(?:^|[;\s])backdrop-filter\s*:\s*none/.test(r.body));
+    if (!unsupported || !reduced) {
+      err('glass-fallback', `"${g}" 需要不支持模糊和降低透明度两种实色回退，含伪元素`, 0);
+    }
   }
 }
 

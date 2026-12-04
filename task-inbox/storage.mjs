@@ -154,7 +154,7 @@ export function openSqlite(file) {
 // ---------- schema ----------
 
 // 版本号存在 meta 里。加字段时：把 SCHEMA_VERSION +1，在 MIGRATIONS 里补一条。
-export const SCHEMA_VERSION = 11;
+export const SCHEMA_VERSION = 23;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (
@@ -172,7 +172,12 @@ CREATE TABLE IF NOT EXISTS projects (
   sort_order    INTEGER NOT NULL DEFAULT 0,   -- 侧栏拖拽顺序，「默认」永远是 0
   default_agent TEXT,                          -- opencode | codex | NULL
   default_model TEXT,                          -- NULL = 用 Agent 默认模型
-  archived_at   TEXT                           -- NULL = 未归档
+  archived_at   TEXT,                          -- NULL = 未归档
+  -- 1B-0：需求查证的显式授权。旧项目默认关闭；配置路径不等于授权。
+  verify_enabled      INTEGER NOT NULL DEFAULT 0,
+  verify_model        TEXT,                     -- NULL = 项目默认/系统默认
+  verify_dirs         TEXT NOT NULL DEFAULT '[]',-- 允许查证的目录（项目源目录的子集）
+  verify_authorized_at TEXT                    -- 最近一次开启/更新的时间
 );
 
 CREATE TABLE IF NOT EXISTS tasks (
@@ -197,6 +202,13 @@ CREATE TABLE IF NOT EXISTS tasks (
   needs_project   INTEGER NOT NULL DEFAULT 0,   -- 1 = 判不出项目，界面上提示手选
   dev_ready       INTEGER NOT NULL DEFAULT 1,   -- 0 = 需求待澄清，不进看板
   dev_gaps        TEXT NOT NULL DEFAULT '[]',   -- JSON array：初判说「还缺这些」
+  dev_ready_source TEXT NOT NULL DEFAULT '',     -- classify | user | verification | ''
+  dev_ready_at    TEXT,
+  verify_blocked  INTEGER NOT NULL DEFAULT 0,    -- 1 = 最新有效查证还有未决业务取舍
+  runtime_state   TEXT NOT NULL DEFAULT 'active', -- active | paused | taken_over
+  runtime_note    TEXT NOT NULL DEFAULT '',
+  runtime_updated_at TEXT,
+  auto_review_session_id TEXT,                   -- 有效 dev Turn 自动送审的固定只读审阅会话
   archived_at     TEXT,                          -- NULL = 未归档
   merged_into     TEXT,                          -- 被合并进的卡片 id（NULL = 没被合并）
   split_state     TEXT,                          -- 预留：拆分状态（本轮不写，恒 NULL）
@@ -264,6 +276,7 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
   model               TEXT,
   status              TEXT NOT NULL DEFAULT 'idle',
   context_seeded_at   TEXT,                          -- 任务上下文已随首轮发送的时间
+  context_version     INTEGER NOT NULL DEFAULT 0,    -- 已发送的 TaskContext 版本
   created_at          TEXT NOT NULL,
   updated_at          TEXT NOT NULL
 );
@@ -280,6 +293,11 @@ CREATE TABLE IF NOT EXISTS session_turns (
   events_file   TEXT,                          -- 相对 dataDir，如 sessions/turn_x.jsonl
   external_ref  TEXT,                          -- 外部 messageID，核对时用来对回这一轮
   exit_code     INTEGER,
+  summary       TEXT NOT NULL DEFAULT '',
+  summary_state TEXT NOT NULL DEFAULT 'off',          -- off | pending | running | done | failed
+  summary_error TEXT NOT NULL DEFAULT '',
+  summary_model TEXT NOT NULL DEFAULT '',
+  summary_at    TEXT,
   started_at    TEXT,
   ended_at      TEXT,
   created_at    TEXT NOT NULL,
@@ -302,14 +320,25 @@ CREATE TABLE IF NOT EXISTS verifications (
   id                TEXT PRIMARY KEY,
   task_id           TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
   requirement_hash  TEXT NOT NULL,
-  state             TEXT NOT NULL DEFAULT 'pending',  -- pending | running | done | partial | failed
+  snapshot_hash     TEXT NOT NULL DEFAULT '',
+  source_hash       TEXT NOT NULL DEFAULT '',
+  authorization_hash TEXT NOT NULL DEFAULT '',
+  authorization     TEXT NOT NULL DEFAULT '{}',
+  requested_by      TEXT NOT NULL DEFAULT 'auto',
+  state             TEXT NOT NULL DEFAULT 'pending',  -- pending | running | done | partial | failed | superseded | cancelled
   findings          TEXT NOT NULL DEFAULT '{}',
+  execution         TEXT NOT NULL DEFAULT '{}',
+  checks            TEXT NOT NULL DEFAULT '{}',
   raw_text          TEXT NOT NULL DEFAULT '',
   error             TEXT NOT NULL DEFAULT '',
   model             TEXT NOT NULL DEFAULT '',
   session_id        TEXT,
   events_file       TEXT,
   snapshot_meta     TEXT NOT NULL DEFAULT '{}',
+  user_decision     TEXT NOT NULL DEFAULT '',        -- proceed | blocked | skip
+  decision_note     TEXT NOT NULL DEFAULT '',
+  decided_at        TEXT,
+  superseded_at     TEXT,
   created_at        TEXT NOT NULL,
   started_at        TEXT,
   finished_at       TEXT
@@ -317,7 +346,177 @@ CREATE TABLE IF NOT EXISTS verifications (
 CREATE INDEX IF NOT EXISTS idx_verifications_task
   ON verifications(task_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_verifications_hash
-  ON verifications(task_id, requirement_hash, created_at DESC);
+  ON verifications(task_id, requirement_hash, snapshot_hash, authorization_hash, created_at DESC);
+
+-- 1B-1：证据对象。来源二选一：Turn 或独立 Verification 运行；不伪造 Turn。
+CREATE TABLE IF NOT EXISTS artifacts (
+  id           TEXT PRIMARY KEY,
+  task_id      TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  source_kind  TEXT NOT NULL,              -- turn | verification | task
+  source_id    TEXT,
+  kind         TEXT NOT NULL,              -- events | diff | log | file | verification
+  path         TEXT NOT NULL,              -- 相对 dataDir
+  sha256       TEXT NOT NULL,
+  bytes        INTEGER NOT NULL DEFAULT 0,
+  media_type   TEXT NOT NULL DEFAULT 'application/octet-stream',
+  check_state  TEXT NOT NULL DEFAULT 'unchecked', -- unchecked | checked | failed
+  check_note   TEXT NOT NULL DEFAULT '',
+  meta         TEXT NOT NULL DEFAULT '{}',        -- 测试命令/退出码/需求版本等结构化证据元数据
+  created_at   TEXT NOT NULL,
+  UNIQUE(source_kind, source_id, kind, path)
+);
+CREATE INDEX IF NOT EXISTS idx_artifacts_task ON artifacts(task_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_artifacts_source ON artifacts(source_kind, source_id);
+
+-- 1B-1：版本化当前共识。旧版本只追加，不更新；expectedVersion 做 CAS。
+CREATE TABLE IF NOT EXISTS task_context (
+  task_id          TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  version          INTEGER NOT NULL,
+  requirement_hash TEXT NOT NULL DEFAULT '',
+  body             TEXT NOT NULL DEFAULT '',
+  structured       TEXT NOT NULL DEFAULT '{}',
+  source           TEXT NOT NULL DEFAULT 'manual',
+  created_at       TEXT NOT NULL,
+  PRIMARY KEY(task_id, version)
+);
+
+-- 1B-2：结构化协作意图与材料预览。协议只记录/预览，不自动执行。
+CREATE TABLE IF NOT EXISTS collaboration_intents (
+  id               TEXT PRIMARY KEY,
+  task_id          TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  session_id       TEXT,
+  turn_id          TEXT,
+  protocol_version INTEGER,
+  outcome          TEXT NOT NULL DEFAULT '',
+  summary          TEXT NOT NULL DEFAULT '',
+  artifact_refs    TEXT NOT NULL DEFAULT '[]',
+  unresolved       TEXT NOT NULL DEFAULT '[]',
+  next_action      TEXT NOT NULL DEFAULT '{}',
+  raw_text         TEXT NOT NULL DEFAULT '',
+  state            TEXT NOT NULL DEFAULT 'invalid',  -- valid | invalid | unknown | absent
+  errors           TEXT NOT NULL DEFAULT '[]',
+  created_at       TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_intents_task ON collaboration_intents(task_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS material_previews (
+  id            TEXT PRIMARY KEY,
+  task_id       TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  role          TEXT NOT NULL,
+  body          TEXT NOT NULL,
+  refs          TEXT NOT NULL DEFAULT '{}',
+  hash          TEXT NOT NULL,
+  created_at    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_materials_task ON material_previews(task_id, created_at DESC);
+
+-- 1B-2 C1：Adapter 能力登记与版本化角色 Prompt
+CREATE TABLE IF NOT EXISTS agent_capabilities (
+  id            TEXT PRIMARY KEY,
+  adapter       TEXT NOT NULL,
+  version       TEXT NOT NULL DEFAULT '',
+  available     INTEGER NOT NULL DEFAULT 0,
+  capabilities  TEXT NOT NULL DEFAULT '{}',
+  source        TEXT NOT NULL DEFAULT 'probe',
+  checked_at    TEXT NOT NULL,
+  created_at    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_capabilities_adapter ON agent_capabilities(adapter, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS role_prompts (
+  role          TEXT NOT NULL,
+  version       INTEGER NOT NULL,
+  prompt        TEXT NOT NULL,
+  source        TEXT NOT NULL DEFAULT 'default',
+  created_at    TEXT NOT NULL,
+  PRIMARY KEY(role, version)
+);
+
+-- 1C-1：固定材料交接。正文与 refs 固定，投递状态单独更新。
+CREATE TABLE IF NOT EXISTS handoffs (
+  id                TEXT PRIMARY KEY,
+  task_id           TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  role              TEXT NOT NULL,
+  target_session_id TEXT NOT NULL,
+  target_agent      TEXT NOT NULL DEFAULT '',
+  material_hash     TEXT NOT NULL,
+  body              TEXT NOT NULL,
+  refs              TEXT NOT NULL DEFAULT '{}',
+  idempotency_key   TEXT NOT NULL UNIQUE,
+  status            TEXT NOT NULL DEFAULT 'created',
+  turn_id           TEXT,
+  external_ref      TEXT,
+  receipt           TEXT NOT NULL DEFAULT '',
+  error             TEXT NOT NULL DEFAULT '',
+  created_at        TEXT NOT NULL,
+  updated_at        TEXT NOT NULL,
+  delivered_at      TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_handoffs_task ON handoffs(task_id, created_at DESC);
+
+-- 1C-2：人工决策卡。确认后回到指定 Session，并生成固定 Handoff。
+CREATE TABLE IF NOT EXISTS decisions (
+  id                TEXT PRIMARY KEY,
+  task_id           TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  question          TEXT NOT NULL,
+  options           TEXT NOT NULL DEFAULT '[]',
+  evidence          TEXT NOT NULL DEFAULT '{}',
+  recommendation    TEXT NOT NULL DEFAULT '',
+  context_version   INTEGER NOT NULL DEFAULT 0,
+  requirement_hash  TEXT NOT NULL DEFAULT '',
+  target_session_id TEXT,
+  status            TEXT NOT NULL DEFAULT 'pending',
+  selected_option_id TEXT,
+  decision_note     TEXT NOT NULL DEFAULT '',
+  handoff_id        TEXT,
+  created_at        TEXT NOT NULL,
+  updated_at        TEXT NOT NULL,
+  decided_at        TEXT,
+  superseded_at     TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_decisions_task ON decisions(task_id, created_at DESC);
+
+-- 2A：受控审理的授权与确定性检查记录
+CREATE TABLE IF NOT EXISTS review_policies (
+  id              TEXT PRIMARY KEY,
+  task_id         TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  version         INTEGER NOT NULL DEFAULT 1,
+  auto_close      INTEGER NOT NULL DEFAULT 0,
+  max_rounds      INTEGER NOT NULL DEFAULT 1,
+  max_minutes     INTEGER NOT NULL DEFAULT 120,
+  max_cost        REAL,
+  require_diff    INTEGER NOT NULL DEFAULT 1,
+  require_test    INTEGER NOT NULL DEFAULT 1,
+  acceptance      TEXT NOT NULL DEFAULT '',
+  allowed_actions TEXT NOT NULL DEFAULT '[]',
+  revoked_at      TEXT,
+  created_at      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_review_policies_task ON review_policies(task_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS review_cases (
+  id               TEXT PRIMARY KEY,
+  task_id          TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  policy_id        TEXT,
+  policy_version   INTEGER NOT NULL DEFAULT 0,
+  requirement_hash TEXT NOT NULL DEFAULT '',
+  context_version  INTEGER NOT NULL DEFAULT 0,
+  status           TEXT NOT NULL DEFAULT 'waiting_decision',
+  checks           TEXT NOT NULL DEFAULT '{}',
+  evidence_ids     TEXT NOT NULL DEFAULT '[]',
+  acceptance       TEXT NOT NULL DEFAULT '',
+  decision         TEXT NOT NULL DEFAULT '',
+  reason           TEXT NOT NULL DEFAULT '',
+  usage            TEXT NOT NULL DEFAULT '{}',
+  reported         INTEGER NOT NULL DEFAULT 0,
+  report_note      TEXT NOT NULL DEFAULT '',
+  rounds           INTEGER NOT NULL DEFAULT 0,
+  started_at       TEXT,
+  closed_at        TEXT,
+  created_at       TEXT NOT NULL,
+  updated_at       TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_review_cases_task ON review_cases(task_id, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS settings (
   key   TEXT PRIMARY KEY,
@@ -512,6 +711,7 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
   model               TEXT,
   status              TEXT NOT NULL DEFAULT 'idle',
   context_seeded_at   TEXT,                          -- 任务上下文已随首轮发送的时间
+  context_version     INTEGER NOT NULL DEFAULT 0,    -- 已发送的 TaskContext 版本
   created_at          TEXT NOT NULL,
   updated_at          TEXT NOT NULL
 );
@@ -525,6 +725,11 @@ CREATE TABLE IF NOT EXISTS session_turns (
   events_file   TEXT,
   external_ref  TEXT,
   exit_code     INTEGER,
+  summary       TEXT NOT NULL DEFAULT '',
+  summary_state TEXT NOT NULL DEFAULT 'off',          -- off | pending | running | done | failed
+  summary_error TEXT NOT NULL DEFAULT '',
+  summary_model TEXT NOT NULL DEFAULT '',
+  summary_at    TEXT,
   started_at    TEXT,
   ended_at      TEXT,
   created_at    TEXT NOT NULL,
@@ -580,6 +785,275 @@ CREATE INDEX IF NOT EXISTS idx_verifications_task
   ON verifications(task_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_verifications_hash
   ON verifications(task_id, requirement_hash, created_at DESC);`);
+  },
+
+  // v11 → v12：1B-0 查证门禁
+  //
+  // 授权：项目显式 opt-in，记录允许目录/模型与授权时间。
+  // 版本：需求 hash + 快照 hash + 来源 hash + 授权 hash 同时匹配才复用。
+  // 证据：执行状态、引用核验结果、用户决定与 superseded 全部留痕。
+  11: (db) => {
+    const addColumn = (table, column, ddl) => {
+      const cols = db.all('PRAGMA table_info(' + table + ')').map((c) => c.name);
+      if (!cols.includes(column)) db.exec('ALTER TABLE ' + table + ' ADD COLUMN ' + ddl);
+    };
+    addColumn('projects', 'verify_enabled', 'verify_enabled INTEGER NOT NULL DEFAULT 0');
+    addColumn('projects', 'verify_model', 'verify_model TEXT');
+    addColumn('projects', 'verify_dirs', "verify_dirs TEXT NOT NULL DEFAULT '[]'");
+    addColumn('projects', 'verify_authorized_at', 'verify_authorized_at TEXT');
+    addColumn('tasks', 'dev_ready_source', "dev_ready_source TEXT NOT NULL DEFAULT ''");
+    addColumn('tasks', 'dev_ready_at', 'dev_ready_at TEXT');
+    addColumn('tasks', 'verify_blocked', 'verify_blocked INTEGER NOT NULL DEFAULT 0');
+
+    addColumn('verifications', 'snapshot_hash', "snapshot_hash TEXT NOT NULL DEFAULT ''");
+    addColumn('verifications', 'source_hash', "source_hash TEXT NOT NULL DEFAULT ''");
+    addColumn('verifications', 'authorization_hash', "authorization_hash TEXT NOT NULL DEFAULT ''");
+    addColumn('verifications', 'authorization', "authorization TEXT NOT NULL DEFAULT '{}'");
+    addColumn('verifications', 'requested_by', "requested_by TEXT NOT NULL DEFAULT 'auto'");
+    addColumn('verifications', 'execution', "execution TEXT NOT NULL DEFAULT '{}'");
+    addColumn('verifications', 'checks', "checks TEXT NOT NULL DEFAULT '{}'");
+    addColumn('verifications', 'user_decision', "user_decision TEXT NOT NULL DEFAULT ''");
+    addColumn('verifications', 'decision_note', "decision_note TEXT NOT NULL DEFAULT ''");
+    addColumn('verifications', 'decided_at', 'decided_at TEXT');
+    addColumn('verifications', 'superseded_at', 'superseded_at TEXT');
+
+    db.exec('DROP INDEX IF EXISTS idx_verifications_hash');
+    db.exec(`CREATE INDEX IF NOT EXISTS idx_verifications_hash
+      ON verifications(task_id, requirement_hash, snapshot_hash, authorization_hash, created_at DESC)`);
+  },
+
+  // v12 → v13：1B-1 证据对象与版本化共识
+  //
+  // Artifact 来源二选一（Turn 或 Verification），实际内容落文件、库里只存
+  // 相对路径/hash/大小；TaskContext 旧版本只追加，CAS 用 expectedVersion。
+  12: (db) => {
+    db.exec(`
+CREATE TABLE IF NOT EXISTS artifacts (
+  id           TEXT PRIMARY KEY,
+  task_id      TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  source_kind  TEXT NOT NULL,
+  source_id    TEXT,
+  kind         TEXT NOT NULL,
+  path         TEXT NOT NULL,
+  sha256       TEXT NOT NULL,
+  bytes        INTEGER NOT NULL DEFAULT 0,
+  media_type   TEXT NOT NULL DEFAULT 'application/octet-stream',
+  check_state  TEXT NOT NULL DEFAULT 'unchecked',
+  check_note   TEXT NOT NULL DEFAULT '',
+  meta         TEXT NOT NULL DEFAULT '{}',
+  created_at   TEXT NOT NULL,
+  UNIQUE(source_kind, source_id, kind, path)
+);
+CREATE INDEX IF NOT EXISTS idx_artifacts_task ON artifacts(task_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_artifacts_source ON artifacts(source_kind, source_id);
+CREATE TABLE IF NOT EXISTS task_context (
+  task_id          TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  version          INTEGER NOT NULL,
+  requirement_hash TEXT NOT NULL DEFAULT '',
+  body             TEXT NOT NULL DEFAULT '',
+  structured       TEXT NOT NULL DEFAULT '{}',
+  source           TEXT NOT NULL DEFAULT 'manual',
+  created_at       TEXT NOT NULL,
+  PRIMARY KEY(task_id, version)
+);`);
+  },
+
+  // v13 → v14：Turn 摘要 + 已发送 TaskContext 版本
+  13: (db) => {
+    const addColumn = (table, column, ddl) => {
+      const cols = db.all('PRAGMA table_info(' + table + ')').map((c) => c.name);
+      if (!cols.includes(column)) db.exec('ALTER TABLE ' + table + ' ADD COLUMN ' + ddl);
+    };
+    addColumn('agent_sessions', 'context_version', 'context_version INTEGER NOT NULL DEFAULT 0');
+    addColumn('session_turns', 'summary', "summary TEXT NOT NULL DEFAULT ''");
+    addColumn('session_turns', 'summary_state', "summary_state TEXT NOT NULL DEFAULT 'off'");
+    addColumn('session_turns', 'summary_error', "summary_error TEXT NOT NULL DEFAULT ''");
+    addColumn('session_turns', 'summary_model', "summary_model TEXT NOT NULL DEFAULT ''");
+    addColumn('session_turns', 'summary_at', 'summary_at TEXT');
+  },
+
+  // v14 → v15：1B-2 协作意图与材料预览
+  14: (db) => {
+    db.exec(`
+CREATE TABLE IF NOT EXISTS collaboration_intents (
+  id               TEXT PRIMARY KEY,
+  task_id          TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  session_id       TEXT,
+  turn_id          TEXT,
+  protocol_version INTEGER,
+  outcome          TEXT NOT NULL DEFAULT '',
+  summary          TEXT NOT NULL DEFAULT '',
+  artifact_refs    TEXT NOT NULL DEFAULT '[]',
+  unresolved       TEXT NOT NULL DEFAULT '[]',
+  next_action      TEXT NOT NULL DEFAULT '{}',
+  raw_text         TEXT NOT NULL DEFAULT '',
+  state            TEXT NOT NULL DEFAULT 'invalid',
+  errors           TEXT NOT NULL DEFAULT '[]',
+  created_at       TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_intents_task ON collaboration_intents(task_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS material_previews (
+  id            TEXT PRIMARY KEY,
+  task_id       TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  role          TEXT NOT NULL,
+  body          TEXT NOT NULL,
+  refs          TEXT NOT NULL DEFAULT '{}',
+  hash          TEXT NOT NULL,
+  created_at    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_materials_task ON material_previews(task_id, created_at DESC);`);
+  },
+
+  // v15 → v16：1B-2 C1 能力登记与版本化角色 Prompt
+  15: (db) => {
+    db.exec(`
+CREATE TABLE IF NOT EXISTS agent_capabilities (
+  id            TEXT PRIMARY KEY,
+  adapter       TEXT NOT NULL,
+  version       TEXT NOT NULL DEFAULT '',
+  available     INTEGER NOT NULL DEFAULT 0,
+  capabilities  TEXT NOT NULL DEFAULT '{}',
+  source        TEXT NOT NULL DEFAULT 'probe',
+  checked_at    TEXT NOT NULL,
+  created_at    TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_capabilities_adapter ON agent_capabilities(adapter, created_at DESC);
+CREATE TABLE IF NOT EXISTS role_prompts (
+  role          TEXT NOT NULL,
+  version       INTEGER NOT NULL,
+  prompt        TEXT NOT NULL,
+  source        TEXT NOT NULL DEFAULT 'default',
+  created_at    TEXT NOT NULL,
+  PRIMARY KEY(role, version)
+);`);
+  },
+
+  // v16 → v17：1C-1 固定材料交接
+  16: (db) => {
+    db.exec(`
+CREATE TABLE IF NOT EXISTS handoffs (
+  id                TEXT PRIMARY KEY,
+  task_id           TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  role              TEXT NOT NULL,
+  target_session_id TEXT NOT NULL,
+  target_agent      TEXT NOT NULL DEFAULT '',
+  material_hash     TEXT NOT NULL,
+  body              TEXT NOT NULL,
+  refs              TEXT NOT NULL DEFAULT '{}',
+  idempotency_key   TEXT NOT NULL UNIQUE,
+  status            TEXT NOT NULL DEFAULT 'created',
+  turn_id           TEXT,
+  external_ref      TEXT,
+  receipt           TEXT NOT NULL DEFAULT '',
+  error             TEXT NOT NULL DEFAULT '',
+  created_at        TEXT NOT NULL,
+  updated_at        TEXT NOT NULL,
+  delivered_at      TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_handoffs_task ON handoffs(task_id, created_at DESC);`);
+  },
+
+  // v17 → v18：H4 崩溃窗口 turn_id（旧 v17 表可能没有该列）
+  17: (db) => {
+    const cols = db.all('PRAGMA table_info(handoffs)').map((c) => c.name);
+    if (!cols.includes('turn_id')) db.exec('ALTER TABLE handoffs ADD COLUMN turn_id TEXT');
+  },
+
+  // v18 → v19：1C-2 人工决策卡
+  18: (db) => {
+    db.exec(`
+CREATE TABLE IF NOT EXISTS decisions (
+  id                TEXT PRIMARY KEY,
+  task_id           TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  question          TEXT NOT NULL,
+  options           TEXT NOT NULL DEFAULT '[]',
+  evidence          TEXT NOT NULL DEFAULT '{}',
+  recommendation    TEXT NOT NULL DEFAULT '',
+  context_version   INTEGER NOT NULL DEFAULT 0,
+  requirement_hash  TEXT NOT NULL DEFAULT '',
+  target_session_id TEXT,
+  status            TEXT NOT NULL DEFAULT 'pending',
+  selected_option_id TEXT,
+  decision_note     TEXT NOT NULL DEFAULT '',
+  handoff_id        TEXT,
+  created_at        TEXT NOT NULL,
+  updated_at        TEXT NOT NULL,
+  decided_at        TEXT,
+  superseded_at     TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_decisions_task ON decisions(task_id, created_at DESC);`);
+  },
+
+  // v19 → v20：2A 受控审理授权与案例
+  19: (db) => {
+    db.exec(`
+CREATE TABLE IF NOT EXISTS review_policies (
+  id              TEXT PRIMARY KEY,
+  task_id         TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  version         INTEGER NOT NULL DEFAULT 1,
+  auto_close      INTEGER NOT NULL DEFAULT 0,
+  max_rounds      INTEGER NOT NULL DEFAULT 1,
+  max_minutes     INTEGER NOT NULL DEFAULT 120,
+  max_cost        REAL,
+  require_diff    INTEGER NOT NULL DEFAULT 1,
+  require_test    INTEGER NOT NULL DEFAULT 1,
+  acceptance      TEXT NOT NULL DEFAULT '',
+  allowed_actions TEXT NOT NULL DEFAULT '[]',
+  revoked_at      TEXT,
+  created_at      TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_review_policies_task ON review_policies(task_id, created_at DESC);
+CREATE TABLE IF NOT EXISTS review_cases (
+  id               TEXT PRIMARY KEY,
+  task_id          TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  policy_id        TEXT,
+  policy_version   INTEGER NOT NULL DEFAULT 0,
+  requirement_hash TEXT NOT NULL DEFAULT '',
+  context_version  INTEGER NOT NULL DEFAULT 0,
+  status           TEXT NOT NULL DEFAULT 'waiting_decision',
+  checks           TEXT NOT NULL DEFAULT '{}',
+  evidence_ids     TEXT NOT NULL DEFAULT '[]',
+  acceptance       TEXT NOT NULL DEFAULT '',
+  decision         TEXT NOT NULL DEFAULT '',
+  reason           TEXT NOT NULL DEFAULT '',
+  usage            TEXT NOT NULL DEFAULT '{}',
+  reported         INTEGER NOT NULL DEFAULT 0,
+  report_note      TEXT NOT NULL DEFAULT '',
+  rounds           INTEGER NOT NULL DEFAULT 0,
+  started_at       TEXT,
+  closed_at        TEXT,
+  created_at       TEXT NOT NULL,
+  updated_at       TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_review_cases_task ON review_cases(task_id, created_at DESC);`);
+  },
+
+  // v20 → v21：2B 全局待决定与任务接管/暂停
+  20: (db) => {
+    const addColumn = (table, column, ddl) => {
+      const cols = db.all('PRAGMA table_info(' + table + ')').map((c) => c.name);
+      if (!cols.includes(column)) db.exec('ALTER TABLE ' + table + ' ADD COLUMN ' + ddl);
+    };
+    addColumn('tasks', 'runtime_state', "runtime_state TEXT NOT NULL DEFAULT 'active'");
+    addColumn('tasks', 'runtime_note', "runtime_note TEXT NOT NULL DEFAULT ''");
+    addColumn('tasks', 'runtime_updated_at', 'runtime_updated_at TEXT');
+    addColumn('review_cases', 'usage', "usage TEXT NOT NULL DEFAULT '{}'");
+    addColumn('review_cases', 'reported', 'reported INTEGER NOT NULL DEFAULT 0');
+    addColumn('review_cases', 'report_note', "report_note TEXT NOT NULL DEFAULT ''");
+  },
+
+  // v21 → v22：证据结构化元数据（测试命令/退出码/需求版本）
+  21: (db) => {
+    const cols = db.all('PRAGMA table_info(artifacts)').map((c) => c.name);
+    if (!cols.includes('meta')) db.exec("ALTER TABLE artifacts ADD COLUMN meta TEXT NOT NULL DEFAULT '{}'");
+  },
+
+  // v22 → v23：任务固定自动送审会话
+  22: (db) => {
+    const cols = db.all('PRAGMA table_info(tasks)').map((c) => c.name);
+    if (!cols.includes('auto_review_session_id')) {
+      db.exec('ALTER TABLE tasks ADD COLUMN auto_review_session_id TEXT');
+    }
   }
 };
 
