@@ -46,13 +46,16 @@ export function summarizeCodex(events, exitCode) {
 }
 
 function killTree(child) {
-  if (!child || child.killed) return;
+  if (!child?.pid) return;
   if (process.platform === 'win32' && child.pid) {
     try { spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }); } catch { /* gone */ }
     return;
   }
-  try { child.kill('SIGTERM'); } catch { /* gone */ }
-  const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch { /* gone */ } }, 2000);
+  const kill = (signal) => {
+    try { process.kill(-child.pid, signal); } catch { /* process group gone */ }
+  };
+  kill('SIGTERM');
+  const timer = setTimeout(() => kill('SIGKILL'), 2000);
   if (timer.unref) timer.unref();
 }
 
@@ -60,6 +63,7 @@ export function createCodexAdapter(opts = {}) {
   const command = opts.command || (process.platform === 'win32' ? 'codex.cmd' : 'codex');
   const baseArgs = opts.args || [];
   const env = opts.env || process.env;
+  const exitGraceMs = opts.exitGraceMs ?? 5000;
 
   async function available() {
     try {
@@ -117,6 +121,7 @@ export function createCodexAdapter(opts = {}) {
       ...baseArgs,
       'exec', '--json',
       '-s', readOnly ? 'read-only' : 'workspace-write',
+      ...(session.read_only ? ['-c', 'approval_policy="never"'] : []),
       '-C', session.working_directory,
       '--skip-git-repo-check',
       '-o', lastFile
@@ -130,24 +135,37 @@ export function createCodexAdapter(opts = {}) {
     const child = spawn(command, args, {
       cwd: session.working_directory,
       env: { ...env, PWD: session.working_directory },
+      detached: process.platform !== 'win32',
       windowsHide: true,
       shell: process.platform === 'win32',
       stdio: ['pipe', 'pipe', 'pipe']
     });
 
-    let out = '';
     let err = '';
     const events = [];
     let buf = '';
+    let exitTimer;
+    let completedBeforeCleanup = false;
     const flush = (line) => {
       const e = parseCodexEventLine(line);
       if (!e) return;
       events.push(e);
       if (typeof onEvent === 'function') onEvent({ type: e.type, ...e, raw: line });
+      if (e.type === 'turn.completed' && !exitTimer) {
+        exitTimer = setTimeout(() => {
+          const terminal = summarizeCodex(events, null);
+          if (signal?.aborted || terminal.status !== 'completed' || !terminal.resultText || !terminal.externalSessionId) return;
+          // 有模型终态和正文，但 CLI 可能卡在 MCP 等进程退出清理阶段。
+          completedBeforeCleanup = true;
+          killTree(child);
+          child.stdout.destroy();
+          child.stderr.destroy();
+        }, exitGraceMs);
+      }
     };
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk) => {
-      out += chunk; buf += chunk;
+      buf += chunk;
       let i;
       while ((i = buf.indexOf('\n')) >= 0) { flush(buf.slice(0, i)); buf = buf.slice(i + 1); }
     });
@@ -169,10 +187,11 @@ export function createCodexAdapter(opts = {}) {
       child.on('error', reject);
       child.on('close', (c) => { if (buf.trim()) flush(buf); resolve(c); });
     });
+    clearTimeout(exitTimer);
     if (signal) signal.removeEventListener('abort', onAbort);
     let last = '';
     try { last = fs.readFileSync(lastFile, 'utf8').trim(); } catch { /* no output file */ }
-    const sum = summarizeCodex(events, code);
+    const sum = summarizeCodex(events, completedBeforeCleanup ? null : code);
     if (!sum.resultText && last) sum.resultText = last;
     try { fs.unlinkSync(lastFile); } catch { /* temp */ }
     return {
@@ -180,6 +199,7 @@ export function createCodexAdapter(opts = {}) {
       resultText: sum.resultText,
       exitCode: code === null ? null : Number(code),
       finalReason: sum.finalReason,
+      completedBeforeCleanup: completedBeforeCleanup && sum.status === 'completed',
       status: sum.status,
       stderr: err,
       aborted

@@ -4,7 +4,9 @@
 // 规则不通过时只创建待决策/阻塞案例，不调用 LLM、不自动推进、不扩大范围。
 
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import { requirementHash } from './verification.mjs';
+import { matchesDiffVersion, readWorkspaceVersion } from './project-tests.mjs';
 
 export const REVIEW_STATUSES = ['waiting_decision', 'running', 'closed', 'blocked', 'paused', 'cancelled'];
 
@@ -12,10 +14,22 @@ function check(name, ok, reason = '') {
   return { name, ok: !!ok, reason: String(reason || '') };
 }
 
-export function evaluateReview({ task, policy, context, artifacts = [], rounds = 0, now = Date.now(), requirementHash: reqHash = '' } = {}) {
+function isCurrentDiff(artifact, context, reqHash) {
+  return artifact.kind === 'diff' && artifact.check_state === 'checked'
+    && (!context || Date.parse(artifact.created_at) >= Date.parse(context.created_at))
+    && (artifact.meta?.context_version == null || artifact.meta.context_version === (context?.version || 0))
+    && (!artifact.meta?.requirement_hash || !reqHash || artifact.meta.requirement_hash === reqHash);
+}
+
+export function evaluateReview({ task, policy, context, artifacts = [], rounds = 0, now = Date.now(),
+  requirementHash: reqHash = '', currentWorkspace, project, acceptanceChecks = {} } = {}) {
   const checks = [];
   const active = task && !task.archived_at && !task.merged_into;
   checks.push(check('task', active, active ? '' : '任务已归档或被合并'));
+  if (task?.blocked) checks.push(check('completion:dependencies', false, '还有前置任务未完成'));
+  if (task?.has_children && task.subtree?.done !== task.subtree?.total) {
+    checks.push(check('completion:children', false, '还有子项未完成'));
+  }
   const runtimeActive = String(task && task.runtime_state || 'active') === 'active';
   checks.push(check('runtime', runtimeActive, runtimeActive ? '' : '任务已暂停或人工接管'));
   checks.push(check('authorization', !!(policy && !policy.revoked_at),
@@ -32,23 +46,54 @@ export function evaluateReview({ task, policy, context, artifacts = [], rounds =
   const ctxAt = context ? Date.parse(context.created_at) : 0;
   const currentArtifacts = (artifacts || []).filter((a) =>
     !ctxAt || (Date.parse(a.created_at) >= ctxAt));
-  const diffs = currentArtifacts.filter((a) =>
-    a.kind === 'diff' && a.check_state === 'checked');
+  const acceptanceEvidence = [];
+  for (const item of policy?.acceptance_items || []) {
+    const confirmation = acceptanceChecks[item.id];
+    const evidence = confirmation?.mode === 'evidence' && currentArtifacts.find(a =>
+      a.id === confirmation.artifact_id && a.sha256 === confirmation.artifact_sha256 && a.check_state === 'checked');
+    if (evidence) acceptanceEvidence.push(evidence.id);
+    const covered = confirmation?.mode === 'manual' || !!evidence;
+    checks.push(check('acceptance:' + item.id, covered, covered ? '' : '待验收：' + item.text));
+  }
+  const diffs = currentArtifacts.filter(a => isCurrentDiff(a, context, reqHash));
   const latestDiff = diffs[0] || null; // listArtifacts 按时间倒序
-  const tests = currentArtifacts.filter((a) => {
-    if (!['test', 'log'].includes(a.kind)) return false;
-    if (!a.meta || Number(a.meta.exitCode) !== 0 || !String(a.meta.command || '').trim()) return false;
-    // 测试必须针对当前最新这份 Diff；出现更新的 Diff 后旧测试不能结案。
-    return !!latestDiff
-      && String(a.meta.diff_id || '') === latestDiff.id
-      && String(a.meta.diff_sha256 || '') === latestDiff.sha256;
+  const requireCabinetTest = policy?.require_cabinet_test === true;
+  const command = project?.test_command || '';
+  const recordedTests = currentArtifacts.filter(a =>
+    ['test', 'log'].includes(a.kind) && String(a.meta?.command || '').trim());
+  const boundTests = latestDiff ? recordedTests.filter(a =>
+    a.meta.diff_id === latestDiff.id && a.meta.diff_sha256 === latestDiff.sha256) : [];
+  const currentTests = boundTests.filter(a => {
+    if (a.meta.test_origin !== 'cabinet') return !requireCabinetTest;
+    return !!command && a.meta.command === command && a.meta.execution?.project_id === project.id;
   });
+  const latestByCommand = new Map();
+  for (const test of currentTests) {
+    const key = String(test.meta.command).trim();
+    if (!latestByCommand.has(key)) latestByCommand.set(key, test);
+  }
+  const tests = [...latestByCommand.values()].filter(a =>
+    (a.meta.exitCode === 0 || a.meta.exitCode === '0')
+    && (a.meta.test_origin !== 'cabinet' || (latestDiff?.meta?.after_worktree
+      && a.meta.execution?.status === 'finished'
+      && matchesDiffVersion(a.meta.execution, latestDiff))));
   const requireDiff = !policy || policy.require_diff !== false;
-  const requireTest = !policy || policy.require_test !== false;
+  const requireTest = requireCabinetTest || !policy || policy.require_test !== false;
   checks.push(check('evidence:diff', !requireDiff || diffs.length > 0,
     requireDiff && !diffs.length ? '缺少当前版本的已核验 Diff 证据' : ''));
-  checks.push(check('evidence:test', !requireTest || tests.length > 0,
-    requireTest && !tests.length ? '缺少绑定当前 Diff、带命令且 exitCode=0 的测试证据' : ''));
+  if (latestDiff?.meta?.after_worktree && (requireDiff || requireTest)) {
+    const same = currentWorkspace && matchesDiffVersion(currentWorkspace, latestDiff);
+    checks.push(check('evidence:workspace', same, same ? '' : '工作区版本已变化或无法核对。请重新登记变更并执行测试。'));
+  }
+  let testReason = '';
+  if (requireTest && !tests.length) {
+    testReason = '缺少绑定当前 Diff、带命令且 exitCode=0 的测试证据';
+    if (currentTests.length) testReason = '当前 Diff 的测试未通过或未覆盖当前版本。请重跑测试。';
+    else if (requireCabinetTest) testReason = '缺少由 Cabinet 执行、针对当前版本并通过的项目测试。';
+    else if (boundTests.length) testReason = '当前 Diff 的 Cabinet 测试与项目现有配置不一致。请重跑项目测试或登记实际测试结果。';
+    else if (latestDiff && recordedTests.length) testReason = '已有测试未绑定最新 Diff。请对最新改动重跑测试。';
+  }
+  checks.push(check('evidence:test', !requireTest || tests.length > 0, testReason));
   if (reqHash && context && context.requirement_hash
     && context.requirement_hash !== reqHash) {
     checks.push(check('requirement', false, '当前共识不是这个需求版本'));
@@ -63,26 +108,113 @@ export function evaluateReview({ task, policy, context, artifacts = [], rounds =
     now - started > maxMinutes * 60000 ? '超出审理时间预算' : ''));
 
   const ok = checks.every((c) => c.ok);
-  return { ok, checks, acceptance, evidenceIds: [...diffs, ...tests].map((a) => a.id) };
+  return { ok, checks, acceptance, hasCurrentDiff: !!latestDiff,
+    evidenceIds: [...new Set([...diffs, ...tests].map(a => a.id).concat(acceptanceEvidence))] };
+}
+
+function reviewInputs(core, task, context = core.getTaskContext(task.id)) {
+  const project = task.project_id ? core.getProject(task.project_id) : core.findProject(task.project);
+  const artifacts = core.listArtifacts(task.id, { limit: 200 });
+  const reqHash = project ? requirementHash(task, project, {
+    filesDir: core.filesDir, imagesDir: core.imagesDir
+  }) : '';
+  const latest = artifacts.find(a => isCurrentDiff(a, context, reqHash));
+  let currentWorkspace;
+  if (latest?.meta?.workspace) {
+    try { currentWorkspace = readWorkspaceVersion(latest.meta.workspace); }
+    catch { /* 规则会明确提示无法核对 */ }
+  }
+  return { task, context, artifacts, currentWorkspace, project, requirementHash: reqHash };
+}
+
+function inspectApproval(core, inputs, review, policy) {
+  const hash = inputs.requirementHash;
+  let conflict = '';
+  if ((inputs.context?.version || 0) !== review.context_version) conflict = '共识版本已变化';
+  else if (hash && review.requirement_hash && hash !== review.requirement_hash) conflict = '需求版本已变化';
+  const evidenceIds = new Set(Object.values(review.acceptance_checks || {})
+    .filter(item => item.mode === 'evidence').map(item => item.artifact_id));
+  const artifacts = inputs.artifacts.filter(artifact => {
+    if (!evidenceIds.has(artifact.id)) return true;
+    try { readAcceptanceEvidence(core, review, artifact.id, inputs.context); return true; }
+    catch { return false; }
+  });
+  const evaluation = evaluateReview({
+    ...inputs, artifacts, policy, acceptanceChecks: review.acceptance_checks,
+    rounds: Math.max(0, Number(review.rounds || 1) - 1)
+  });
+  if ((review.evidence_ids || []).some(id => !artifacts.some(a => a.id === id && a.check_state === 'checked'))) {
+    evaluation.checks.push(check('evidence:record', false, '审理引用的证据已不存在或未核验'));
+  }
+  const checks = Object.fromEntries(evaluation.checks.map(c => [c.name, c]));
+  return {
+    ok: !conflict && evaluation.checks.every(c => c.ok), conflict, checks,
+    hasCurrentDiff: evaluation.hasCurrentDiff, evidenceIds: evaluation.evidenceIds
+  };
+}
+
+export function reviewReadiness(core, task, cases, policies) {
+  const active = cases.filter(r => ['waiting_decision', 'blocked', 'paused'].includes(r.status));
+  if (!active.length) return {};
+  const inputs = reviewInputs(core, task);
+  return Object.fromEntries(active.map(r => {
+    const policy = r.policy_id ? policies.find(p => p.id === r.policy_id) : policies[0];
+    return [r.id, inspectApproval(core, inputs, r, policy)];
+  }));
+}
+
+function readAcceptanceEvidence(core, review, artifactId, context) {
+  const artifact = core.getArtifact(artifactId);
+  const current = artifact && artifact.task_id === review.task_id && artifact.check_state === 'checked'
+    && (!context || Date.parse(artifact.created_at) >= Date.parse(context.created_at));
+  if (!current) throw new Error('请选择当前共识下本任务的已核验证据');
+  const actual = crypto.createHash('sha256').update(fs.readFileSync(core.artifactPath(artifact.id))).digest('hex');
+  if (actual !== artifact.sha256) throw new Error('验收证据内容已变化');
+  return artifact;
+}
+
+export function setReviewAcceptance(core, id, { itemId, artifactId, mode, note = '' } = {}) {
+  const review = core.getReviewCase(id);
+  if (!review || !['waiting_decision', 'blocked'].includes(review.status)) throw new Error('当前审理不能更新验收项');
+  const policy = core.listReviewPolicies(review.task_id).find(p => p.id === review.policy_id);
+  if (!policy || policy.revoked_at || !policy.acceptance_items.some(item => item.id === itemId)) {
+    throw new Error('验收项不存在或授权已撤销');
+  }
+  const task = core.getTask(review.task_id);
+  if (!task || task.status === 'done' || task.runtime_state !== 'active') throw new Error('任务当前不能验收');
+  const inputs = reviewInputs(core, task);
+  if ((inputs.context?.version || 0) !== review.context_version
+    || (inputs.requirementHash && review.requirement_hash !== inputs.requirementHash)) {
+    throw new Error('审理依据已变化，请重新审理');
+  }
+  const coverage = { ...review.acceptance_checks };
+  if (mode === 'clear') delete coverage[itemId];
+  else if (mode === 'manual' || mode === 'evidence') {
+    const evidence = mode === 'evidence' ? readAcceptanceEvidence(core, review, artifactId, inputs.context) : null;
+    coverage[itemId] = { mode, note: String(note || '').slice(0, 1000), confirmed_at: new Date().toISOString(),
+      ...(evidence ? { artifact_id: evidence.id, artifact_sha256: evidence.sha256 } : {}) };
+  } else throw new Error('请选择验收方式');
+  const updated = core.updateReviewCase(id, { acceptanceChecks: coverage });
+  if (mode !== 'clear' && policy.auto_close && !review.usage?.autopilot && inspectApproval(core, inputs, updated, policy).ok) {
+    return decideReview(core, id, { decision: 'approve', note: '逐项验收与审理规则已通过' });
+  }
+  return updated;
 }
 
 export function startReview(core, taskId, opts = {}) {
   const task = core.getTask(taskId);
   if (!task) throw new Error('任务不存在: ' + taskId);
+  if (task.status === 'done') throw new Error('任务已完成，重新开启任务后可以再次审理');
   const policy = opts.policyId
     ? core.listReviewPolicies(taskId).find((p) => p.id === opts.policyId)
     : core.latestReviewPolicy(taskId);
-  const project = task.project_id ? core.getProject(task.project_id) : core.findProject(task.project);
-  const ctxHash = project ? requirementHash(task, project, {
-    filesDir: core.filesDir, imagesDir: core.imagesDir
-  }) : '';
-  const context = core.getTaskContext(taskId);
-  const artifacts = core.listArtifacts(taskId, 200);
-  const latest = core.latestReviewCase(taskId);
-  const rounds = latest ? Number(latest.rounds || 0) : 0;
-  const evaluation = evaluateReview({
-    task, policy, context, artifacts, rounds, requirementHash: ctxHash
-  });
+  const inputs = reviewInputs(core, task);
+  const { context, requirementHash: ctxHash } = inputs;
+  const latest = core.listReviewCases(taskId).find(review => review.policy_id === (policy?.id || null));
+  const reusable = opts.delivery && latest?.usage?.autopilot && latest.status === 'waiting_decision'
+    && latest.context_version === (context?.version || 0) && latest.requirement_hash === ctxHash;
+  const rounds = opts.delivery ? 0 : Number(latest?.rounds || 0);
+  const evaluation = evaluateReview({ ...inputs, policy, rounds });
   const hash = ctxHash || (() => {
     try {
       return crypto.createHash('sha256').update(JSON.stringify({
@@ -97,7 +229,7 @@ export function startReview(core, taskId, opts = {}) {
   let reason = evaluation.checks.filter((c) => !c.ok).map((c) => c.reason).filter(Boolean).join('；');
   if (!evaluation.ok) {
     status = (policy && policy.revoked_at) ? 'blocked' : 'waiting_decision';
-  } else if (policy.auto_close) {
+  } else if (policy.auto_close && !opts.delivery) {
     status = 'closed';
     decision = 'approved';
     reason = '确定性规则通过且授权自动结案';
@@ -106,22 +238,47 @@ export function startReview(core, taskId, opts = {}) {
     reason = '确定性规则通过，需要人工确认';
   }
 
-  const review = core.createReviewCase({
-    taskId, policyId: policy ? policy.id : null, policyVersion: policy ? policy.version : 0,
-    requirementHash: hash, contextVersion: context ? context.version : 0,
-    status, checks: Object.fromEntries(evaluation.checks.map((c) => [c.name, c])),
-    evidenceIds: evaluation.evidenceIds, acceptance: evaluation.acceptance,
-    decision, reason, rounds: rounds + 1,
-    startedAt: status === 'closed' ? new Date().toISOString() : null,
-    closedAt: status === 'closed' ? new Date().toISOString() : null
+  return core.conn().tx(() => {
+    const checks = Object.fromEntries(evaluation.checks.map(c => [c.name, c]));
+    if (reusable) {
+      const review = core.updateReviewCase(latest.id, {
+        status, checks, evidenceIds: evaluation.evidenceIds, acceptanceChecks: {}, reason
+      });
+      return { review, evaluation, policy, context };
+    }
+    const review = core.createReviewCase({
+      taskId, policyId: policy ? policy.id : null, policyVersion: policy ? policy.version : 0,
+      requirementHash: hash, contextVersion: context ? context.version : 0,
+      status, checks,
+      evidenceIds: evaluation.evidenceIds, acceptance: evaluation.acceptance,
+      decision, reason, rounds: rounds + 1,
+      startedAt: status === 'closed' ? new Date().toISOString() : null,
+      closedAt: status === 'closed' ? new Date().toISOString() : null
+    });
+    if (opts.delivery) core.updateReviewCase(review.id, { usage: { autopilot: true } });
+    if (status === 'closed') core.completeFromReview(review.id);
+    return { review, evaluation, policy, context };
   });
-  return { review, evaluation, policy, context };
 }
 
-export function decideReview(core, id, { decision, note = '' } = {}) {
+export function signOffDelivery(core, id, note = '已确认交付单及验收标准') {
+  return core.conn().tx(() => {
+    const review = core.getReviewCase(id);
+    if (!review || review.status !== 'waiting_decision') throw new Error('当前交付单无法签字');
+    const policy = core.listReviewPolicies(review.task_id).find(p => p.id === review.policy_id);
+    const coverage = { ...review.acceptance_checks };
+    for (const { id: item } of policy?.acceptance_items || []) {
+      coverage[item] ??= { mode: 'manual', confirmed_at: new Date().toISOString() };
+    }
+    core.updateReviewCase(id, { acceptanceChecks: coverage });
+    return decideReview(core, id, { decision: 'approve', note, signedDelivery: true });
+  });
+}
+
+export function decideReview(core, id, { decision, note = '', signedDelivery = false } = {}) {
   const review = core.getReviewCase(id);
   if (!review) throw new Error('审理案例不存在: ' + id);
-  if (review.status === 'closed' || review.status === 'cancelled') {
+  if (['closed', 'cancelled', 'superseded'].includes(review.status)) {
     throw new Error('审理已结束');
   }
   const task = core.getTask(review.task_id);
@@ -144,37 +301,23 @@ export function decideReview(core, id, { decision, note = '' } = {}) {
   if (!['approve', 'reject', 'needs_evidence', 'pause', 'resume', 'cancel'].includes(decision)) {
     throw new Error('未知人工决定: ' + decision);
   }
+  let approval;
   if (decision === 'approve') {
+    if (review.usage?.autopilot && !signedDelivery) throw new Error('请在交付批阅单确认验收');
     // 人工确认也不能把「点按钮的时刻」当成结案依据：重新算当前需求版本，
     // 再用当前证据跑一遍确定性规则。旧证据、失败日志或撤权都不能结案。
-    const project = task.project_id
-      ? core.getProject(task.project_id)
-      : core.findProject(task.project);
-    const currentHash = project ? requirementHash(task, project, {
-      filesDir: core.filesDir, imagesDir: core.imagesDir
-    }) : '';
-    if (review.requirement_hash && currentHash && currentHash !== review.requirement_hash) {
+    approval = inspectApproval(core, reviewInputs(core, task, ctx), review, policy);
+    if (approval.conflict) {
       core.updateReviewCase(id, {
-        status: 'superseded', decision: 'superseded', reason: '需求版本已变化'
+        status: 'superseded', decision: 'superseded', reason: approval.conflict
       });
       throw new Error('需求版本已变化，不能按旧案例结案');
     }
-    const artifacts = core.listArtifacts(review.task_id, 200);
-    const evaluation = evaluateReview({
-      task, policy, context: ctx, artifacts,
-      rounds: Math.max(0, Number(review.rounds || 1) - 1),
-      requirementHash: currentHash
-    });
-    const missing = (review.evidence_ids || []).filter((eid) =>
-      !artifacts.some((a) => a.id === eid && a.check_state === 'checked'));
-    if (!evaluation.ok || missing.length) {
-      const reason = evaluation.checks.filter((c) => !c.ok)
-        .map((c) => c.reason).filter(Boolean)
-        .concat(missing.length ? ['审理引用的证据已不存在或未核验'] : [])
-        .join('；');
+    if (!approval.ok) {
+      const reason = Object.values(approval.checks).filter(c => !c.ok).map(c => c.reason).join('；');
       core.updateReviewCase(id, {
         status: 'waiting_decision',
-        checks: Object.fromEntries(evaluation.checks.map((c) => [c.name, c])),
+        checks: approval.checks,
         reason: '结案前复核未通过：' + reason
       });
       throw new Error('结案前复核未通过：' + reason);
@@ -188,9 +331,15 @@ export function decideReview(core, id, { decision, note = '' } = {}) {
   else if (decision === 'pause') { status = 'paused'; final = 'paused'; }
   else if (decision === 'resume') { status = 'waiting_decision'; final = 'resumed'; }
   else { status = 'cancelled'; final = 'cancelled'; }
-  return core.updateReviewCase(id, {
-    status, decision: final,
-    reason: String(note || ''),
-    closedAt: status === 'closed' ? new Date().toISOString() : null
+  return core.conn().tx(() => {
+    const updated = core.updateReviewCase(id, {
+      status, decision: final,
+      reason: String(note || ''),
+      checks: approval?.checks,
+      evidenceIds: approval?.evidenceIds,
+      closedAt: status === 'closed' ? new Date().toISOString() : null
+    });
+    if (status === 'closed') core.completeFromReview(id);
+    return updated;
   });
 }

@@ -161,7 +161,12 @@ try {
     acceptance: '真实测试退出码 0，且只改指定范围', autoClose: true,
     maxRounds: 2, requireDiff: true, requireTest: true
   });
-  const reviewResult = await call('POST', '/api/tasks/' + encodeURIComponent(task.id) + '/review/start', {});
+  let reviewResult = await call('POST', '/api/tasks/' + encodeURIComponent(task.id) + '/review/start', {});
+  if (testCode === 0 && evidence) {
+    reviewResult = await call('POST', '/api/reviews/' + reviewResult.review.id + '/acceptance', {
+      itemId: 'a1', mode: 'evidence', artifactId: evidence.artifact.id
+    });
+  }
   console.log('REVIEW', JSON.stringify({ id: reviewResult.review.id, status: reviewResult.review.status, decision: reviewResult.review.decision }));
 
   const ok = devDone.status === 'completed'

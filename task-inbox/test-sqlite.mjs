@@ -159,6 +159,19 @@ core.move(t.id, 'done');
 const after = core.state().counts;
 eq('doing 计数 -1', after.doing, before.doing - 1);
 eq('done 计数 +1', after.done, before.done + 1);
+{
+  const legacy = core.add({ title: '有项目名但没有项目 ID', project: '旧项目' });
+  const inbox = core.add({ title: '默认收件' });
+  const draft = core.add({ title: '待澄清', project: '旧项目', dev_ready: false });
+  core.conn().run('UPDATE tasks SET project_id = NULL WHERE id = ?', [legacy.id]);
+  const snapshot = core.state({ include_archived: true });
+  eq('空项目 ID 的卡仍属于看板', snapshot.tasks.find(x => x.id === legacy.id).board_view, 'board');
+  eq('默认项目属于收件筐', snapshot.tasks.find(x => x.id === inbox.id).board_view, 'inbox');
+  eq('待澄清不进看板', snapshot.tasks.find(x => x.id === draft.id).board_view, 'clarify');
+  eq('后端计数和看板归属一致', snapshot.counts.todo,
+    snapshot.tasks.filter(x => x.board_view === 'board' && x.status === 'todo').length);
+  for (const row of [legacy, inbox, draft]) core.remove(row.id);
+}
 ok('state 不含 messages 字段', core.state().tasks.every((x) => x.messages === undefined));
 ok('state 带 message_count', typeof core.getTask(t.id).message_count === 'number');
 
@@ -1050,7 +1063,6 @@ console.log('\n=== 21. 表格字段（v8：seq_no / plan_* / owner / *_hours） 
   // v7 老库会被一路升到当前版本（现在包含 v9）；这一节只验 v8 那 6 个列，
   // 版本号跟着 SCHEMA_VERSION 走，别再写死。
   eq('版本升到当前版本', v8.conn().get("SELECT value FROM meta WHERE key='schema_version'").value, String(SCHEMA_VERSION));
-  eq('SCHEMA_VERSION 就是 23', SCHEMA_VERSION, 23);
   eq('迁移不动任务条数', Number(v8.conn().get('SELECT COUNT(*) AS c FROM tasks').c), totalBefore);
 
   // ---- 21.2 老任务的 seq_no 回填 ----
@@ -1233,7 +1245,6 @@ console.log('\n=== 22. Agent Session（v9） ===');
   ok('agent_sessions 表回来了', !!v9.conn().get("SELECT name FROM sqlite_master WHERE type='table' AND name='agent_sessions'"));
   ok('session_turns 表回来了', !!v9.conn().get("SELECT name FROM sqlite_master WHERE type='table' AND name='session_turns'"));
   ok('projects 三个列回来了', ['default_agent', 'default_model', 'archived_at'].every((c) => cols('projects').includes(c)));
-  eq('SCHEMA_VERSION 就是 23', SCHEMA_VERSION, 23);
   v9.close();
 
   // 22.2 项目默认 Agent / 模型与归档
@@ -1768,6 +1779,33 @@ console.log('\n=== 37. 自动送审会话字段（v23） ===');
   const s = core.createSession({ taskId: t.id, role: 'review', agent: 'codex', workingDirectory: tmp });
   eq('可保存自动送审目标', core.patch(t.id, { auto_review_session_id: s.id }).auto_review_session_id, s.id);
   eq('可关闭自动送审', core.patch(t.id, { auto_review_session_id: null }).auto_review_session_id, null);
+}
+
+console.log('\n=== 38. 自动接力设置与只读会话迁移（v25 → v26） ===');
+{
+  const before = createCore(path.join(tmp, 'autopilot-migration'));
+  before.init();
+  const t = before.add({ title: '迁移前的待澄清任务', dev_ready: false, dev_gaps: ['选择运行模式'] });
+  const s = before.createSession({ taskId: t.id, role: 'review', agent: 'opencode', workingDirectory: tmp });
+  before.conn().exec('ALTER TABLE tasks DROP COLUMN gap_options');
+  before.conn().exec('ALTER TABLE tasks DROP COLUMN autopilot');
+  before.conn().exec('ALTER TABLE agent_sessions DROP COLUMN read_only');
+  before.conn().run("UPDATE meta SET value='25' WHERE key='schema_version'");
+  before.close();
+
+  const after = createCore(path.join(tmp, 'autopilot-migration'));
+  after.init();
+  eq('v25 数据升级到当前版本', after.conn().get("SELECT value FROM meta WHERE key='schema_version'").value, String(SCHEMA_VERSION));
+  const restored = after.getTask(t.id);
+  eq('保留旧任务的澄清问题', restored.dev_gaps, ['选择运行模式']);
+  eq('旧任务没有预填选项', restored.gap_options, []);
+  eq('旧任务采用自动接力默认值', restored.autopilot, null);
+  eq('旧 OpenCode 会话保留原有权限类型', after.getSession(s.id).read_only, false);
+  const choices = [{ gap: '选择运行模式', options: ['常规', '简化'] }];
+  eq('新选项可以独立保存', after.patch(t.id, { gap_options: choices }).gap_options, choices);
+  const readOnly = after.createSession({ taskId: t.id, role: 'review', agent: 'opencode', workingDirectory: tmp, readOnly: true });
+  eq('新只读会话权限标志可读回', after.getSession(readOnly.id).read_only, true);
+  after.close();
 }
 
 // Windows 上 SQLite 文件被打开时 rmSync 会 EPERM。第 1 节建的 core

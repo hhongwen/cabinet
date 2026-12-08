@@ -13,9 +13,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { execFileSync } from 'node:child_process';
 
 import { openSqlite, applySchema, migrateFromJson } from './storage.mjs';
+import { bundleReferences } from './backup.mjs';
 import { ROLES, ROLE_PROMPTS, buildDecisionMaterial } from './collaboration.mjs';
 
 export const STATUSES = ['todo', 'doing', 'done'];
@@ -48,13 +48,37 @@ export const KIND_LABEL = {
   file: '附件', mixed: '混合'
 };
 
+// 角色默认模型/Agent：全局兜底。项目级 default_agent / default_model /
+// verify_model 仍优先；本次启动手选的又优先于项目。空串 = 不指定。
+export const ROLE_DEFAULT_ROLES = ['plan', 'dev', 'review', 'test', 'verification'];
+
+export function emptyRoleDefaults() {
+  return Object.fromEntries(ROLE_DEFAULT_ROLES.map((r) => [r, { agent: '', model: '' }]));
+}
+
 export const DEFAULT_SETTINGS = {
   backend: 'auto',                      // auto | magpie | opencode | codex
   model: 'auto/deepseek-v4.1-flash',
   classify: true,                       // 关掉就只收不判
   // done 超过这么多天就自动归档。一年调一次的参数，所以只放库里，不做输入框。
-  archive_after_days: 30
+  archive_after_days: 30,
+  role_defaults: emptyRoleDefaults()
 };
+
+function normalizeRoleDefaults(input) {
+  const out = emptyRoleDefaults();
+  if (!input || typeof input !== 'object') return out;
+  for (const role of ROLE_DEFAULT_ROLES) {
+    const v = input[role];
+    if (!v || typeof v !== 'object') continue;
+    out[role] = {
+      agent: ['opencode', 'codex'].includes(String(v.agent || '').trim())
+        ? String(v.agent).trim() : '',
+      model: String(v.model || '').trim().slice(0, 200)
+    };
+  }
+  return out;
+}
 
 // 「默认」不是普通项目，是模型判不出项目时的收件筐。
 // 认名字不认 id：老库里它的 id 可能是 p_default，也可能是迁移时现生成的。
@@ -166,6 +190,23 @@ export function createCore(dataDir) {
     return g.filter((x) => typeof x === 'string').map((x) => x.trim()).filter(Boolean).slice(0, 3);
   }
 
+  function normalizeGapOptions(value, gaps) {
+    if (!Array.isArray(value)) return [];
+    return gaps.flatMap(gap => {
+      const options = value.find(item => item?.gap === gap)?.options;
+      if (!Array.isArray(options)) return [];
+      const labels = [...new Set(options.filter(x => typeof x === 'string').map(x => x.trim().slice(0, 120))
+        .filter(Boolean))].slice(0, 3);
+      return labels.length ? [{ gap, options: labels }] : [];
+    });
+  }
+
+  function autopilotValue(value) {
+    if (value == null) return null;
+    if (typeof value !== 'boolean') throw new Error('自动接力只接受开启或关闭');
+    return Number(value);
+  }
+
   // 对话附件归一化：形状跟 tasks.payload 的 images/files 一致，
   // 前端两处能用同一套渲染。两个数组都空就返回 null —— 空对象没必要占一列。
   function normalizeAttachments(a) {
@@ -247,6 +288,7 @@ export function createCore(dataDir) {
       verify_model: r.verify_model ?? null,
       verify_dirs: parseJson(r.verify_dirs, []),
       verify_authorized_at: r.verify_authorized_at ?? null,
+      test_command: r.test_command || '',
       // NULL = 未归档。归档项目不出现在侧栏和下拉里，但历史任务仍能显示项目名
       archived_at: r.archived_at ?? null,
       // 前端不该把「默认」这个字符串写死两遍，语义从接口里给
@@ -282,9 +324,22 @@ export function createCore(dataDir) {
       dev_ready: Number(r.dev_ready ?? 1) !== 0,
       // 初判说「还缺这些」。存 JSON 数组，读出来就是数组，前端直接渲染成列表
       dev_gaps: normalizeGaps(parseJson(r.dev_gaps, [])),
+      gap_options: normalizeGapOptions(parseJson(r.gap_options, []), normalizeGaps(parseJson(r.dev_gaps, []))),
+      autopilot: r.autopilot == null ? null : Number(r.autopilot) !== 0,
       dev_ready_source: r.dev_ready_source || '',
       dev_ready_at: r.dev_ready_at || null,
       verify_blocked: Number(r.verify_blocked || 0) === 1,
+      verify_auto: r.verify_auto == null ? null : Number(r.verify_auto) !== 0,
+      verification_state: r.verification_state || '',
+      clarification_count: normalizeGaps(parseJson(r.dev_gaps, [])).length + Number(r.unresolved_questions || 0),
+      review_status: r.review_status || '',
+      open_decision_count: Number(r.open_decision_count || 0),
+      delivery_state: r.delivery_state || '',
+      delivery_turn_id: r.delivery_turn_id || null,
+      delivery_summary_state: r.delivery_summary_state || '',
+      delivery_verified: Number(r.delivery_verified || 0) === 1,
+      delivery_issue_count: Number(r.delivery_issue_count || 0),
+      board_view: r.board_view,
       runtime_state: r.runtime_state || 'active',
       runtime_note: r.runtime_note || '',
       runtime_updated_at: r.runtime_updated_at || null,
@@ -348,6 +403,7 @@ export function createCore(dataDir) {
       external_session_id: r.external_session_id ?? null,
       working_directory: r.working_directory,
       model: r.model ?? null,
+      read_only: Number(r.read_only || 0) === 1,
       status: r.status,
       // 任务上下文是否已经随某一轮发过；空 = 下一条消息要补一次
       context_seeded_at: r.context_seeded_at ?? null,
@@ -399,14 +455,40 @@ export function createCore(dataDir) {
     };
   }
 
-  /** 任务查询统一带一个消息计数，前端不用再为了「有几条」把消息全读出来 */
+  const TASK_VIEW_SQL = `CASE
+    WHEN t.merged_into IS NOT NULL THEN 'hidden'
+    WHEN t.archived_at IS NOT NULL THEN 'archived'
+    WHEN t.dev_ready = 0 THEN 'clarify'
+    WHEN t.project = '${DEFAULT_PROJECT_NAME}' THEN 'inbox'
+    ELSE 'board'
+  END`;
+
+  /** 任务查询同时返回视图归属和消息数。 */
   const TASK_SELECT = `
-    SELECT t.*,
+    SELECT t.*, ${TASK_VIEW_SQL} AS board_view,
            (SELECT COUNT(*) FROM messages m WHERE m.task_id = t.id) AS message_count,
+           (SELECT state FROM verifications v WHERE v.task_id = t.id ORDER BY v.created_at DESC, v.rowid DESC LIMIT 1) AS verification_state,
+           (SELECT json_array_length(v.findings, '$.questions') FROM verifications v WHERE v.task_id = t.id AND t.verify_blocked = 1
+              ORDER BY v.created_at DESC, v.rowid DESC LIMIT 1) AS unresolved_questions,
+           (SELECT status FROM review_cases r WHERE r.task_id = t.id ORDER BY r.created_at DESC, r.rowid DESC LIMIT 1) AS review_status,
+           (SELECT COUNT(*) FROM decisions d WHERE d.task_id = t.id AND d.status IN ('pending','needs_evidence','deferred')) AS open_decision_count,
+           json_extract(delivery.meta, '$.state') AS delivery_state,
+           delivery.source_id AS delivery_turn_id,
+           delivery_turn.summary_state AS delivery_summary_state,
+           (json_extract(delivery.meta, '$.test_id') IS NOT NULL
+             AND json_extract(delivery.meta, '$.review.verdict') = 'pass') AS delivery_verified,
+           json_array_length(delivery.meta, '$.review.items') AS delivery_issue_count,
            (SELECT COUNT(*) FROM agent_sessions s WHERE s.task_id = t.id) AS agent_session_count,
            (SELECT s.status FROM agent_sessions s WHERE s.task_id = t.id
              ORDER BY s.updated_at DESC LIMIT 1) AS agent_status
-      FROM tasks t`;
+      FROM tasks t
+      LEFT JOIN session_turns delivery_turn ON delivery_turn.id = (
+        SELECT st.id FROM agent_sessions s JOIN session_turns st ON st.session_id = s.id
+         WHERE s.task_id = t.id AND s.role = 'dev'
+         ORDER BY st.created_at DESC, st.rowid DESC LIMIT 1)
+      LEFT JOIN artifacts delivery ON delivery.id = (
+        SELECT a.id FROM artifacts a WHERE a.task_id = t.id AND a.kind = 'delivery' AND a.source_id = delivery_turn.id
+         ORDER BY a.created_at DESC, a.rowid DESC LIMIT 1)`;
 
   // ---------- 关系派生字段 ----------
   //
@@ -767,6 +849,7 @@ export function createCore(dataDir) {
       verify_model: null,
       verify_dirs: [],
       verify_authorized_at: null,
+      test_command: normalizeTestCommand(opts.test_command),
       // 新项目排到最后，不能插到「默认」前面 —— 那个位置是收件筐的
       sort_order: nextSortOrder(),
       created_at: nowIso(),
@@ -774,12 +857,20 @@ export function createCore(dataDir) {
     };
     d.run(
       `INSERT INTO projects (id, name, aliases, dirs, sort_order, created_at, updated_at,
-         verify_enabled, verify_model, verify_dirs, verify_authorized_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+         verify_enabled, verify_model, verify_dirs, verify_authorized_at, test_command)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
       [proj.id, proj.name, JSON.stringify(proj.aliases), JSON.stringify(proj.dirs),
         proj.sort_order, proj.created_at, proj.updated_at,
-        0, null, '[]', null]
+        0, null, '[]', null, proj.test_command]
     );
+    // 新建时允许一次保存默认 Agent/模型和查证授权：前端「添加源目录默认勾选
+    // 只读查证」后不需要再补一次 PATCH。没传的字段保持默认（查证仍关闭）。
+    const extra = {};
+    for (const k of ['default_agent', 'default_model', 'test_command',
+      'verify_enabled', 'verify_model', 'verify_dirs']) {
+      if (opts[k] !== undefined) extra[k] = opts[k];
+    }
+    if (Object.keys(extra).length) return updateProject(proj.id, extra);
     return proj;
   }
 
@@ -787,6 +878,12 @@ export function createCore(dataDir) {
   function nextSortOrder() {
     const r = conn().get('SELECT MAX(sort_order) AS m FROM projects');
     return Number(r?.m || 0) + 1;
+  }
+
+  function normalizeTestCommand(value) {
+    const command = String(value || '').trim();
+    if (command.length > 2000 || /[\x00\r\n]/.test(command)) throw new Error('测试命令只能是一行，最多 2000 字符');
+    return command;
   }
 
   function updateProject(id, fields = {}) {
@@ -819,6 +916,7 @@ export function createCore(dataDir) {
       const m = fields.default_model === null ? '' : String(fields.default_model).trim();
       next.default_model = m || null;
     }
+    if (fields.test_command !== undefined) next.test_command = normalizeTestCommand(fields.test_command);
 
     // 1B-0：查证授权只能显式开启；目录范围必须是项目源目录的子集。
     const authBefore = JSON.stringify({
@@ -882,13 +980,13 @@ export function createCore(dataDir) {
         `UPDATE projects
             SET name = ?, aliases = ?, dirs = ?, default_agent = ?, default_model = ?,
                 archived_at = ?, verify_enabled = ?, verify_model = ?, verify_dirs = ?,
-                verify_authorized_at = ?, updated_at = ?
+                verify_authorized_at = ?, test_command = ?, updated_at = ?
           WHERE id = ?`,
         [next.name, JSON.stringify(next.aliases), JSON.stringify(next.dirs),
           next.default_agent ?? null, next.default_model ?? null, next.archived_at ?? null,
           next.verify_enabled ? 1 : 0, next.verify_model ?? null,
           JSON.stringify(next.verify_dirs || []), next.verify_authorized_at ?? null,
-          next.updated_at, id]
+          next.test_command, next.updated_at, id]
       );
       // 任务上的冗余项目名跟着改，保持「外部直接读」的那个便利
       if (next.name !== cur.name) {
@@ -1058,6 +1156,8 @@ export function createCore(dataDir) {
       // 只有分类初判明确说不够开发时，入口才会传 false。
       dev_ready: input.dev_ready === undefined ? true : !!input.dev_ready,
       dev_gaps: normalizeGaps(input.dev_gaps),
+      gap_options: normalizeGapOptions(input.gap_options, normalizeGaps(input.dev_gaps)),
+      autopilot: input.autopilot ?? null,
       archived_at: null,
       merged_into: null,      // 合并时才写；这里是新卡的出生状态
       split_state: null,      // 预留列，本轮恒 null
@@ -1081,6 +1181,7 @@ export function createCore(dataDir) {
   function add(input = {}) {
     const d = conn();
     const t = makeTask(input);
+    const auto = autopilotValue(t.autopilot);
     const proj = ensureProject(t.project, t.project_id);
     t.project_id = proj.id;
     t.project = proj.name;
@@ -1096,16 +1197,16 @@ export function createCore(dataDir) {
       `INSERT INTO tasks
          (id, title, kind, payload, project, project_id, category, status, priority, note, source,
           brief, brief_at, classify_state, classify_reason, classify_model, claimed_by, needs_project,
-          dev_ready, dev_gaps, archived_at, seq_no, owner, estimate_hours, actual_hours,
+          dev_ready, dev_gaps, gap_options, autopilot, archived_at, seq_no, owner, estimate_hours, actual_hours,
           plan_start_at, plan_end_at, created_at, updated_at, doing_at, done_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [
         t.id, t.title, t.kind, JSON.stringify(t.payload), t.project, t.project_id,
         t.category, t.status, t.priority, t.note, t.source,
         t.brief, t.brief_at,
         t.classify_state, t.classify_reason, t.classify_model, t.claimed_by,
         t.needs_project ? 1 : 0,
-        t.dev_ready ? 1 : 0, JSON.stringify(t.dev_gaps || []), t.archived_at,
+        t.dev_ready ? 1 : 0, JSON.stringify(t.dev_gaps), JSON.stringify(t.gap_options), auto, t.archived_at,
         t.seq_no, t.owner, t.estimate_hours, t.actual_hours,
         t.plan_start_at, t.plan_end_at,
         t.created_at, t.updated_at, t.doing_at, t.done_at
@@ -1209,9 +1310,10 @@ export function createCore(dataDir) {
       seen.add(cur);
 
       const kids = idx.get(cur) || [];
-      const want = deriveStatus(kids);
+      let want = deriveStatus(kids);
       if (want) {
         const row = d.get('SELECT id, status, doing_at, done_at, archived_at FROM tasks WHERE id = ?', [cur]);
+        if (want === 'done' && row?.status !== 'done' && reviewBlocksCompletion(cur)) want = 'doing';
         if (row && !row.archived_at && row.status !== want) {
           const sets = ['status = ?', 'updated_at = ?'];
           const args = [want, now];
@@ -1339,6 +1441,22 @@ export function createCore(dataDir) {
       sets.push('verify_blocked = ?');
       args.push(fields.verify_blocked ? 1 : 0);
     }
+    if (fields.verify_auto !== undefined) {
+      if (fields.verify_auto !== null && typeof fields.verify_auto !== 'boolean') {
+        throw new Error('自动查证只接受开启、关闭或按分类判断');
+      }
+      sets.push('verify_auto = ?');
+      args.push(fields.verify_auto === null ? null : Number(fields.verify_auto));
+    }
+    if (fields.autopilot !== undefined) {
+      sets.push('autopilot = ?');
+      args.push(autopilotValue(fields.autopilot));
+    }
+    if (fields.gap_options !== undefined || fields.dev_gaps !== undefined || fields.dev_ready === true) {
+      const gaps = fields.dev_gaps === undefined ? (fields.dev_ready ? [] : t.dev_gaps) : normalizeGaps(fields.dev_gaps);
+      sets.push('gap_options = ?');
+      args.push(JSON.stringify(normalizeGapOptions(fields.gap_options ?? t.gap_options, gaps)));
+    }
     // dev_gaps 跟着 dev_ready 走：说「不够开发」就得同时说清楚缺什么。
     // 反过来单独改 gaps 也允许 —— 用户手写「还缺这些」是有意义的。
     if (fields.dev_gaps !== undefined) {
@@ -1385,8 +1503,12 @@ export function createCore(dataDir) {
     // 「父卡 done、下面三个 doing」—— 那比不做这个功能更糟。
     // 逃生口 skipParentStatus 只给内部/测试用。
     let statusChanged = false;
+    const reviewOverrideNote = typeof fields.completion_override_note === 'string'
+      ? fields.completion_override_note.trim().slice(0, 4000) : '';
     if (fields.status !== undefined) {
-      if (t.has_children && !opts.skipParentStatus) {
+      const finishParent = fields.status === 'done' && deriveStatus(childrenOf(id)) === 'done'
+        && (opts.approvedReviewId || reviewBlocksCompletion(id));
+      if (t.has_children && !opts.skipParentStatus && !finishParent) {
         throw new Error('这张卡有 ' + t.child_count + ' 个子项，状态由子项决定');
       }
       const r = applyStatus(t, fields.status, opts);
@@ -1420,6 +1542,12 @@ export function createCore(dataDir) {
     // 防抖（比如 200ms 内合并多次传播）刻意不做：单机自用，一次 patch
     // 只传播一次，最多 5 层、每层一条 UPDATE，成本比定时器的故障面小得多。
     d.tx(() => {
+      if (statusChanged && fields.status === 'done' && !opts.approvedReviewId && reviewBlocksCompletion(id)) {
+        if (!reviewOverrideNote) {
+          throw Object.assign(new Error('任务仍需验收。请完成审理，或说明原因后人工结案。'), { code: 'EREVIEW' });
+        }
+        waiveReviewForCompletion(id, reviewOverrideNote);
+      }
       d.run('UPDATE tasks SET ' + sets.join(', ') + ' WHERE id = ?', args);
       if (statusChanged) {
         // 从父卡开始爬，不从自己：起点这一层会「用子项算自己」，而自己刚被
@@ -1432,7 +1560,9 @@ export function createCore(dataDir) {
     return getTask(id);
   }
 
-  function move(id, status) { return patch(id, { status }); }
+  function move(id, status, completionOverrideNote) {
+    return patch(id, { status, completion_override_note: completionOverrideNote });
+  }
 
   // ---------- 卡片关系（links） ----------
   //
@@ -2272,10 +2402,10 @@ export function createCore(dataDir) {
     };
     d.run(
       `INSERT INTO agent_sessions
-         (id, task_id, role, agent, external_session_id, working_directory, model, status, created_at, updated_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?)`,
+         (id, task_id, role, agent, external_session_id, working_directory, model, read_only, status, created_at, updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
       [s.id, s.task_id, s.role, s.agent, s.external_session_id, s.working_directory,
-        s.model, s.status, s.created_at, s.updated_at]
+        s.model, role === 'review' && input.readOnly === true ? 1 : 0, s.status, s.created_at, s.updated_at]
     );
     return getSession(s.id);
   }
@@ -2938,29 +3068,20 @@ export function createCore(dataDir) {
     return rowToArtifact(row);
   }
 
-  function captureGitDiff({ taskId, turnId, dir } = {}) {
-    if (!taskId || !turnId || !dir) return null;
-    let buf;
-    try {
-      const inside = execFileSync('git', ['-C', dir, 'rev-parse', '--is-inside-work-tree'], {
-        encoding: 'utf8', windowsHide: true, timeout: 5000,
-        stdio: ['ignore', 'pipe', 'ignore']
-      }).trim();
-      if (inside !== 'true') return null;
-      buf = execFileSync('git', ['-C', dir, 'diff', '--binary'], {
-        encoding: 'buffer', windowsHide: true, maxBuffer: 32 * 1024 * 1024, timeout: 15000
-      });
-    } catch { return null; }
-    if (!buf || !buf.length) return null;
+  function recordTurnDiff({ taskId, turnId, patch, checkState, checkNote, meta }) {
     const rel = 'artifacts/' + turnId + '.diff';
     const abs = path.join(dataDir, ...rel.split('/'));
     fs.mkdirSync(path.dirname(abs), { recursive: true });
-    fs.writeFileSync(abs, buf);
-    return addArtifact({
-      taskId, sourceKind: 'turn', sourceId: turnId, kind: 'diff',
-      path: rel, mediaType: 'text/x-diff', checkState: 'checked',
-      meta: { source: 'git', turn_id: turnId }
-    });
+    fs.writeFileSync(abs, patch);
+    try {
+      return addArtifact({
+        taskId, sourceKind: 'turn', sourceId: turnId, kind: 'diff',
+        path: rel, mediaType: 'text/x-diff', checkState, checkNote, meta
+      });
+    } catch (e) {
+      fs.rmSync(abs, { force: true });
+      throw e;
+    }
   }
 
   /**
@@ -2988,6 +3109,7 @@ export function createCore(dataDir) {
       throw new Error('测试证据必须绑定当前已核验的 Diff');
     }
     const content = String(input.log || input.content || '');
+    const execution = input.execution;
     const rel = 'artifacts/test-evidence-' + Date.now().toString(36) + '-'
       + crypto.randomBytes(4).toString('hex') + '.log';
     const abs = path.join(dataDir, ...rel.split('/'));
@@ -2998,6 +3120,8 @@ export function createCore(dataDir) {
       mediaType: 'text/plain', checkState: 'checked', checkNote: String(input.note || ''),
       meta: {
         command, exitCode,
+        test_origin: execution ? 'cabinet' : 'manual',
+        ...(execution ? { execution } : {}),
         diff_id: diff.id, diff_sha256: diff.sha256,
         requirement_hash: String(input.requirementHash || ''),
         recorded_at: nowIso()
@@ -3020,6 +3144,7 @@ export function createCore(dataDir) {
     if (!taskId) return [];
     const where = ['task_id = ?'];
     const args = [taskId];
+    if (opts.kind) { where.push('kind = ?'); args.push(String(opts.kind)); }
     if (opts.sourceKind) { where.push('source_kind = ?'); args.push(String(opts.sourceKind)); }
     if (opts.sourceId) { where.push('source_id = ?'); args.push(String(opts.sourceId)); }
     const limit = Math.max(1, Math.min(200, Number(opts.limit) || 100));
@@ -3579,14 +3704,22 @@ export function createCore(dataDir) {
   }
 
   /**
-  * 确认决策：决策状态、共识推进和待发送 Handoff 必须在同一个事务里落盘。
-  * 目标 Session 固定为创建决策时保存的那个，不接受调用方改用最近的 Session。
-  * 重复确认返回已有结果；已收到外部回执（delivered）时补记 resolved。
+  * 确认决策：决策状态、共识推进和（有目标时）待发送 Handoff 在同一事务里落盘。
+  *
+  * 三种去向：
+  *   1. 没有目标 Session：只推进共识、记录决定；不生成 Handoff。
+  *      后续任何新会话首轮都会带上这份共识。
+  *   2. 已有目标（plan / dev）：Handoff 的 role 跟随目标会话角色。
+  *   3. 调用方先按角色默认模型建好会话再传 targetSessionId。
+  *
+  * 创建时若已绑定目标，仍不允许改派到别的 Session（旧约束不变）。
+  * 重复确认返回已有结果。
   */
   function confirmDecision(id, input = {}) {
     const cur = getDecision(id);
     if (!cur) throw new Error('决策不存在: ' + id);
-    if (input.targetSessionId && String(input.targetSessionId) !== String(cur.target_session_id || '')) {
+    const boundId = cur.target_session_id || null;
+    if (boundId && input.targetSessionId && String(input.targetSessionId) !== String(boundId)) {
       throw new Error('决策已绑定原目标 Session，不能改用其他 Session');
     }
     if (cur.status === 'resolved') {
@@ -3605,9 +3738,14 @@ export function createCore(dataDir) {
     if (!option) throw new Error('选项不存在: ' + input.optionId);
     const task = getTask(cur.task_id);
     if (!task) throw new Error('任务不存在');
-    const target = getSession(String(cur.target_session_id || ''));
-    if (!target) throw new Error('决策创建时的目标 Session 已不存在，不能改派其他 Session');
-    if (target.task_id !== cur.task_id) throw new Error('目标 Session 不属于这个任务');
+
+    const targetId = boundId || (input.targetSessionId ? String(input.targetSessionId) : null);
+    const target = targetId ? getSession(targetId) : null;
+    if (targetId && !target) {
+      throw new Error('目标 Session 已不存在，可改为仅写入需求共识，或重新选择会话');
+    }
+    if (target && target.task_id !== cur.task_id) throw new Error('目标 Session 不属于这个任务');
+
     const ctx = getTaskContext(cur.task_id);
     if ((ctx ? ctx.version : 0) !== cur.context_version) {
       const err = new Error('决策依据已变化，请重新创建决策');
@@ -3623,16 +3761,17 @@ export function createCore(dataDir) {
     const chosen = { ...cur, selected_option_id: option.id, decision_note: String(input.note || '') };
     const material = buildDecisionMaterial({ task, decision: chosen });
     const key = crypto.createHash('sha256').update([
-      'decision', cur.id, option.id, String(cur.context_version), material.hash
+      'decision', cur.id, option.id, String(cur.context_version),
+      String(targetId || 'context-only'), material.hash
     ].join('|')).digest('hex');
-    const existing = getHandoffByKey(key);
+    const existing = target ? getHandoffByKey(key) : null;
     if (existing && ['sending', 'unknown'].includes(existing.status)) {
       const err = new Error('续办投递状态不确定，不能重复发送；请人工核对目标 Session');
       err.code = 'EUNCERTAIN';
       err.handoff = existing;
       throw err;
     }
-    if (existing && existing.status === 'delivered' && existing.role === 'dev') {
+    if (existing && existing.status === 'delivered' && existing.role === target.role) {
       resolveDecision(id, { optionId: option.id, note: input.note || '', handoffId: existing.id });
       return { decision: getDecision(id), handoff: existing, context: ctx, created: false };
     }
@@ -3640,9 +3779,9 @@ export function createCore(dataDir) {
     d.exec('BEGIN IMMEDIATE');
     try {
       let handoff = existing;
-      if (!handoff || handoff.status === 'failed') {
+      if (target && (!handoff || handoff.status === 'failed')) {
         handoff = createHandoff({
-          taskId: cur.task_id, role: 'dev', targetSessionId: target.id,
+          taskId: cur.task_id, role: target.role, targetSessionId: target.id,
           targetAgent: target.agent, materialHash: material.hash,
           body: material.body, refs: material.refs,
           idempotencyKey: key, status: 'created'
@@ -3656,10 +3795,26 @@ export function createCore(dataDir) {
         source: 'decision:' + cur.id, skipDecisionSupersede: true,
         requirementHash: cur.requirement_hash
       });
+      const vid = cur.evidence && cur.evidence.verification_id;
+      const otherOpen = vid
+        ? listDecisions(cur.task_id, 200).some((x) =>
+          x.id !== id && ['pending', 'needs_evidence', 'deferred'].includes(x.status)
+          && x.evidence && x.evidence.verification_id === vid)
+        : true;
       supersedeOpenDecisions(cur.task_id, context ? context.version : 0, id);
-      resolveDecision(id, { optionId: option.id, note: input.note || '', handoffId: handoff.id });
+      // 这份查证提出的业务取舍都定完了：不再阻塞开工。
+      if (vid && !otherOpen) {
+        d.run('UPDATE tasks SET verify_blocked = 0, updated_at = ? WHERE id = ?',
+          [nowIso(), cur.task_id]);
+      }
+      resolveDecision(id, {
+        optionId: option.id, note: input.note || '', handoffId: handoff ? handoff.id : null
+      });
       d.exec('COMMIT');
-      return { decision: getDecision(id), handoff: getHandoff(handoff.id), context, created: true };
+      return {
+        decision: getDecision(id), handoff: handoff ? getHandoff(handoff.id) : null,
+        context, created: true
+      };
     } catch (e) {
       try { d.exec('ROLLBACK'); } catch { /* 已回滚 */ }
       throw e;
@@ -3691,7 +3846,9 @@ export function createCore(dataDir) {
       max_cost: r.max_cost === null || r.max_cost === undefined ? null : Number(r.max_cost),
       require_diff: Number(r.require_diff || 0) === 1,
       require_test: Number(r.require_test || 0) === 1,
+      require_cabinet_test: Number(r.require_cabinet_test || 0) === 1,
       acceptance: r.acceptance || '',
+      acceptance_items: parseJson(r.acceptance_items, []),
       allowed_actions: parseJson(r.allowed_actions, []) || [],
       revoked_at: r.revoked_at ?? null,
       created_at: r.created_at
@@ -3717,16 +3874,25 @@ export function createCore(dataDir) {
     const version = (prev ? prev.version : 0) + 1;
     const id = shortId('rpol_');
     const now = nowIso();
+    const entered = Array.isArray(input.acceptanceItems)
+      ? input.acceptanceItems : String(input.acceptance || '').split(/\r?\n/);
+    const items = entered.map(text => String(text || '').trim()).filter(Boolean);
+    if (items.length > 30 || items.some(text => text.length > 500)) {
+      throw new Error('每项验收标准最多 500 字，最多 30 项');
+    }
+    const acceptanceItems = items.map((text, i) => ({ id: 'a' + (i + 1), text }));
     conn().run(
       `INSERT INTO review_policies
          (id, task_id, version, auto_close, max_rounds, max_minutes, max_cost,
-          require_diff, require_test, acceptance, allowed_actions, revoked_at, created_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+          require_diff, require_test, require_cabinet_test, acceptance, acceptance_items, allowed_actions, revoked_at, created_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [id, taskId, version, input.autoClose ? 1 : 0,
         Math.max(1, Number(input.maxRounds || 1)), Math.max(1, Number(input.maxMinutes || 120)),
         input.maxCost === null || input.maxCost === undefined ? null : Number(input.maxCost),
         input.requireDiff === false ? 0 : 1, input.requireTest === false ? 0 : 1,
-        String(input.acceptance || '').slice(0, 8000),
+        input.requireCabinetTest === true ? 1 : 0,
+        (items.length ? items.join('\n') : String(input.acceptance || '')).slice(0, 8000),
+        JSON.stringify(acceptanceItems),
         JSON.stringify(Array.isArray(input.allowedActions) ? input.allowedActions : ['read', 'test']),
         null, now]
     );
@@ -3751,6 +3917,7 @@ export function createCore(dataDir) {
       checks: parseJson(r.checks, {}) || {},
       evidence_ids: parseJson(r.evidence_ids, []) || [],
       acceptance: r.acceptance || '',
+      acceptance_checks: parseJson(r.acceptance_checks, {}),
       decision: r.decision || '',
       reason: r.reason || '',
       usage: parseJson(r.usage, {}) || {},
@@ -3791,12 +3958,49 @@ export function createCore(dataDir) {
     return rowToReviewCase(conn().get('SELECT * FROM review_cases WHERE id = ?', [id]));
   }
 
+  const activeReviewStates = "'waiting_decision','blocked','paused','running'";
+
+  function reviewBlocksCompletion(taskId) {
+    const active = conn().get(
+      `SELECT 1 AS pending FROM review_cases WHERE task_id = ? AND status IN (${activeReviewStates}) LIMIT 1`, [taskId]);
+    const policy = latestReviewPolicy(taskId);
+    return !!active || !!(policy && !policy.revoked_at);
+  }
+
+  function waiveReviewForCompletion(taskId, note) {
+    const now = nowIso();
+    const result = conn().run(
+      `UPDATE review_cases SET status = 'cancelled', decision = 'waived', reason = ?, closed_at = ?, updated_at = ?
+        WHERE task_id = ? AND status IN (${activeReviewStates})`, [note, now, now, taskId]);
+    if (result.changes) return;
+    const policy = latestReviewPolicy(taskId);
+    createReviewCase({
+      taskId, policyId: policy?.id, policyVersion: policy?.version, contextVersion: getTaskContext(taskId)?.version,
+      acceptance: policy?.acceptance, status: 'cancelled', decision: 'waived', reason: note, closedAt: now
+    });
+  }
+
+  function completeFromReview(reviewId) {
+    const review = getReviewCase(reviewId);
+    if (!review || review.status !== 'closed' || review.decision !== 'approved') {
+      throw new Error('任务需要一条已通过的审理');
+    }
+    const task = patch(review.task_id, { status: 'done' }, { approvedReviewId: review.id });
+    const now = nowIso();
+    conn().run(
+      `UPDATE review_cases SET status = 'superseded', decision = 'superseded', reason = ?, closed_at = ?, updated_at = ?
+        WHERE task_id = ? AND id <> ? AND status IN (${activeReviewStates})`,
+      ['任务已通过另一条审理 ' + review.id, now, now, review.task_id, review.id]);
+    return task;
+  }
+
   function listOpenReviewCases(limit = 200) {
     const n = Math.max(1, Math.min(500, Number(limit) || 200));
     return conn().all(
       `SELECT r.*, t.title AS task_title, t.project, t.priority, t.runtime_state
          FROM review_cases r JOIN tasks t ON t.id = r.task_id
         WHERE r.status IN ('waiting_decision','blocked','paused')
+          AND t.archived_at IS NULL AND t.merged_into IS NULL AND t.status <> 'done'
         ORDER BY r.updated_at DESC, r.created_at DESC LIMIT ?`, [n]
     ).map((r) => ({
       ...rowToReviewCase(r),
@@ -3832,6 +4036,7 @@ export function createCore(dataDir) {
     if (fields.checks !== undefined) add('checks', JSON.stringify(fields.checks || {}));
     if (fields.evidenceIds !== undefined) add('evidence_ids', JSON.stringify(fields.evidenceIds || []));
     if (fields.acceptance !== undefined) add('acceptance', String(fields.acceptance || ''));
+    if (fields.acceptanceChecks !== undefined) add('acceptance_checks', JSON.stringify(fields.acceptanceChecks));
     if (fields.decision !== undefined) add('decision', String(fields.decision || ''));
     if (fields.reason !== undefined) add('reason', String(fields.reason || '').slice(0, 4000));
     if (fields.rounds !== undefined) add('rounds', Number(fields.rounds || 0));
@@ -3948,34 +4153,13 @@ export function createCore(dataDir) {
       d.all(TASK_SELECT + w.sql + ` ORDER BY ${PRIORITY_ORDER_SQL}, t.created_at DESC`).map(rowToTask)
     );
 
-    // 计数必须和**看板上真正画出来的卡片**逐条对齐，否则侧栏写 9、
-    // 列头写 2，用户只会认为筛选坏了（真实反馈：「点击菜单筛选的结果也不对」）。
-    //
-    // 和 board.html 的 inView() 一一对应，一个都不能少：
-    //   archived_at IS NULL      归档只在归档视图
-    //   merged_into IS NULL      被合并的卡不占位
-    //   dev_ready = 1            待澄清的归「待澄清」页签，不进看板三列
-    //   project <> 未分配        收件筐里的只在点「默认」时才出现
-    //
-    // 以前只过滤了前两条，于是 9 条「未开始」里 6 条其实是待澄清、
-    // 1 条在收件筐 —— 列里只剩 2 条，账对不上。
     const counts = { todo: 0, doing: 0, done: 0 };
-    for (const r of d.all(
-      `SELECT t.status, COUNT(*) AS c FROM tasks t
-        WHERE t.archived_at IS NULL
-          AND t.merged_into IS NULL
-          AND COALESCE(t.dev_ready, 1) = 1
-          AND t.project <> ?
-          AND t.project_id NOT IN (SELECT id FROM projects WHERE name = ?)
-        GROUP BY t.status`,
-      [DEFAULT_PROJECT_NAME, DEFAULT_PROJECT_NAME]
+    for (const row of d.all(
+      `SELECT t.status, COUNT(*) AS c FROM tasks t WHERE ${TASK_VIEW_SQL} = 'board' GROUP BY t.status`
     )) {
-      if (counts[r.status] !== undefined) counts[r.status] = Number(r.c || 0);
+      if (Object.hasOwn(counts, row.status)) counts[row.status] = Number(row.c);
     }
-    // ▼ 总数 = 三列之和。以前是 tasks.length（全库条数），所以「全部任务 32」
-    //   和标题「23 条」同屏打架。两个数字都有出处，但没有人解释过差在哪。
-    const total = counts.todo + counts.doing + counts.done;
-    return { projects: listProjects(), tasks, counts, total };
+    return { projects: listProjects(), tasks, counts, total: counts.todo + counts.doing + counts.done };
   }
 
   function count() {
@@ -4055,6 +4239,9 @@ export function createCore(dataDir) {
     for (const r of d.all('SELECT key, value FROM settings')) {
       out[r.key] = parseJson(r.value, r.value);
     }
+    // 老库没有这一键，或旧版本写了个残缺对象：统一补齐成完整形状，
+    // 避免每个调用点都自己兜一次 undefined。
+    out.role_defaults = normalizeRoleDefaults(out.role_defaults);
     return out;
   }
 
@@ -4073,6 +4260,9 @@ export function createCore(dataDir) {
       next.model = m;
     }
     if (patch.classify !== undefined) next.classify = !!patch.classify;
+    if (patch.role_defaults !== undefined) {
+      next.role_defaults = normalizeRoleDefaults(patch.role_defaults);
+    }
     // 归档阈值不做 UI，但要让脚本/CLI 能改；非法值直接拒，别留下一个「永不归档」的 0
     if (patch.archive_after_days !== undefined) {
       const n = Number(patch.archive_after_days);
@@ -4081,7 +4271,7 @@ export function createCore(dataDir) {
     }
 
     d.tx(() => {
-      for (const k of ['backend', 'model', 'classify', 'archive_after_days']) {
+      for (const k of ['backend', 'model', 'classify', 'archive_after_days', 'role_defaults']) {
         d.run(
           'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
           [k, JSON.stringify(next[k])]
@@ -4089,6 +4279,60 @@ export function createCore(dataDir) {
       }
     });
     return next;
+  }
+
+  /**
+   * 角色默认配置的取值优先级（不含「本次启动手选」那一层，那一层由调用方先判）：
+   *   项目级 default_agent / default_model / verify_model
+   *   > 全局 role_defaults[role]
+   *   > 空（交给 CLI 默认）
+   */
+  /**
+   * 角色默认配置的取值优先级（不含「本次启动手选」那一层，那一层由调用方先判）：
+   *   角色显式 Agent 对应的模型 / 项目默认（仅当 Agent 匹配）/ 全局 role_defaults[role]。
+   *
+   * 关键点：模型是贴着 Agent 的。项目 default_model 只在目标 Agent 与
+   * project.default_agent 一致时才能用 —— 否则会把 `magpie/...` 塞给 Codex，
+   * 或把 `gpt-...` 塞给固定走 OpenCode 的仓库查证。
+   */
+  function resolveRoleDefaults(projectOrId, role, explicitAgent = '') {
+    const st = loadSettings();
+    const rd = (st.role_defaults && st.role_defaults[role]) || { agent: '', model: '' };
+    let project = projectOrId;
+    if (typeof projectOrId === 'string') {
+      project = getProject(projectOrId) || findProject(projectOrId);
+    } else if (projectOrId && projectOrId.id) {
+      project = getProject(projectOrId.id) || projectOrId;
+    }
+    const p = project || {};
+    const wantAgent = String(explicitAgent || '').trim();
+
+    // 仓库查证固定走 OpenCode 只读分析；项目 verify_model 优先。
+    // 项目 default_model 只有在项目默认 Agent 没被改成别的时才适用。
+    if (role === 'verification') {
+      let model = String(p.verify_model || '').trim();
+      if (!model && (!p.default_agent || p.default_agent === 'opencode')) {
+        model = String(p.default_model || '').trim();
+      }
+      if (!model) model = String(rd.model || '').trim();
+      return { agent: 'opencode', model };
+    }
+
+    const roleAgent = String(rd.agent || '').trim();
+    const projectAgent = String(p.default_agent || '').trim();
+    const agent = wantAgent || roleAgent || projectAgent || '';
+
+    let model = '';
+    // 项目默认模型只有在 Agent 与项目默认 Agent 一致时才是同一种形状；
+    // 同 Agent 时项目覆盖仍优先于全局角色默认。
+    if (agent && projectAgent && agent === projectAgent) {
+      model = String(p.default_model || '').trim();
+    }
+    // 角色显式配置了专用 Agent（或目标 Agent 与项目默认不同）时，
+    // 用该 Agent 对应的角色模型，避免模型跨 Agent 串用。
+    if (!model && roleAgent && agent === roleAgent) model = String(rd.model || '').trim();
+    if (!model) model = String(rd.model || '').trim();
+    return { agent, model };
   }
 
   // ---------- 导出 / 备份 ----------
@@ -4127,46 +4371,66 @@ export function createCore(dataDir) {
    * 只写本地目录，不发起网络请求；manifest 标 local-only。
    */
   function backupBundle(targetDir) {
-    const dir = path.resolve(String(targetDir || ''));
-    if (!dir) throw new Error('缺少备份目录');
-    if (fs.existsSync(dir) && fs.readdirSync(dir).length) {
-      throw new Error('备份目录必须为空: ' + dir);
-    }
+    if (!targetDir) throw new Error('缺少备份目录');
+    const dir = path.resolve(String(targetDir));
+    if (fs.existsSync(dir) && fs.readdirSync(dir).length) throw new Error('备份目录必须为空: ' + dir);
     fs.mkdirSync(dir, { recursive: true });
-    const dbFile = path.join(dir, 'tasks.db');
-    conn().run('VACUUM INTO ?', [dbFile]);
-    const dbsha = crypto.createHash('sha256').update(fs.readFileSync(dbFile)).digest('hex');
-    const rows = conn().all('SELECT * FROM artifacts ORDER BY created_at, rowid');
-    const manifestArtifacts = [];
-    let bytes = fs.statSync(dbFile).size;
-    for (const row of rows) {
-      const src = artifactAbs(row.path);
-      if (!fs.existsSync(src)) throw new Error('证据文件缺失，拒绝生成不完整备份: ' + row.path);
-      const buf = fs.readFileSync(src);
-      const sha = crypto.createHash('sha256').update(buf).digest('hex');
-      if (sha !== row.sha256) throw new Error('证据 hash 与库记录不一致: ' + row.path);
-      const dest = path.join(dir, 'data', ...row.path.split('/'));
-      fs.mkdirSync(path.dirname(dest), { recursive: true });
-      if (!fs.existsSync(dest)) {
-        fs.copyFileSync(src, dest);
-        bytes += buf.length;
+    const staging = fs.mkdtempSync(path.join(dir, '.backup-'));
+    try {
+      const dbFile = path.join(staging, 'tasks.db');
+      conn().run('VACUUM INTO ?', [dbFile]);
+      const snapshot = openSqlite(dbFile);
+      let rows, files, schema;
+      try {
+        rows = snapshot.all('SELECT * FROM artifacts ORDER BY created_at, rowid');
+        files = bundleReferences(snapshot);
+        schema = Number(snapshot.get("SELECT value FROM meta WHERE key = 'schema_version'")?.value || 0);
+      } finally { snapshot.close(); }
+      const hash = buffer => crypto.createHash('sha256').update(buffer).digest('hex');
+      const db = fs.readFileSync(dbFile);
+      let bytes = db.length;
+      const copies = new Map();
+      const sourceRoot = fs.realpathSync(dataDir) + path.sep;
+      function save(rel, expectedHash) {
+        const name = String(rel).replace(/\\/g, '/');
+        if (name.includes(':') || name.split('/').some(x => !x || x === '.' || x === '..')) {
+          throw new Error('备份文件路径非法: ' + name);
+        }
+        if (!copies.has(name)) {
+          const source = artifactAbs(name);
+          if (!fs.existsSync(source)) throw new Error('备份文件缺失: ' + name);
+          if (!fs.lstatSync(source).isFile() || !fs.realpathSync(source).startsWith(sourceRoot)) {
+            throw new Error('备份源不是数据目录内的普通文件: ' + name);
+          }
+          const buf = fs.readFileSync(source);
+          const dest = path.join(staging, 'data', name);
+          fs.mkdirSync(path.dirname(dest), { recursive: true });
+          fs.writeFileSync(dest, buf);
+          copies.set(name, { path: name, sha256: hash(buf), bytes: buf.length });
+          bytes += buf.length;
+        }
+        const item = copies.get(name);
+        if (expectedHash && item.sha256 !== expectedHash) throw new Error('证据 hash 与库记录不一致: ' + name);
+        return item;
       }
-      manifestArtifacts.push({
-        id: row.id, task_id: row.task_id, path: row.path, sha256: sha,
-        bytes: buf.length, kind: row.kind, source_kind: row.source_kind,
+      const artifacts = rows.map(row => ({
+        ...save(row.path, row.sha256),
+        id: row.id, task_id: row.task_id, kind: row.kind, source_kind: row.source_kind,
         source_id: row.source_id || null
-      });
+      }));
+      const extraFiles = [...files].filter(rel => !copies.has(rel)).map(rel => save(rel));
+      const manifest = {
+        version: 2, privacy: 'local-only', created_at: nowIso(), schema_version: schema,
+        db: { file: 'tasks.db', sha256: hash(db), bytes: db.length }, artifacts, files: extraFiles
+      };
+      if (copies.size) fs.renameSync(path.join(staging, 'data'), path.join(dir, 'data'));
+      fs.renameSync(dbFile, path.join(dir, 'tasks.db'));
+      fs.writeFileSync(path.join(staging, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n', 'utf8');
+      fs.renameSync(path.join(staging, 'manifest.json'), path.join(dir, 'manifest.json'));
+      return { dir, manifest, bytes };
+    } finally {
+      fs.rmSync(staging, { recursive: true, force: true });
     }
-    const manifest = {
-      version: 1,
-      privacy: 'local-only',
-      created_at: nowIso(),
-      schema_version: Number(conn().get("SELECT value FROM meta WHERE key = 'schema_version'")?.value || 0),
-      db: { file: 'tasks.db', sha256: dbsha, bytes: fs.statSync(dbFile).size },
-      artifacts: manifestArtifacts
-    };
-    fs.writeFileSync(path.join(dir, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n', 'utf8');
-    return { dir, manifest, bytes };
   }
 
   /** 备份：优先用 SQLite 自带的 VACUUM INTO（WAL 下也安全，不用先停服务）。 */
@@ -4256,7 +4520,7 @@ export function createCore(dataDir) {
     getVerification, latestVerification, latestValidVerification, latestAnyVerification,
     listVerifications, ensureVerification, markVerificationRunning, finishVerification,
     supersedeVerification, setVerificationDecision, recoverOpenVerifications,
-    addArtifact, captureGitDiff, recordTestEvidence, getArtifact, artifactPath, listArtifacts, deleteArtifact,
+    addArtifact, recordTurnDiff, recordTestEvidence, getArtifact, artifactPath, listArtifacts, deleteArtifact,
     getTaskContext, listTaskContext, saveTaskContext, confirmDecision,
     addCollaborationIntent, listCollaborationIntents,
     saveMaterialPreview, getMaterialPreview, latestMaterialPreview, listMaterialPreviews,
@@ -4267,11 +4531,12 @@ export function createCore(dataDir) {
     supersedeOpenDecisions,
     latestReviewPolicy, listReviewPolicies, createReviewPolicy, revokeReviewPolicy,
     createReviewCase, getReviewCase, latestReviewCase, listReviewCases, listOpenReviewCases, updateReviewCase,
+    completeFromReview,
     setTaskRuntimeState, listOpenDecisions, reportReviewCase,
     pushMessage, listMessages, recentMessages, clearMessages, setBrief,
     listProjects, getProject, addProject, updateProject, deleteProject, findProject, ensureProject,
     reorderProjects,
-    loadSettings, saveSettings,
+    loadSettings, saveSettings, resolveRoleDefaults,
     exportAll, backupTo, backupBundle,
     saveImage, imagePath, saveFile, filePath
   };

@@ -9,7 +9,7 @@ import { execFileSync } from 'node:child_process';
 
 import { createCore } from './core.mjs';
 import { createAgentRunner } from './agent.mjs';
-import { createHandler, acquireDataLock, runAutoReview } from './server.mjs';
+import { createHandler, acquireDataLock } from './server.mjs';
 import { requirementHash, authorizationSnapshot } from './verification.mjs';
 import { sourceVersionHash } from './readonly-workspace.mjs';
 
@@ -54,6 +54,7 @@ const fake = {
     if (text.includes('AUTO_DIFF') && session?.working_directory) {
       const target = path.join(session.working_directory, 'base.txt');
       fs.appendFileSync(target, 'auto diff ' + Date.now() + '\n', 'utf8');
+      onEvent({ type: 'tool_use', part: { tool: 'edit', state: { status: 'completed', input: { filePath: target } } } });
     }
     await new Promise((r) => setTimeout(r, 150));
     onEvent({ type: 'step_start', sessionID: 'ses_http_1', part: { messageID: 'msg_http_1' } });
@@ -80,8 +81,10 @@ const httpVerification = core.ensureVerification({
   sourceHash: sourceVersionHash(httpAuth.dirs)
 });
 let verifyUnauthorized = false;
+const verificationRequests = [];
 const verifyQueue = {
-  enqueue() {
+  enqueue(id) {
+    verificationRequests.push(id);
     if (verifyUnauthorized) {
       return { skipped: true, reason: '项目未开启查证授权，请先在项目设置中显式授权' };
     }
@@ -235,6 +238,12 @@ console.log('\n=== 6. 运行中任务 / 会话的删除保护 ===');
 
 console.log('\n=== 6b. 需求查证接口 ===');
 {
+  const legacy = core.add({ title: '旧任务自动查证', project: project.name });
+  core.conn().run('UPDATE tasks SET project_id = NULL WHERE id = ?', [legacy.id]);
+  const enabled = await call('PATCH', '/api/tasks/' + legacy.id, { verify_auto: true });
+  eq('没有项目 ID 的旧任务可以打开查证', enabled.status, 200);
+  ok('按项目名找到授权并自动入队', verificationRequests.includes(legacy.id));
+
   const r = await call('POST', '/api/tasks/' + encodeURIComponent(task.id) + '/verify', { force: true });
   eq('POST verify 202', r.status, 202);
   eq('返回 queued', r.data.queued, true);
@@ -520,7 +529,10 @@ console.log('\n=== 6c5c. 真实测试结果进入结案 ===');
     acceptance: '真实测试通过', autoClose: true, maxRounds: 2
   });
   const goodReview = await call('POST', '/api/tasks/' + encodeURIComponent(good.t.id) + '/review/start', {});
-  eq('真实通过结果可自主结案', goodReview.data.review.status, 'closed');
+  const covered = await call('POST', '/api/reviews/' + goodReview.data.review.id + '/acceptance', {
+    itemId: 'a1', mode: 'evidence', artifactId: recorded.data.artifact.id
+  });
+  eq('真实通过结果和验收项齐全可自主结案', covered.data.review.status, 'closed');
 
   const bad = await makeTask('真实测试失败');
   const failed = await call('POST', '/api/tasks/' + encodeURIComponent(bad.t.id) + '/test-evidence', {
@@ -544,13 +556,17 @@ console.log('\n=== 6c5d. 有效开发结果自动送固定审阅 ===');
   const repo = path.join(tmp, 'auto-review-repo');
   fs.mkdirSync(repo, { recursive: true });
   fs.writeFileSync(path.join(repo, 'base.txt'), 'base\n', 'utf8');
+  fs.writeFileSync(path.join(repo, 'project-test.mjs'), 'console.log("configured-project-test");\n', 'utf8');
   execFileSync('git', ['-C', repo, 'init', '-q']);
   execFileSync('git', ['-C', repo, 'config', 'user.email', 'auto@example.com']);
   execFileSync('git', ['-C', repo, 'config', 'user.name', 'Auto']);
   execFileSync('git', ['-C', repo, 'add', '-A']);
   execFileSync('git', ['-C', repo, 'commit', '-qm', 'baseline']);
 
-  const t = core.add({ title: '自动送审任务', project: 'HTTP 测试项目' });
+  const configured = await call('POST', '/api/projects', {
+    name: 'HTTP 送审与项目测试', dirs: [{ path: repo, primary: true }], test_command: 'node project-test.mjs'
+  });
+  const t = core.add({ title: '自动送审任务', project_id: configured.data.id });
   core.saveTaskContext(t.id, { body: '目标：开发结果自动送审', expectedVersion: 0 });
   const dev = core.createSession({ taskId: t.id, role: 'dev', agent: 'opencode', workingDirectory: repo });
   const review = core.createSession({ taskId: t.id, role: 'review', agent: 'codex', workingDirectory: repo });
@@ -569,38 +585,22 @@ console.log('\n=== 6c5d. 有效开发结果自动送固定审阅 ===');
   });
   eq('保存自动送审目标', saved.data.auto_review_session_id, review.id);
 
-  const startedDev = await call('POST', '/api/sessions/' + encodeURIComponent(dev.id) + '/turns', {
+  await call('POST', '/api/sessions/' + encodeURIComponent(dev.id) + '/turns', {
     text: 'AUTO_DIFF 请产生一个真实改动'
   });
   await new Promise((res) => setTimeout(res, 400));
-  const codexReviewRunner = {
-    start({ sessionId, text }) {
-      const turn = core.startTurn(sessionId, text);
-      core.markTurnRunning(turn.id, { eventsFile: null });
-      const done = Promise.resolve(core.finishTurn(turn.id, {
-        status: 'completed', resultText: '自动审阅完成', exitCode: 0
-      }));
-      return { turn, done };
-    }
-  };
-  await runAutoReview({
-    core, runner: codexReviewRunner,
-    turn: core.getTurn(startedDev.data.turn.id),
-    session: core.getSession(dev.id),
-    task: core.getTask(t.id)
+  const [diff] = core.listArtifacts(t.id, { kind: 'diff' });
+  const tested = await call('POST', '/api/tasks/' + t.id + '/run-tests', {
+    diffArtifactId: diff.id, command: 'node unconfigured-command.mjs'
   });
-  let autoHandoff = null;
-  for (let i = 0; i < 30; i++) {
-    const r = await call('GET', '/api/tasks/' + encodeURIComponent(t.id) + '/handoffs');
-    autoHandoff = (r.data.handoffs || []).find((h) => h.role === 'review');
-    if (autoHandoff && autoHandoff.status === 'delivered') break;
-    await new Promise((res) => setTimeout(res, 200));
-  }
-  eq('有效开发结果自动产生 review handoff', autoHandoff?.role, 'review');
-  eq('自动送审送达', autoHandoff?.status, 'delivered');
-  ok('自动送审材料带 Diff', /diff/i.test(String(autoHandoff?.body || '')));
-  const all = await call('GET', '/api/tasks/' + encodeURIComponent(t.id) + '/handoffs');
-  eq('自动送审只产生一条', (all.data.handoffs || []).filter((h) => h.role === 'review').length, 1);
+  eq('运行已配置项目测试 200', tested.status, 200);
+  eq('执行采用项目配置的命令', tested.data.artifact?.meta.command, 'node project-test.mjs');
+  eq('执行结果登记为 Cabinet 证据', tested.data.artifact?.meta.test_origin, 'cabinet');
+  eq('执行日志确实来自子进程', fs.readFileSync(core.artifactPath(tested.data.artifact.id), 'utf8').trim(),
+    'configured-project-test');
+  fs.appendFileSync(path.join(repo, 'base.txt'), 'changed after testing\n', 'utf8');
+  const staleTest = await call('POST', '/api/tasks/' + t.id + '/run-tests', { diffArtifactId: diff.id });
+  eq('当前工作区与 Diff 不同则拒绝测试', staleTest.status, 400);
 }
 
 console.log('\n=== 6c6. 受控审理 2A ===');
@@ -620,14 +620,18 @@ console.log('\n=== 6c6. 受控审理 2A ===');
   };
   const auto = await mk(true);
   const a = await call('POST', '/api/tasks/' + encodeURIComponent(auto.id) + '/review/start', {});
-  eq('自主审理 closed', a.data.review.status, 'closed');
-  eq('自主审理 approved', a.data.review.decision, 'approved');
+  const automatic = await call('POST', '/api/reviews/' + a.data.review.id + '/acceptance', {
+    itemId: 'a1', mode: 'manual'
+  });
+  eq('自主审理 closed', automatic.data.review.status, 'closed');
+  eq('自主审理 approved', automatic.data.review.decision, 'approved');
 
   const human = await mk(false);
   const h = await call('POST', '/api/tasks/' + encodeURIComponent(human.id) + '/review/start', {});
   eq('人工审理等待', h.data.review.status, 'waiting_decision');
   const openReviews = await call('GET', '/api/reviews/open');
   eq('全局入口能查到审理待确认', (openReviews.data.reviews || []).some((r) => r.id === h.data.review.id), true);
+  await call('POST', '/api/reviews/' + h.data.review.id + '/acceptance', { itemId: 'a1', mode: 'manual' });
   const approved = await call('POST', '/api/reviews/' + encodeURIComponent(h.data.review.id) + '/decision', {
     decision: 'approve', note: '人工复核通过'
   });
@@ -692,6 +696,69 @@ console.log('\n=== 7. 同一数据目录单实例锁 ===');
   const again = acquireDataLock(lockDir);
   ok('释放后能重新加锁', !!again.file);
   again.release();
+}
+
+console.log('\n=== 9. 角色默认模型 & 决策解耦 HTTP ===');
+{
+  const rp = core.addProject('P-角色默认', { dirs: [{ path: tmp, primary: true }] });
+  const rt = core.add({ title: '角色默认任务', project: 'P-角色默认' });
+  const s = await call('POST', '/api/settings', {
+    role_defaults: { plan: { agent: 'opencode', model: 'magpie/auto/plan' } }
+  });
+  eq('保存角色默认 200', s.status, 200);
+  eq('读回 plan 模型', s.data.role_defaults.plan.model, 'magpie/auto/plan');
+  const sess = await call('POST', '/api/tasks/' + rt.id + '/sessions', {
+    role: 'plan', agent: 'opencode', working_directory: tmp
+  });
+  eq('会话采用角色默认模型', sess.data.session?.model, 'magpie/auto/plan');
+
+  // 首轮前手选新模型：直接改旧会话，不新建。
+  const upd = await call('POST', '/api/tasks/' + rt.id + '/sessions', {
+    role: 'plan', agent: 'opencode', working_directory: tmp, model: 'magpie/auto/plan2'
+  });
+  eq('未跑过首轮直接换模型', upd.data.session?.model, 'magpie/auto/plan2');
+  eq('标记模型已更新', upd.data.model_updated, true);
+  eq('没有新建会话', upd.data.created, false);
+
+  // 跑过一轮后再换模型：旧上下文不能被污染，必须新开。
+  await call('POST', '/api/sessions/' + encodeURIComponent(sess.data.session.id) + '/turns',
+    { text: '跑一轮' });
+  await new Promise((r) => setTimeout(r, 400));
+  const fresh = await call('POST', '/api/tasks/' + rt.id + '/sessions', {
+    role: 'plan', agent: 'opencode', working_directory: tmp, model: 'magpie/auto/plan3'
+  });
+  eq('跑过首轮换模型新开会话', fresh.data.created, true);
+  ok('新旧会话不是同一条', fresh.data.session?.id !== sess.data.session.id);
+  eq('新会话使用新模型', fresh.data.session?.model, 'magpie/auto/plan3');
+
+  const np = await call('POST', '/api/projects', {
+    name: 'P-新建即授权', dirs: [{ path: tmp, primary: true }], verify_enabled: true
+  });
+  eq('新建项目一次保存查证', np.data.verify_enabled, true);
+  eq('查证目录=源目录', np.data.verify_dirs, [tmp]);
+  ok('记录授权时间', !!np.data.verify_authorized_at);
+
+  const dec = await call('POST', '/api/tasks/' + rt.id + '/decisions', {
+    question: '没有会话时选哪个？',
+    options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }]
+  });
+  eq('可以不带目标建决策', dec.data.decision?.target_session_id, null);
+  const before = core.getTaskContext(rt.id)?.version || 0;
+  const res = await call('POST', '/api/decisions/' + dec.data.decision.id + '/resolve', { optionId: 'a' });
+  eq('只写共识确认 200', res.status, 200);
+  eq('不生成交接', res.data.handoff, null);
+  ok('共识推进', (core.getTaskContext(rt.id)?.version || 0) === before + 1);
+
+  const dec2 = await call('POST', '/api/tasks/' + rt.id + '/decisions', {
+    question: '投给规划会话？',
+    options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }],
+    targetSessionId: sess.data.session.id
+  });
+  const res2 = await call('POST', '/api/decisions/' + dec2.data.decision.id + '/resolve', { optionId: 'a' });
+  eq('规划会话投递 202', res2.status, 202);
+  const h = (await call('GET', '/api/tasks/' + rt.id + '/handoffs')).data.handoffs
+    .find(x => x.id === res2.data.handoff.id);
+  eq('交接角色跟随规划', h?.role, 'plan');
 }
 
 console.log('\n=== 8. 没有 runner 时给明确错误 ===');

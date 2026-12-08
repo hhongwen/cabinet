@@ -154,7 +154,7 @@ export function openSqlite(file) {
 // ---------- schema ----------
 
 // 版本号存在 meta 里。加字段时：把 SCHEMA_VERSION +1，在 MIGRATIONS 里补一条。
-export const SCHEMA_VERSION = 23;
+export const SCHEMA_VERSION = 26;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (
@@ -177,7 +177,8 @@ CREATE TABLE IF NOT EXISTS projects (
   verify_enabled      INTEGER NOT NULL DEFAULT 0,
   verify_model        TEXT,                     -- NULL = 项目默认/系统默认
   verify_dirs         TEXT NOT NULL DEFAULT '[]',-- 允许查证的目录（项目源目录的子集）
-  verify_authorized_at TEXT                    -- 最近一次开启/更新的时间
+  verify_authorized_at TEXT,                   -- 最近一次开启/更新的时间
+  test_command        TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS tasks (
@@ -205,6 +206,9 @@ CREATE TABLE IF NOT EXISTS tasks (
   dev_ready_source TEXT NOT NULL DEFAULT '',     -- classify | user | verification | ''
   dev_ready_at    TEXT,
   verify_blocked  INTEGER NOT NULL DEFAULT 0,    -- 1 = 最新有效查证还有未决业务取舍
+  verify_auto     INTEGER DEFAULT NULL,
+  gap_options     TEXT NOT NULL DEFAULT '[]',
+  autopilot       INTEGER DEFAULT NULL,
   runtime_state   TEXT NOT NULL DEFAULT 'active', -- active | paused | taken_over
   runtime_note    TEXT NOT NULL DEFAULT '',
   runtime_updated_at TEXT,
@@ -274,6 +278,7 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
   external_session_id TEXT,
   working_directory   TEXT NOT NULL,
   model               TEXT,
+  read_only           INTEGER NOT NULL DEFAULT 0,
   status              TEXT NOT NULL DEFAULT 'idle',
   context_seeded_at   TEXT,                          -- 任务上下文已随首轮发送的时间
   context_version     INTEGER NOT NULL DEFAULT 0,    -- 已发送的 TaskContext 版本
@@ -487,7 +492,9 @@ CREATE TABLE IF NOT EXISTS review_policies (
   max_cost        REAL,
   require_diff    INTEGER NOT NULL DEFAULT 1,
   require_test    INTEGER NOT NULL DEFAULT 1,
+  require_cabinet_test INTEGER NOT NULL DEFAULT 0,
   acceptance      TEXT NOT NULL DEFAULT '',
+  acceptance_items TEXT NOT NULL DEFAULT '[]',
   allowed_actions TEXT NOT NULL DEFAULT '[]',
   revoked_at      TEXT,
   created_at      TEXT NOT NULL
@@ -505,6 +512,7 @@ CREATE TABLE IF NOT EXISTS review_cases (
   checks           TEXT NOT NULL DEFAULT '{}',
   evidence_ids     TEXT NOT NULL DEFAULT '[]',
   acceptance       TEXT NOT NULL DEFAULT '',
+  acceptance_checks TEXT NOT NULL DEFAULT '{}',
   decision         TEXT NOT NULL DEFAULT '',
   reason           TEXT NOT NULL DEFAULT '',
   usage            TEXT NOT NULL DEFAULT '{}',
@@ -1053,6 +1061,36 @@ CREATE INDEX IF NOT EXISTS idx_review_cases_task ON review_cases(task_id, create
     const cols = db.all('PRAGMA table_info(tasks)').map((c) => c.name);
     if (!cols.includes('auto_review_session_id')) {
       db.exec('ALTER TABLE tasks ADD COLUMN auto_review_session_id TEXT');
+    }
+  },
+  23: (db) => {
+    if (!db.all('PRAGMA table_info(projects)').some(col => col.name === 'test_command')) {
+      db.exec("ALTER TABLE projects ADD COLUMN test_command TEXT NOT NULL DEFAULT ''");
+    }
+    if (!db.all('PRAGMA table_info(review_policies)').some(col => col.name === 'require_cabinet_test')) {
+      db.exec('ALTER TABLE review_policies ADD COLUMN require_cabinet_test INTEGER NOT NULL DEFAULT 0');
+    }
+  },
+  24: (db) => {
+    for (const [table, name, ddl] of [
+      ['tasks', 'verify_auto', 'INTEGER DEFAULT NULL'],
+      ['review_policies', 'acceptance_items', "TEXT NOT NULL DEFAULT '[]'"],
+      ['review_cases', 'acceptance_checks', "TEXT NOT NULL DEFAULT '{}'"]
+    ]) {
+      if (!db.all('PRAGMA table_info(' + table + ')').some(col => col.name === name)) {
+        db.exec('ALTER TABLE ' + table + ' ADD COLUMN ' + name + ' ' + ddl);
+      }
+    }
+  },
+  25: (db) => {
+    for (const [table, name, ddl] of [
+      ['tasks', 'gap_options', "TEXT NOT NULL DEFAULT '[]'"],
+      ['tasks', 'autopilot', 'INTEGER DEFAULT NULL'],
+      ['agent_sessions', 'read_only', 'INTEGER NOT NULL DEFAULT 0']
+    ]) {
+      if (!db.all('PRAGMA table_info(' + table + ')').some(col => col.name === name)) {
+        db.exec('ALTER TABLE ' + table + ' ADD COLUMN ' + name + ' ' + ddl);
+      }
     }
   }
 };

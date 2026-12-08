@@ -100,13 +100,25 @@ export function createBriefWriter(opts = {}) {
     return lines.join('\n');
   }
 
-  async function write({ task, project, verification }) {
+  async function write({ task, project, verification, clarifications = [] }) {
     const lines = [];
 
     lines.push('原始记录：\n' + String(task.payload?.text || task.title || '').slice(0, 3000));
 
     if (task.payload?.urls?.length) {
       lines.push('相关链接：\n' + task.payload.urls.join('\n'));
+    }
+
+    // 快捷澄清里用户已经拍板的补充。它比原文更新，冲突时以它为准。
+    const notes = (Array.isArray(clarifications) ? clarifications : [])
+      .map((x) => String(x || '').trim()).filter(Boolean);
+    if (notes.length) {
+      lines.push('澄清记录（用户已补充 / 已确认，优先于原文）：\n'
+        + notes.map((x) => '- ' + x.slice(0, 1200)).join('\n'));
+    }
+    if ((task.dev_gaps || []).length) {
+      lines.push('仍未澄清的缺口（必须写进「风险 / 待确认」）：\n'
+        + task.dev_gaps.map((x) => '- ' + x).join('\n'));
     }
 
     if (task.payload?.files?.length) {

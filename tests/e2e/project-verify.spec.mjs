@@ -20,6 +20,7 @@ test('项目设置：查证授权显式开启/撤销', async ({ page, request })
   const authorization = page.locator('label.chk').filter({ has:page.locator('#p-verify') });
   await authorization.click();
   await page.locator('#p-verify-model').fill('fake/verify-model');
+  await page.locator('#p-test-command').fill('npm test');
   await page.locator('#projForm button[type="submit"]').click();
 
   const after = await (await request.get('/api/projects')).json();
@@ -27,10 +28,12 @@ test('项目设置：查证授权显式开启/撤销', async ({ page, request })
   expect(saved.verify_enabled).toBe(true);
   expect(saved.verify_dirs).toEqual([process.cwd()]);
   expect(saved.verify_model).toBe('fake/verify-model');
+  expect(saved.test_command).toBe('npm test');
 
   await page.click('#settingsBtn');
   await page.locator(`#projList .proj-row[data-pid="${project.id}"]`).click();
   await expect(page.locator('#p-verify')).toBeChecked();
+  await expect(page.locator('#p-test-command')).toHaveValue('npm test');
   await authorization.click();
   await page.locator('#projForm button[type="submit"]').click();
 

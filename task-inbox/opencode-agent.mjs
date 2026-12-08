@@ -226,6 +226,7 @@ export function createOpenCodeAdapter(opts = {}) {
       PWD: session.working_directory,
       ...(session.read_only ? { OPENCODE_CONFIG: configPath } : {})
     };
+    if (session.read_only) delete runEnv.OPENCODE_CONFIG_CONTENT;
 
     const child = spawn(base.command, args, {
       cwd: session.working_directory,

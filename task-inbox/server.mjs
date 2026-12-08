@@ -31,7 +31,10 @@ const {
 } = await loadLocal('verification.mjs');
 const { sourceVersionHash } = await loadLocal('readonly-workspace.mjs');
 const { createTurnSummarizer } = await loadLocal('summary.mjs');
-const { startReview, decideReview } = await loadLocal('review.mjs');
+const { listModels } = await loadLocal('models.mjs');
+const { runProjectTest } = await loadLocal('project-tests.mjs');
+const { createAutopilot } = await loadLocal('autopilot.mjs');
+const { startReview, decideReview, reviewReadiness, setReviewAcceptance } = await loadLocal('review.mjs');
 const {
   parseCollaborationProtocol, buildMaterialPreview, buildCollaborationTimeline,
   buildDecisionMaterial, buildDecisionInbox
@@ -58,7 +61,9 @@ export const FALLBACK_PORTS = [46002, 46003, 46004, 46005];
 
 const WATCH_FILES = [
   'core.mjs', 'storage.mjs', 'server.mjs', 'board.html', 'classify.mjs', 'chat.mjs', 'brief.mjs', 'backend.mjs',
-  'verification.mjs', 'readonly-analysis.mjs', 'readonly-workspace.mjs', 'opencode-agent.mjs'
+  'verification.mjs', 'readonly-analysis.mjs', 'readonly-workspace.mjs', 'opencode-agent.mjs',
+  'agent.mjs', 'workspace-version.mjs', 'project-tests.mjs', 'review.mjs', 'backup.mjs',
+  'models.mjs', 'autopilot.mjs'
 ];
 
 function codeFingerprint() {
@@ -306,7 +311,7 @@ export function createClassifyQueue(core, opts = {}) {
 
   function resetClassifier() { classifier = null; classifierKey = ''; }
 
-  async function runOne(id) {
+  async function runOne(id, { keepProject = false } = {}) {
     const t = core.getTask(id);
     if (!t) return null;
 
@@ -348,10 +353,11 @@ export function createClassifyQueue(core, opts = {}) {
       if (r.dev_ready !== undefined) {
         patch.dev_ready = r.dev_ready ? 1 : 0;
         patch.dev_gaps = r.dev_ready ? [] : (r.dev_gaps || []);
+        patch.gap_options = r.dev_ready ? [] : (r.gap_options || []);
         patch.dev_ready_source = 'classify';
         patch.dev_ready_at = new Date().toISOString();
       }
-      if (projectId && projectId !== t.project_id) {
+      if (!keepProject && projectId && projectId !== t.project_id) {
         patch.project_id = projectId;
         patch.project = projectName;
       }
@@ -377,22 +383,26 @@ export function createClassifyQueue(core, opts = {}) {
   // 每 200ms 空转一次；而且 clearInterval 只在「抢到位」那条路径上，
   // 万一 runOne 抛错前就没人清。队列版本是零定时器，跑满就 wake 下一个。
   const waiting = [];
+  const pending = new Map();
 
   function pump() {
     while (running < MAX && waiting.length) {
       const job = waiting.shift();
       running++;
-      runOne(job.id)
+      runOne(job.id, job.options)
         .then(job.resolve, job.reject)
         .finally(() => { running--; pump(); });
     }
   }
 
-  function enqueue(id) {
-    return new Promise((resolve, reject) => {
-      waiting.push({ id, resolve, reject });
-      pump();
-    });
+  function enqueue(id, options) {
+    if (pending.has(id)) return pending.get(id);
+    const done = new Promise((resolve, reject) => {
+      waiting.push({ id, options, resolve, reject });
+    }).finally(() => pending.delete(id));
+    pending.set(id, done);
+    pump();
+    return done;
   }
 
   /** 排队里还有多少条。给 /api/backend 和排查用。 */
@@ -401,7 +411,7 @@ export function createClassifyQueue(core, opts = {}) {
   }
 
   return {
-    enqueue, runOne, resetClassifier, pendingCount,
+    enqueue, runOne, resetClassifier, pendingCount, pendingTask: id => pending.get(id),
     get runningCount() { return running; },
     get classifier() { return buildClassifier(); }
   };
@@ -501,39 +511,21 @@ function pickDirMac(initial) {
   });
 }
 
-// ---------- 模型清单 ----------
+// 模型清单：按通道探测在 models.mjs，这里只转发（便于测试注入）。
+// 兼容老调用方：返回体仍带 data/from，新增 agents 分通道清单。
 
-let modelCache = { at: 0, data: null, from: '' };
-
-async function listModels() {
-  if (modelCache.data && Date.now() - modelCache.at < 5 * 60 * 1000) return modelCache;
-
-  // 先从 magpie 拉，字段最全
-  try {
-    const r = await fetch((process.env.MAGPIE_URL || 'http://127.0.0.1:3425/v1') + '/models',
-      { signal: AbortSignal.timeout(4000) });
-    if (r.ok) {
-      const d = await r.json();
-      const list = (d.data || []).map((m) => ({
-        id: m.id,
-        name: m.display_name || m.magpie_label || m.id,
-        vision: (m.modalities?.input || []).includes('image'),
-        context: m.context_window || m.context_length || 0,
-        owner: m.owned_by || ''
-      }));
-      modelCache = { at: Date.now(), data: list, from: 'magpie' };
-      return modelCache;
-    }
-  } catch { /* 没有第二家了：magpie 拉不到就是空清单 */ }
-
-  return { at: Date.now(), data: [], from: 'none' };
+function authSnapshotFor(core, project) {
+  // 查证模型可能来自全局 role_defaults.verification；授权 hash 必须和
+  // 查证队列用同一个模型算，否则每次都会判「依据已变化」。
+  const model = project ? core.resolveRoleDefaults(project, 'verification').model : '';
+  return authorizationSnapshot(project, { model });
 }
 
 function currentVerificationFor(core, task) {
   if (!task) return { verification: null, current: false };
   const project = task.project_id ? core.getProject(task.project_id) : core.findProject(task.project);
   if (!project) return { verification: core.latestVerification(task.id), current: false };
-  const auth = authorizationSnapshot(project);
+  const auth = authSnapshotFor(core, project);
   const hash = requirementHash(task, project, { filesDir: core.filesDir, imagesDir: core.imagesDir });
   const source = auth.enabled ? sourceVersionHash(auth.dirs) : '';
   const v = core.latestValidVerification(task.id, {
@@ -550,8 +542,9 @@ function taskTurnsFor(core, taskId) {
   return out.sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
 }
 
-function materialForTask(core, task, role) {
+function materialForTask(core, task, role, sourceTurnId) {
   const turns = taskTurnsFor(core, task.id);
+  const sourceDiff = sourceTurnId && core.listArtifacts(task.id, { kind: 'diff', sourceId: sourceTurnId, limit: 1 })[0];
   // 材料给审阅时，不能把审阅自己的上一轮算进「开发交付」；否则每发一次，
   // 材料 hash 就变，幂等键也跟着失效。
   const sourceTurns = turns.filter((x) => x.session_role !== role);
@@ -566,15 +559,20 @@ function materialForTask(core, task, role) {
     rolePromptVersion: rp ? rp.version : 0,
     context: core.getTaskContext(task.id),
     verification: cv.valid || null,
-    artifacts: core.listArtifacts(task.id, 200)
+    artifacts: core.listArtifacts(task.id, { limit: 200 })
       .filter((a) => !(a.source_kind === 'turn' && targetTurnIds.has(a.source_id)))
+      .filter(a => !sourceTurnId || a.kind !== 'diff' || a.source_id === sourceTurnId)
+      .filter(a => !sourceTurnId || a.kind !== 'test' || a.meta?.diff_id === sourceDiff?.id)
       .map((a) => {
+        if (a.kind === 'test') {
+          return { ...a, excerpt: '测试命令 ' + a.meta.command + '\n退出码 ' + a.meta.exitCode };
+        }
         if (a.kind !== 'diff' && a.kind !== 'log') return a;
         try {
           return { ...a, excerpt: fs.readFileSync(core.artifactPath(a.id), 'utf8').slice(0, 12000) };
         } catch { return a; }
       }),
-    lastTurn: sourceTurns.length ? sourceTurns[sourceTurns.length - 1] : null,
+    lastTurn: sourceTurnId ? core.getTurn(sourceTurnId) : sourceTurns.at(-1),
     intents: core.listCollaborationIntents(task.id, 10)
       .filter((i) => !targetSessionIds.has(i.session_id))
   });
@@ -595,66 +593,13 @@ function handoffDeliveryFor(turn) {
   return { status: 'failed', receipt };
 }
 
-/**
-* 有效 dev Turn（completed 且产生 Diff）自动送固定 review Session。
-* 供 start() 的 Turn 监听器和测试直接调用；不处理退回/结案。
-*/
-export async function runAutoReview({ core, runner, turn, session, task } = {}) {
-  if (!turn || !session || !task) return null;
-  if (session.role !== 'dev' || turn.status !== 'completed') return null;
-  const targetId = String(task.auto_review_session_id || '');
-  if (!targetId) return null;
-  const currentTask = core.getTask(task.id);
-  if (!currentTask || currentTask.auto_review_session_id !== targetId) return null;
-  if (['paused', 'taken_over'].includes(currentTask.runtime_state)) return null;
-  const target = core.getSession(targetId);
-  if (!target || target.task_id !== task.id || target.role !== 'review'
-    || target.agent !== 'codex') return null;
-  const hasDiff = core.listArtifacts(task.id, 200).some((a) =>
-    a.kind === 'diff' && a.source_kind === 'turn' && String(a.source_id) === String(turn.id));
-  if (!hasDiff) return null;
-  const preview = materialForTask(core, currentTask, 'review');
-  const saved = core.saveMaterialPreview({
-    taskId: task.id, role: 'review', body: preview.body, refs: preview.refs, hash: preview.hash
-  });
-  const key = crypto.createHash('sha256').update([
-    task.id, 'review', target.id, target.agent, saved.hash
-  ].join('|')).digest('hex');
-  if (core.getHandoffByKey(key)) return core.getHandoffByKey(key);
-  const handoff = core.createHandoff({
-    taskId: task.id, role: 'review', targetSessionId: target.id, targetAgent: target.agent,
-    materialHash: saved.hash, body: saved.body, refs: saved.refs,
-    idempotencyKey: key, status: 'created'
-  });
-  if (!core.claimHandoff(handoff.id)) return core.getHandoff(handoff.id);
-  try {
-    const started = runner.start({ sessionId: target.id, text: saved.body, raw: true });
-    core.updateHandoff(handoff.id, { turnId: started.turn.id });
-    Promise.resolve(started.done).then((t) => {
-      const delivery = handoffDeliveryFor(t);
-      core.updateHandoff(handoff.id, {
-        status: delivery.status,
-        externalRef: t && t.external_ref || null,
-        receipt: delivery.receipt,
-        deliveredAt: delivery.status === 'delivered' ? new Date().toISOString() : null
-      });
-    }).catch((e) => core.updateHandoff(handoff.id, {
-      status: 'unknown', error: String(e.message || e).slice(0, 2000)
-    }));
-    return core.getHandoff(handoff.id);
-  } catch (e) {
-    core.releaseHandoff(handoff.id);
-    core.updateHandoff(handoff.id, { status: 'failed', error: String(e.message || e).slice(0, 2000) });
-    return core.getHandoff(handoff.id);
-  }
-}
-
 export function createHandler(core, opts = {}) {
   const webDir = opts.webDir || HERE;
   const queue = opts.queue || null;
   const verifyQueue = opts.verifyQueue || null;
   const summarizer = opts.summarizer || null;
   const runner = opts.runner || null;
+  const autopilot = opts.autopilot || null;
   const authToken = opts.authToken || '';
   let listenPort = Number(opts.port) || 0;
   const BROWSER_COOKIE = 'cabinet_sid';
@@ -796,7 +741,7 @@ export function createHandler(core, opts = {}) {
         // 但关系浮层要按 id 找到它们。两种请求的返回体不一样，
         // 共用指纹会让前端把「有旧卡」的那份缓存当成「没有」的用。
         const incMerged = url.searchParams.get('include_merged');
-        const rev = core.revision((incArch || '0') + '|' + (devReady || '-') + '|' + (incMerged || '0'));
+        const rev = core.revision((incArch || '0') + '|' + (devReady || '-') + '|' + (incMerged || '0') + '|' + (autopilot?.revision || 0));
         const since = url.searchParams.get('since');
         const build = buildInfo();
 
@@ -815,6 +760,7 @@ export function createHandler(core, opts = {}) {
           dev_ready: devReady ?? undefined,
           include_merged: incMerged ?? undefined
         });
+        if (autopilot) for (const t of st.tasks) t.live_state = autopilot.liveState(t.id);
         const cfg = core.loadSettings();
         st.settings = { backend: cfg.backend, model: cfg.model, classify: cfg.classify };
         if (queue && queue.classifier?.backend) st.backend = { name: queue.classifier.backend.name };
@@ -874,16 +820,27 @@ export function createHandler(core, opts = {}) {
         if (queue) queue.resetClassifier();     // 立刻生效，不用重启
         return json(res, 200, next);
       }
-      // 可用模型清单：从 magpie 现拉，缓存 5 分钟
+      // 可用模型清单：按通道探测并缓存 5 分钟，?refresh=1 强制重探
       if (p === '/api/models' && req.method === 'GET') {
-        return json(res, 200, await listModels());
+        return json(res, 200, await listModels({
+          refresh: url.searchParams.get('refresh') === '1'
+        }));
       }
 
       if (p === '/api/tasks' && req.method === 'POST') {
         const b = await readBody(req);
-        const auto = b.classify !== false;
+        const fastTrack = b.fastTrack === true;
+        if (fastTrack) {
+          const project = b.project_id ? core.getProject(b.project_id) : core.findProject(b.project);
+          if (!autopilot || !project?.dirs?.length || project.archived_at) {
+            return json(res, 400, { error: '请选择已配置源目录的项目' });
+          }
+        }
+        const auto = fastTrack || b.classify !== false;
         const t = core.add({ ...b, classify_state: auto ? 'pending' : 'off' });
-        if (auto && queue) queue.enqueue(t.id);   // 后台跑，不等
+        const classified = auto && queue ? queue.enqueue(t.id, { keepProject: !!b.project_id || !!b.project }) : null;
+        classified?.catch(() => {});
+        if (fastTrack) autopilot.dispatch(t.id, { role: 'dev', fastTrack, classified, model: b.model });
         runArchive();
         return json(res, 200, t);
       }
@@ -937,7 +894,12 @@ export function createHandler(core, opts = {}) {
       }
       if (p === '/api/projects' && req.method === 'POST') {
         const b = await readBody(req);
-        return json(res, 200, core.addProject(b.name, { aliases: b.aliases, dirs: b.dirs }));
+        return json(res, 200, core.addProject(b.name, {
+          aliases: b.aliases, dirs: b.dirs, test_command: b.test_command,
+          default_agent: b.default_agent, default_model: b.default_model,
+          verify_enabled: b.verify_enabled, verify_model: b.verify_model,
+          verify_dirs: b.verify_dirs
+        }));
       }
       // 拖拽排序：整串一次性提交。逐条 PATCH 会让 6 个项目跳 6 次 revision，
       // 前端会跟着重绘 6 遍。
@@ -1130,10 +1092,13 @@ export function createHandler(core, opts = {}) {
             }
 
             const role = String(b.role || 'dev').trim();
-            const agent = String(b.agent || (project && project.default_agent) || 'opencode').trim();
+            const explicitAgent = b.agent ? String(b.agent).trim() : '';
+            const roleDefaults = core.resolveRoleDefaults(project, role, explicitAgent);
+            const agent = String(explicitAgent || roleDefaults.agent || 'opencode').trim();
             const model = b.model === undefined
-              ? ((project && project.default_model) || null)
+              ? (roleDefaults.model || null)
               : (b.model ? String(b.model).trim() : null);
+            const explicitModel = b.model !== undefined;
             const dirs = (project && Array.isArray(project.dirs)) ? project.dirs : [];
             const primary = dirs.find((x) => x.primary) || dirs[0];
             const workingDirectory = String(b.working_directory || (primary && primary.path) || '').trim();
@@ -1149,12 +1114,21 @@ export function createHandler(core, opts = {}) {
             }
 
             // 同一张卡的同一个角色 + Agent，默认复用最近那条会话。
-            // 要故意开第二条（比如上下文满了）时传 force:true。
+            // 但「手选了一个不同的模型」不能被旧会话静默吞掉：
+            // 没跑过首轮就直接改模型；跑过了就新开一条，别污染旧上下文。
             if (b.force !== true) {
               const existing = core.listSessions(taskId)
-                .filter((s) => s.role === role && s.agent === agent)
+                .filter((s) => s.role === role && s.agent === agent && s.status !== 'unknown')
                 .sort((x, y) => String(y.updated_at).localeCompare(String(x.updated_at)))[0];
-              if (existing) return json(res, 200, { session: existing, created: false });
+              if (existing) {
+                const sameModel = !explicitModel || (model || null) === (existing.model || null);
+                if (sameModel) return json(res, 200, { session: existing, created: false });
+                if (Number(existing.turn_count || 0) === 0) {
+                  const updated = core.updateSession(existing.id, { model });
+                  return json(res, 200, { session: updated, created: false, model_updated: true });
+                }
+                // 已跑过首轮：继续往下创建新会话
+              }
             }
 
             const session = core.createSession({
@@ -1196,20 +1170,22 @@ export function createHandler(core, opts = {}) {
         if (tm) {
           if (req.method !== 'POST') return json(res, 405, { error: '用 POST' });
           const sessionId = decodeURIComponent(tm[1]);
-          if (!core.getSession(sessionId)) return json(res, 404, { error: '会话不存在' });
+          const session = core.getSession(sessionId);
+          if (!session) return json(res, 404, { error: '会话不存在' });
           const b = await readBody(req);
           const text = String(b.text || '').trim();
           if (!text) return json(res, 400, { error: '说点什么再发送' });
           if (core.openTurn(sessionId)) {
             throw new HttpError(409, '这个会话还有一轮没结束');
           }
+          if (autopilot?.busy(session.task_id)) throw new HttpError(409, '请等待当前自动接力完成，或先停止');
           let started;
           try {
             started = needRunner().start({ sessionId, text });
           } catch (e) {
             // 检查与插入之间有窗口：startTurn 的部分唯一索引才是最后一道闸，
             // 这里把数据库错误翻成 409，别让前端看到「UNIQUE constraint」。
-            if (/还有一轮/.test(String(e.message || ''))) throw new HttpError(409, e.message);
+            if (/还有一轮|工作区已有一轮/.test(String(e.message || ''))) throw new HttpError(409, e.message);
             throw e;
           }
           started.done.catch((e) => {
@@ -1271,6 +1247,21 @@ export function createHandler(core, opts = {}) {
 
           if (vm[2] === 'verify' && req.method === 'POST') {
             const b = await readBody(req);
+            // 「开启本项目只读查证并查库」：老项目不动，由用户在这一张卡上显式开启。
+            // 授权范围 = 项目现有全部源目录；项目没配目录就明确拒绝。
+            if (b.enableProject === true) {
+              const project = t.project_id
+                ? core.getProject(t.project_id)
+                : core.findProject(t.project);
+              if (!project) return json(res, 400, { error: '任务还没有归属项目' });
+              const dirs = (project.dirs || []).map((d) => d.path).filter(Boolean);
+              if (!dirs.length) return json(res, 400, { error: '先给项目配一个源目录' });
+              core.updateProject(project.id, {
+                verify_enabled: true,
+                verify_dirs: dirs,
+                ...(b.verifyModel !== undefined ? { verify_model: b.verifyModel } : {})
+              });
+            }
             const r = verifyQueue.enqueue(id, { force: b.force === true, requestedBy: 'manual' });
             const { done, task, project, dirs, snapshot, auth, ...rest } = r;
             if (!r.skipped && done && typeof done.catch === 'function') {
@@ -1304,7 +1295,7 @@ export function createHandler(core, opts = {}) {
           const project = task.project_id
             ? core.getProject(task.project_id)
             : core.findProject(task.project);
-          const auth = authorizationSnapshot(project);
+          const auth = authSnapshotFor(core, project);
           const reqNow = project ? requirementHash(task, project, {
             filesDir: core.filesDir, imagesDir: core.imagesDir
           }) : '';
@@ -1380,10 +1371,10 @@ export function createHandler(core, opts = {}) {
               const review = core.getReviewCase(selected);
               if (review?.task_id === id) cases.push(review);
             }
+            const policies = core.listReviewPolicies(id);
             return json(res, 200, {
-              latest: core.latestReviewCase(id),
-              cases,
-              policies: core.listReviewPolicies(id)
+              latest: cases[0] || null, cases, policies,
+              readiness: reviewReadiness(core, t, cases, policies)
             });
           }
           if (rm[2] === 'review/start' && req.method === 'POST') {
@@ -1397,8 +1388,8 @@ export function createHandler(core, opts = {}) {
               return json(res, 200, { policy: core.createReviewPolicy({
                 taskId: id, autoClose: b.autoClose === true,
                 maxRounds: b.maxRounds, maxMinutes: b.maxMinutes, maxCost: b.maxCost,
-                requireDiff: b.requireDiff, requireTest: b.requireTest,
-                acceptance: b.acceptance, allowedActions: b.allowedActions
+                requireDiff: b.requireDiff, requireTest: b.requireTest, requireCabinetTest: b.requireCabinetTest,
+                acceptance: b.acceptance, acceptanceItems: b.acceptanceItems, allowedActions: b.allowedActions
               }) });
             } catch (e) { return json(res, 400, { error: e.message }); }
           }
@@ -1412,8 +1403,15 @@ export function createHandler(core, opts = {}) {
         const rd = p.match(/^\/api\/reviews\/([^/]+)\/decision$/);
         if (rd && req.method === 'POST') {
           const b = await readBody(req);
-          try { return json(res, 200, { review: decideReview(core, decodeURIComponent(rd[1]), b) }); }
+          try { return json(res, 200, { review: decideReview(core, decodeURIComponent(rd[1]), {
+            decision: b.decision, note: b.note
+          }) }); }
           catch (e) { return json(res, 400, { error: e.message }); }
+        }
+        const ra = p.match(/^\/api\/reviews\/([^/]+)\/acceptance$/);
+        if (ra && req.method === 'POST') {
+          const b = await readBody(req);
+          return json(res, 200, { review: setReviewAcceptance(core, decodeURIComponent(ra[1]), b) });
         }
       }
 
@@ -1470,7 +1468,7 @@ export function createHandler(core, opts = {}) {
           if (req.method === 'POST') {
             const b = await readBody(req);
             const project = t.project_id ? core.getProject(t.project_id) : core.findProject(t.project);
-            const auth = project ? authorizationSnapshot(project) : { enabled: false, hash: '' };
+            const auth = project ? authSnapshotFor(core, project) : { enabled: false, hash: '' };
             const hash = project ? requirementHash(t, project, {
               filesDir: core.filesDir, imagesDir: core.imagesDir
             }) : '';
@@ -1716,7 +1714,7 @@ export function createHandler(core, opts = {}) {
 
       // 真实测试证据：命令 + 退出码 + 日志，必须绑定当前已核验的 Diff。
       {
-        const tm = p.match(/^\/api\/tasks\/([^/]+)\/test-evidence$/);
+        const tm = p.match(/^\/api\/tasks\/([^/]+)\/(test-evidence|run-tests)$/);
         if (tm && req.method === 'POST') {
           const id = decodeURIComponent(tm[1]);
           const task = core.getTask(id);
@@ -1727,6 +1725,13 @@ export function createHandler(core, opts = {}) {
           }) : '';
           const b = await readBody(req);
           try {
+            if (tm[2] === 'run-tests') {
+              if (!runner?.withWorkspaceTest) return json(res, 503, { error: '本地测试运行器未启用' });
+              const artifact = await runProjectTest({
+                core, runner, task, project, requirementHash: hash, diffId: b.diffArtifactId
+              });
+              return json(res, 200, { artifact });
+            }
             const artifact = core.recordTestEvidence({
               taskId: id, command: b.command, exitCode: b.exitCode,
               log: b.log || b.content, note: b.note,
@@ -1762,6 +1767,11 @@ export function createHandler(core, opts = {}) {
                   body: b.body, structured: b.structured, source: b.source || 'manual',
                   requirementHash: b.requirement_hash || '', expectedVersion: b.expectedVersion
                 });
+                // 「需求共识」在界面上是一块：保存共识就同步需求说明，
+                // 避免标题是 vN、正文却还是旧 brief。
+                if (b.syncBrief !== false && String(context.body || '').trim()) {
+                  core.setBrief(id, context.body, { source: 'user' });
+                }
                 return json(res, 200, { context });
               } catch (e) {
                 if (e.code === 'ECONFLICT') return json(res, 409, { error: e.message });
@@ -1779,6 +1789,30 @@ export function createHandler(core, opts = {}) {
         }
       }
 
+      {
+        const flow = p.match(/^\/api\/tasks\/([^/]+)\/(dispatch|rework|sign-off|stop|delivery)$/);
+        if (flow) {
+          const id = decodeURIComponent(flow[1]);
+          const action = flow[2];
+          const task = core.getTask(id);
+          if (!task) return json(res, 404, { error: '任务不存在' });
+          if (!autopilot) return json(res, 503, { error: '自动接力服务未启用' });
+          if (action === 'delivery' && req.method === 'GET') {
+            return json(res, 200, { delivery: autopilot.delivery(id, { file: url.searchParams.get('file') }) });
+          }
+          if (action === 'delivery' || req.method !== 'POST') return json(res, 405, { error: '方法不支持' });
+          if (action === 'stop') { autopilot.stop(id); return json(res, 200, { stopped: true }); }
+          const b = await readBody(req);
+          if (action === 'sign-off') return json(res, 200, autopilot.signOff(id, b?.acknowledgedDeliveryId));
+          if (action === 'dispatch') {
+            const classified = b.fastTrack === true && queue && task.classify_state !== 'done'
+              ? () => queue.enqueue(id, { keepProject: true }) : () => queue?.pendingTask?.(id);
+            autopilot.dispatch(id, { ...b, classified });
+          } else autopilot.rework(id, b);
+          return json(res, 202, { queued: true });
+        }
+      }
+
       // 单条任务 + 它的对话 + 最近一次查证
       {
         const dm = p.match(/^\/api\/tasks\/([^/]+)$/);
@@ -1788,10 +1822,11 @@ export function createHandler(core, opts = {}) {
           if (!t) return json(res, 404, { error: '任务不存在' });
           const cv = currentVerification(t);
           return json(res, 200, {
-            task: t,
+            task: { ...t, live_state: autopilot?.liveState(id) || null },
             messages: core.listMessages(id),
             verification: cv.verification,
-            verification_current: cv.current
+            verification_current: cv.current,
+            delivery: autopilot?.delivery(id, { task: t }) || null
           });
         }
       }
@@ -1848,7 +1883,26 @@ export function createHandler(core, opts = {}) {
             });
           }
           const updated = core.setBrief(t.id, r.brief, { source: 'auto' });
-          return json(res, 200, { brief: updated.brief, brief_at: updated.brief_at, from: r.backend });
+          // 用户明确点了「重新生成」：顺手推进一版需求共识，保证概览/审理
+          // 预填读到的是同一份正文。自动过期刷新不写，避免版本空转。
+          let context = null;
+          if (b.force === true && String(r.brief || '').trim()) {
+            const cur = core.getTaskContext(t.id);
+            try {
+              context = core.saveTaskContext(t.id, {
+                body: r.brief,
+                expectedVersion: cur ? cur.version : 0,
+                source: 'brief',
+                requirementHash: project ? requirementHash(t, project, {
+                  filesDir: core.filesDir, imagesDir: core.imagesDir
+                }) : ''
+              });
+            } catch { /* 并发更新过共识时，保留已生成的需求说明 */ }
+          }
+          return json(res, 200, {
+            brief: updated.brief, brief_at: updated.brief_at, from: r.backend,
+            context
+          });
         } catch (e) {
           return json(res, 500, { error: '生成失败：' + String(e.message || e).slice(0, 200) });
         }
@@ -1859,6 +1913,57 @@ export function createHandler(core, opts = {}) {
         const b = await readBody(req);
         const t = core.setBrief(b.taskId, b.brief);
         return json(res, 200, { brief: t.brief, brief_at: t.brief_at });
+      }
+
+      // 「整理需求共识并开工」：原文 + 快速澄清 + 仓库查证 → 需求说明，
+      // 同时落成 task_context 新版本、清空 dev_gaps、放行 dev_ready。
+      {
+        const cm = p.match(/^\/api\/tasks\/([^/]+)\/consensus$/);
+        if (cm && req.method === 'POST') {
+          const id = decodeURIComponent(cm[1]);
+          const t = core.getTask(id);
+          if (!t) return json(res, 404, { error: '任务不存在' });
+          if (t.merged_into || t.archived_at) return json(res, 400, { error: '已合并 / 已归档的任务不能整理' });
+          const b = await readBody(req);
+          const project = t.project_id ? core.getProject(t.project_id) : core.findProject(t.project);
+          const verification = currentVerification(t).valid || null;
+          const clarifications = core.listMessages(id)
+            .filter((m) => m.role === 'user' && String(m.text || '').trim())
+            .map((m) => String(m.text).trim())
+            .slice(-12);
+          const writer = createBriefWriter({
+            ...opts,
+            imagesDir: core.imagesDir,
+            filesDir: core.filesDir,
+            mode: core.loadSettings().backend,
+            model: core.loadSettings().model
+          });
+          try {
+            const r = await writer.write({
+              task: { ...t, messages: core.recentMessages(id, 8) },
+              project,
+              verification,
+              clarifications
+            });
+            const saved = core.setBrief(id, r.brief, { source: 'auto' });
+            const ctx = core.getTaskContext(id);
+            const hash = project ? requirementHash(t, project, {
+              filesDir: core.filesDir, imagesDir: core.imagesDir
+            }) : '';
+            const context = core.saveTaskContext(id, {
+              body: r.brief,
+              expectedVersion: ctx ? ctx.version : 0,
+              source: 'consensus',
+              requirementHash: hash
+            });
+            const updated = core.patch(id, { dev_ready: true, dev_gaps: [] });
+            return json(res, 200, {
+              brief: saved.brief, brief_at: saved.brief_at, context, task: updated
+            });
+          } catch (e) {
+            return json(res, 500, { error: '整理失败：' + String(e.message || e).slice(0, 200) });
+          }
+        }
       }
 
       if (p === '/api/chat' && req.method === 'POST') {
@@ -1902,7 +2007,8 @@ export function createHandler(core, opts = {}) {
             userText,
             images,
             files,
-            projects: core.listProjects()
+            projects: core.listProjects(),
+            verification: currentVerification(t).valid || null
           });
         } catch (e) {
           // CLI 通道不支持图片时 backend 直接抛错 —— 原样显示给用户，
@@ -1926,6 +2032,10 @@ export function createHandler(core, opts = {}) {
           patch.needs_project = false;
           try { updated = core.patch(t.id, patch); } catch { /* 字段非法就跳过 */ }
         }
+        // 模型判断哪些澄清点已经消除：只更新缺口，不替用户放行 dev_ready。
+        if (Array.isArray(result.gaps)) {
+          try { updated = core.patch(t.id, { dev_gaps: result.gaps }); } catch { /* 跳过 */ }
+        }
 
         const msg = core.pushMessage(t.id, {
           role: 'assistant',
@@ -1936,6 +2046,8 @@ export function createHandler(core, opts = {}) {
         return json(res, 200, {
           reply: result.reply,
           patch: result.patch,
+          clarify_points: result.clarify || [],
+          dev_gaps: core.getTask(t.id).dev_gaps,
           message: msg,
           task: core.getTask(t.id)
         });
@@ -1954,7 +2066,7 @@ export function createHandler(core, opts = {}) {
         if (action === '/move') {
           if (req.method !== 'POST') return json(res, 405, { error: '用 POST' });
           const b = await readBody(req);
-          return json(res, 200, core.move(id, b.status));
+          return json(res, 200, core.move(id, b.status, b.completion_override_note));
         }
 
         if (action === '/reclassify') {
@@ -1984,15 +2096,26 @@ export function createHandler(core, opts = {}) {
               const target = core.getSession(sid);
               if (!target) return json(res, 400, { error: '自动送审目标 Session 不存在' });
               if (target.task_id !== id) return json(res, 400, { error: '自动送审目标不属于这个任务' });
-              if (target.role !== 'review' || target.agent !== 'codex') {
-                return json(res, 400, { error: '自动送审目标必须是具备只读沙箱的 Codex review 会话' });
+              if (target.role !== 'review' || (target.agent !== 'codex' && !target.read_only)) {
+                return json(res, 400, { error: '自动送审目标必须是具备只读沙箱的审阅会话' });
               }
               body.auto_review_session_id = sid;
             } else {
               body.auto_review_session_id = null;
             }
           }
-          return json(res, 200, core.patch(id, body));
+          const updated = core.patch(id, body);
+          if (body.autopilot === false) autopilot?.stopChain(id);
+          if (Object.hasOwn(body, 'verify_auto') && verifyQueue) {
+            const project = updated.project_id ? core.getProject(updated.project_id) : core.findProject(updated.project);
+            if (shouldVerify(updated, project)) {
+              try {
+                const queued = verifyQueue.enqueue(id);
+                queued.done?.catch(() => {});
+              } catch (err) { console.warn('[task-inbox] 自动查证排队失败：' + err.message); }
+            }
+          }
+          return json(res, 200, updated);
         }
 
         if (req.method === 'DELETE') {
@@ -2015,8 +2138,9 @@ export function createHandler(core, opts = {}) {
       res.end('not found');
     } catch (e) {
       // 自己抛的 HttpError 带状态码（413/400），其余当 400 处理
-      const status = e instanceof HttpError ? e.status : 400;
-      json(res, status, { error: e instanceof Error ? e.message : String(e) });
+      const status = e instanceof HttpError ? e.status : e.code === 'EREVIEW' ? 409 : 400;
+      json(res, status, { error: e instanceof Error ? e.message : String(e),
+        ...(e.code === 'EREVIEW' ? { code: e.code } : {}) });
     }
   };
 
@@ -2033,6 +2157,11 @@ export function start(core, opts = {}) {
   // 原样传给查证队列，否则查证完成会拿一个 verification 去调分类监听者。
   const verifyOpts = { ...opts };
   delete verifyOpts.onDone;
+  // 角色默认里的「查证模型」作为兜底：项目 verify_model / default_model 仍优先，
+  // 都没有时才用全局 role_defaults.verification.model。
+  if (!verifyOpts.resolveModel) {
+    verifyOpts.resolveModel = (project) => core.resolveRoleDefaults(project, 'verification').model;
+  }
   const verifyQueue = opts.verifyQueue || createVerificationQueue(core, verifyOpts);
   const classifyOpts = {
     ...opts,
@@ -2054,6 +2183,7 @@ export function start(core, opts = {}) {
     }
   };
   const queue = opts.queue || createClassifyQueue(core, classifyOpts);
+  let autopilot;
   // 服务启动时先把上次没跑完的 Turn 收成 unknown，再后台核对。
   // 必须在 listen 之前做：先让端口可用、再标状态，会有一段「页面能打开、
   // 但卡片显示 running」的假运行窗口。
@@ -2061,8 +2191,12 @@ export function start(core, opts = {}) {
     core,
     dataDir: core.dataDir,
     adapters: opts.adapters,
-    timeoutMs: opts.agentTimeoutMs
+    timeoutMs: opts.agentTimeoutMs,
+    onProgress: event => autopilot?.agentProgress(event)
   });
+  autopilot = createAutopilot({ core, runner, verifyQueue,
+    currentVerification: task => currentVerificationFor(core, task),
+    reviewMaterial: (task, turnId) => materialForTask(core, task, 'review', turnId) });
   const recoveredTurns = runner.recover();
   // 能力登记是观测事实，不阻塞启动；失败标 unknown 即可。
   Promise.resolve(runner.listCapabilities?.()).then((list) => {
@@ -2108,24 +2242,19 @@ export function start(core, opts = {}) {
       console.warn('[task-inbox] 协作意图落库失败：' + String(e.message || e).slice(0, 200));
     }
   });
-  // 规则明确的重复动作：有效 dev Turn（completed 且产生 Diff）自动送固定
-  // 只读 review Session。退回、驳回和结案仍由人处理。
-  const offAutoReview = core.onTurnFinished(({ turn, session, task }) => {
-    if (!turn || !session || !task) return;
-    if (session.role !== 'dev' || turn.status !== 'completed') return;
-    if (!task.auto_review_session_id) return;
-    setTimeout(() => {
-      runAutoReview({ core, runner, turn, session, task }).catch((e) => {
-        console.warn('[task-inbox] 自动送审失败：' + String(e.message || e).slice(0, 200));
-      });
-    }, 80);
+  const offAutoReview = core.onTurnFinished((event) => {
+    queueMicrotask(() => {
+      try { autopilot.turnFinished(event); }
+      catch (e) { console.warn('[task-inbox] 自动接力失败：' + String(e.message || e).slice(0, 200)); }
+    });
   });
   const stopSummary = () => {
     try { offSummary(); } catch { /* 已解绑 */ }
     try { offIntent(); } catch { /* 已解绑 */ }
     try { offAutoReview(); } catch { /* 已解绑 */ }
+    return autopilot.close();
   };
-  const handler = createHandler(core, { ...opts, queue, runner, verifyQueue, summarizer });
+  const handler = createHandler(core, { ...opts, queue, runner, verifyQueue, summarizer, autopilot });
   const portQueue = opts.ports || [preferred, ...FALLBACK_PORTS.filter((x) => x !== preferred)];
 
   return new Promise((resolve) => {

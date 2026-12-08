@@ -121,6 +121,39 @@ console.log('\n=== 5. 确认+共识+待发送原子落盘，目标固定 ===');
   eq('需求变化未误确认', core.getDecision(req.id).status, 'pending');
 }
 
+console.log('\n=== 6. 无 Session 也能建 / 确认决策（只写共识） ===');
+{
+  const d = core.createDecision({
+    taskId: task.id, question: '没有会话时选哪个？',
+    options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }]
+  });
+  eq('创建时可以不绑会话', d.target_session_id, null);
+  const before = core.getTaskContext(task.id).version;
+  const r = core.confirmDecision(d.id, { optionId: 'a', note: '只写共识' });
+  eq('确认成功', r.decision.status, 'resolved');
+  eq('不生成交接记录', r.handoff, null);
+  ok('共识推进一版', r.context.version === before + 1);
+  ok('共识里记录决定', String(core.getTaskContext(task.id).body).includes('只写共识'));
+  eq('不需要后续投递', core.listHandoffs(task.id).length, 1);   // 只有第 5 节那条
+  const again = core.confirmDecision(d.id, { optionId: 'b' });
+  eq('重复确认幂等', again.decision.selected_option_id, 'a');
+  eq('重复确认不再推进共识', again.context.version, r.context.version);
+}
+
+console.log('\n=== 7. 投递给 plan 会话，role 跟随目标 ===');
+{
+  const plan = core.createSession({ taskId: task.id, role: 'plan', agent: 'opencode', workingDirectory: tmp });
+  const d = core.createDecision({
+    taskId: task.id, question: '规划会话怎么推进？',
+    options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }],
+    targetSessionId: plan.id
+  });
+  const r = core.confirmDecision(d.id, { optionId: 'a' });
+  eq('交接角色是 plan', r.handoff.role, 'plan');
+  eq('交接目标正确', r.handoff.target_session_id, plan.id);
+  ok('规划会话材料带问题', String(r.handoff.body).includes('规划会话怎么推进'));
+}
+
 core.close();
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log('\n结果: ' + pass + ' 通过, ' + fail + ' 失败');

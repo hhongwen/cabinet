@@ -105,6 +105,8 @@ export function shouldVerify(task, project) {
   if (!task || !project) return false;
   // 1B-0：老项目默认关闭。没有显式开启就不自动查，手动入口也会被 server 拒绝。
   if (!authorizationSnapshot(project).enabled) return false;
+  if (task.archived_at || task.merged_into || task.status === 'done') return false;
+  if (task.verify_auto != null) return task.verify_auto === true;
   const cat = String(task.category || '').trim();
   return cat === '开发' || cat === '运维';
 }
@@ -298,6 +300,7 @@ export function createVerificationQueue(core, opts = {}) {
   const run = opts.run || runReadOnlyAnalysis;
   const prepareWorkspace = opts.prepareWorkspace || prepareReadOnlyWorkspace;
   const model = opts.model || DEFAULT_MODEL;
+  const resolveModel = typeof opts.resolveModel === 'function' ? opts.resolveModel : null;
   const baseDir = opts.baseDir || path.join(core.dataDir, 'verifications');
   const timeoutMs = Number(opts.timeoutMs) > 0 ? Number(opts.timeoutMs) : 5 * 60 * 1000;
   let running = null;
@@ -309,7 +312,14 @@ export function createVerificationQueue(core, opts = {}) {
   let pumping = false;
 
   function authFor(project) {
-    return authorizationSnapshot(project, { model });
+    let m = model;
+    if (resolveModel) {
+      try {
+        const picked = String(resolveModel(project) || '').trim();
+        if (picked) m = picked;
+      } catch { /* 回退到构造时的默认模型 */ }
+    }
+    return authorizationSnapshot(project, { model: m });
   }
 
   function prepare(taskId, { force = false, requestedBy = 'auto' } = {}) {
@@ -324,6 +334,9 @@ export function createVerificationQueue(core, opts = {}) {
     const auth = authFor(project);
     if (!auth.enabled) {
       return { skipped: true, reason: '项目未开启查证授权，请先在项目设置中显式授权' };
+    }
+    if (requestedBy === 'auto' && task.verify_auto === false) {
+      return { skipped: true, reason: '任务已关闭自动查证' };
     }
 
     const { dirs, missing } = resolveDirs({ dirs: auth.dirs.map((p) => ({ path: p })) });
@@ -385,15 +398,19 @@ export function createVerificationQueue(core, opts = {}) {
 
   function enqueue(taskId, options = {}) {
     const prepared = prepare(taskId, options);
-    if (prepared.skipped) return prepared;
+    if (prepared.skipped) {
+      const id = prepared.verification?.id;
+      const done = id && (running === id ? activePromise : waiting.find(job => job.prepared.verification.id === id)?.done);
+      return done ? { ...prepared, done } : prepared;
+    }
     if (closed) {
       prepared.snapshot?.cleanup();
       return { skipped: true, reason: '查证队列已关闭', verification: prepared.verification };
     }
-    const done = new Promise((resolve) => {
-      waiting.push({ prepared, resolve });
-      pump();
-    });
+    let resolve;
+    const done = new Promise(finish => { resolve = finish; });
+    waiting.push({ prepared, resolve, done });
+    pump();
     return { ...prepared, done };
   }
 
@@ -421,9 +438,10 @@ export function createVerificationQueue(core, opts = {}) {
     })();
   }
 
-  function cancelWaiting(reason) {
-    while (waiting.length) {
-      const job = waiting.shift();
+  function cancelWaiting(reason, taskId = null) {
+    for (let i = waiting.length - 1; i >= 0; i--) {
+      if (taskId !== null && waiting[i].prepared.task.id !== taskId) continue;
+      const [job] = waiting.splice(i, 1);
       job.prepared.snapshot?.cleanup();
       try {
         core.finishVerification(job.prepared.verification.id, {
@@ -437,6 +455,11 @@ export function createVerificationQueue(core, opts = {}) {
         verification: core.getVerification(job.prepared.verification.id) || job.prepared.verification
       });
     }
+  }
+
+  function cancelTask(id) {
+    cancelWaiting('查证已取消', id);
+    if (running && core.getVerification(running)?.task_id === id) activeController?.abort();
   }
 
   async function stop() {
@@ -454,12 +477,13 @@ export function createVerificationQueue(core, opts = {}) {
     const { verification, task, project, dirs, missing, snapshot, auth } = prepared;
     const projectNow = core.getProject(project.id);
     const authNow = authFor(projectNow);
-    if (!authNow.enabled || authNow.hash !== auth.hash) {
+    const autoDisabled = verification.requested_by === 'auto' && core.getTask(task.id)?.verify_auto === false;
+    if (!authNow.enabled || authNow.hash !== auth.hash || autoDisabled) {
       snapshot?.cleanupWorkspace();
       core.finishVerification(verification.id, {
         state: 'failed',
         findings: { facts: [], suggestions: [], questions: [], unverified: [] },
-        error: '查证授权已撤销或变更，本次未启动',
+        error: autoDisabled ? '任务已关闭自动查证，本次未启动' : '查证授权已撤销或变更，本次未启动',
         model: auth.model
       });
       const v = core.getVerification(verification.id);
@@ -532,7 +556,8 @@ export function createVerificationQueue(core, opts = {}) {
       });
       const srcNow = sourceVersionHash(authFinal.dirs || []);
       const authHashNow = authFinal.hash;
-      const stale = !authFinal.enabled
+      const autoDisabledNow = verification.requested_by === 'auto' && currentTask?.verify_auto === false;
+      const stale = autoDisabledNow || !authFinal.enabled
         || !projectFinal
         || reqNow !== verification.requirement_hash
         || srcNow !== (prepared.sourceHash || '')
@@ -542,7 +567,8 @@ export function createVerificationQueue(core, opts = {}) {
         state: stale ? 'superseded' : state,
         findings,
         rawText: parsed.raw,
-        error: stale ? '需求、工作区或授权已变化，结果已过期' : '',
+        error: autoDisabledNow ? '任务已关闭自动查证，结果已过期'
+          : stale ? '需求、工作区或授权已变化，结果已过期' : '',
         model: useModel,
         sessionId: r.sessionId,
         eventsFile: r.eventsFile
@@ -581,7 +607,7 @@ export function createVerificationQueue(core, opts = {}) {
   }
 
   return {
-    enqueue, prepare, runPrepared: runOne, stop, close,
+    enqueue, prepare, runPrepared: runOne, cancelTask, stop, close,
     get running() { return running; },
     get pending() { return waiting.length; },
     get closed() { return closed; }

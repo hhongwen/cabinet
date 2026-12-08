@@ -31,6 +31,7 @@ test('全局待决定：打开指定审理并仅确认该记录', async ({ page,
   await page.locator(`#decDlg [data-record="${first.id}"]`).click();
   const sect = page.locator('.sect[data-k="review"]');
   await expect(sect).toBeVisible();
+  await sect.getByRole('button', { name: '人工确认', exact: true }).click();
   await expect(sect).toContainText('待验收');
   await expect(sect.locator('[data-review-action="approve"]')).toHaveAttribute('data-review-id', first.id);
   await sect.getByRole('button', { name:'人工通过' }).click();
@@ -49,11 +50,12 @@ test('全局待决定：打开指定审理并仅确认该记录', async ({ page,
   await expect(sect).toContainText('已结案');
   const { cases } = await (await request.get('/api/tasks/' + task.id + '/reviews')).json();
   expect(cases.find(c => c.id === first.id).status).toBe('closed');
-  expect(cases.find(c => c.id === second.id).status).toBe('waiting_decision');
+  expect(cases.find(c => c.id === second.id).status).toBe('superseded');
+  expect((await (await request.get('/api/tasks/' + task.id)).json()).task.status).toBe('done');
 });
 
 
-test('受控审理：桌面登记真实测试结果后可结案', async ({ page, request }) => {
+test('受控审理：缺证、失败、旧 Diff 和人工通过都有可操作的下一步', async ({ page, request }) => {
   const name = title('p-review-evidence');
   await request.post('/api/projects', { data: { name } });
   const task = await (await request.post('/api/tasks', {
@@ -64,32 +66,36 @@ test('受控审理：桌面登记真实测试结果后可结案', async ({ page,
   });
 
   const dataDir = path.join(os.tmpdir(), 'cabinet-e2e');
-  const rel = 'artifacts/e2e-review.diff';
-  fs.mkdirSync(path.join(dataDir, 'artifacts'), { recursive: true });
-  const diffText = 'diff --git a/a b/a\n+ok\n';
-  fs.writeFileSync(path.join(dataDir, rel), diffText, 'utf8');
-  const sha = crypto.createHash('sha256').update(Buffer.from(diffText)).digest('hex');
+  function addDiff(id, diffText) {
+    const rel = 'artifacts/' + id + '.diff';
+    fs.mkdirSync(path.join(dataDir, 'artifacts'), { recursive: true });
+    fs.writeFileSync(path.join(dataDir, rel), diffText, 'utf8');
+    const sha = crypto.createHash('sha256').update(diffText).digest('hex');
+    const db = new DatabaseSync(path.join(dataDir, 'tasks.db'));
+    try {
+      db.prepare(`INSERT INTO artifacts
+        (id, task_id, source_kind, source_id, kind, path, sha256, bytes, media_type,
+         check_state, check_note, meta, created_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+        id, task.id, 'task', null, 'diff', rel, sha, Buffer.byteLength(diffText),
+        'text/x-diff', 'checked', '', '{}', new Date().toISOString()
+      );
+    } finally { db.close(); }
+  }
   const diffId = 'art_e2e_review_diff';
-  const db = new DatabaseSync(path.join(dataDir, 'tasks.db'));
-  try {
-    db.prepare(`INSERT INTO artifacts
-      (id, task_id, source_kind, source_id, kind, path, sha256, bytes, media_type,
-       check_state, check_note, meta, created_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
-      diffId, task.id, 'task', null, 'diff', rel, sha, Buffer.byteLength(diffText),
-      'text/x-diff', 'checked', '', '{}', new Date().toISOString()
-    );
-  } finally { db.close(); }
+  addDiff(diffId, 'diff --git a/a b/a\n+ok\n');
   await request.post('/api/tasks/' + task.id + '/review-policies', {
-    data: { acceptance: '真实测试通过', autoClose: true, maxRounds: 2, requireDiff: true, requireTest: true }
+    data: { acceptance: '真实测试通过', autoClose: false, maxRounds: 1, requireDiff: true, requireTest: true }
   });
+  const review = (await (await request.post('/api/tasks/' + task.id + '/review/start', { data: {} })).json()).review;
+  await request.post('/api/reviews/' + review.id + '/acceptance', { data: { itemId: 'a1', mode: 'manual' } });
 
   await page.goto('/');
   await page.locator(`.card[data-id="${task.id}"]`).click();
-  await page.locator('[data-dr-tab="materials"]').click();
-  const sect = page.locator('.sect[data-k="review"]');
-  await sect.locator('.sect-h').click();
-  await sect.locator('[data-test-evidence]').click();
+  const overview = page.locator('#drOverview .dr-next');
+  await expect(overview).toContainText('待补证');
+  await expect(overview.locator('.primary')).toHaveText('登记测试结果');
+  await overview.locator('.primary').click();
   const evidenceDlg = page.locator('dialog[open]', { hasText: '登记真实测试结果' });
   await expect(evidenceDlg).toBeVisible();
   await evidenceDlg.getByRole('textbox', { name: '测试命令' }).fill('node test.js');
@@ -106,18 +112,47 @@ test('受控审理：桌面登记真实测试结果后可结案', async ({ page,
   }
   const before = await (await request.get('/api/tasks/' + task.id + '/artifacts')).json();
   expect(before.artifacts.some(x => x.kind === 'test')).toBe(false);
-  await code.fill('0');
-  await evidenceDlg.locator('.ask-field textarea').fill('test passed');
+  await code.fill('1');
   await evidenceDlg.locator('.dlg-foot button.primary').click();
-  await expect.poll(async () => {
-    const r = await (await request.get('/api/tasks/' + task.id + '/artifacts')).json();
-    const a = (r.artifacts || []).find((x) => x.kind === 'test');
-    return a?.meta?.diff_id;
-  }).toBe(diffId);
+  await expect(overview).toContainText('当前 Diff 的测试未通过');
+  await expect(overview.locator('.primary')).toHaveText('登记测试结果');
 
-  const review = await (await request.post('/api/tasks/' + task.id + '/review/start', { data: {} })).json();
-  expect(review.review.status).toBe('closed');
-  expect(review.review.decision).toBe('approved');
+  async function recordPassingTest(primary){
+    await primary.click();
+    await evidenceDlg.getByRole('textbox', { name: '测试命令' }).fill('node test.js');
+    await code.fill('0');
+    await evidenceDlg.locator('.ask-field textarea').fill('test passed');
+    await evidenceDlg.locator('.dlg-foot button.primary').click();
+  }
+  await recordPassingTest(overview.locator('.primary'));
+  await expect(overview.locator('.primary')).toHaveText('查看并确认');
+
+  const latestDiff = 'art_e2e_review_latest_diff';
+  addDiff(latestDiff, 'diff --git a/a b/a\n+changed\n');
+  await page.reload();
+  await page.locator('#navDecisions').click();
+  await page.locator(`#decDlg [data-record="${review.id}"]`).click();
+  const sect = page.locator('.sect[data-k="review"]');
+  const primary = sect.locator('.primary');
+  await expect(sect).toContainText('已有测试未绑定最新 Diff');
+  await expect(primary).toHaveText('登记测试结果');
+  await expect(sect.getByRole('button', { name: '人工通过' })).toHaveCount(0);
+
+  await recordPassingTest(primary);
+  await expect(primary).toHaveText('人工通过');
+  await expect(primary).toBeFocused();
+  await primary.click();
+  await page.getByRole('dialog', { name:'人工决定依据（可选）' }).getByRole('button', { name:'确定' }).click();
+  await expect(sect).toContainText('已结案');
+
+  const artifacts = (await (await request.get('/api/tasks/' + task.id + '/artifacts')).json()).artifacts;
+  const currentTest = artifacts.find((x) => x.kind === 'test' && x.meta?.diff_id === latestDiff);
+  const final = (await (await request.get('/api/tasks/' + task.id + '/reviews')).json()).latest;
+  expect(final.id).toBe(review.id);
+  expect(final.rounds).toBe(1);
+  expect(final.decision).toBe('approved');
+  expect(final.evidence_ids).toContain(currentTest.id);
+  expect(final.checks['evidence:test'].ok).toBe(true);
 });
 
 

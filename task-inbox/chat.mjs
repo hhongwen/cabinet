@@ -26,6 +26,11 @@ const SYSTEM = `你在帮用户维护一条任务。用户会在下面这条任�
 - status    todo / doing / done
 - note      短备注
 
+除了改字段，你还要维护「待澄清缺口」（dev_gaps）：
+- 输入里会给出当前缺口和查证仍未决的问题；用户补充后，把已经澄清的去掉
+- 只剩真正还需要用户拍板的点；都清楚了就给空数组
+- 不要把「按建议推进」这种能被合理默认的事项留着
+
 判断规则：
 - 用户说「改成 P1」「这个不急」→ 改 priority
 - 用户说「这不是诺华的，是欧加隆的」→ 改 project
@@ -38,9 +43,9 @@ const SYSTEM = `你在帮用户维护一条任务。用户会在下面这条任�
 如果用户在讨论具体做法、问技术问题，就正常讨论，不要硬塞 patch。
 
 输出 JSON：
-{"reply": "一句话回复", "patch": {"priority": "p1"} }
+{"reply": "一句话回复", "patch": {"priority": "p1"}, "dev_gaps": ["还缺的点"], "clarify_points": ["需要用户确认的要点"] }
 
-patch 没有要改的就给 {}。不要输出任何别的文字、不要 markdown 代码块。`;
+dev_gaps / clarify_points 没有就都给 []。不要输出任何别的文字、不要 markdown 代码块。`;
 
 function jsonBlock(text) {
   if (!text) return null;
@@ -105,7 +110,7 @@ export function createChat(opts = {}) {
     return fs.existsSync(s) ? path.resolve(s) : null;
   }
 
-  async function reply({ task, thread, userText, projects, images = [], files = [] }) {
+  async function reply({ task, thread, userText, projects, images = [], files = [], verification = null }) {
     const lines = [];
 
     // 任务现状
@@ -121,6 +126,14 @@ export function createChat(opts = {}) {
       lines.push('原文：\n' + String(task.payload.text).slice(0, 1500));
     }
     if (task.note) lines.push('备注：' + task.note);
+
+    // 待澄清缺口和查证未决问题一起交给模型：它要在这一轮里判断哪些已经被澄清。
+    const gaps = Array.isArray(task.dev_gaps) ? task.dev_gaps.filter(Boolean) : [];
+    if (gaps.length) lines.push('当前待澄清缺口：\n' + gaps.map((g) => '- ' + g).join('\n'));
+    const questions = (verification?.findings?.questions || []).map((q) => q.question).filter(Boolean);
+    if (questions.length) {
+      lines.push('仓库查证仍需用户确认：\n' + questions.map((q) => '- ' + q).join('\n'));
+    }
 
     if (projects && projects.length) {
       lines.push('可选项目：' + projects.map((p) => p.name).join('、'));
@@ -156,7 +169,7 @@ export function createChat(opts = {}) {
 
     if (!parsed) {
       // 模型没给 JSON，把原文当回复，不改字段
-      return { reply: String(r.text || '').trim().slice(0, 600), patch: {}, model: r.model };
+      return { reply: String(r.text || '').trim().slice(0, 600), patch: {}, gaps: null, clarify: [], model: r.model };
     }
 
     const patch = {};
@@ -167,9 +180,17 @@ export function createChat(opts = {}) {
       }
     }
 
+    const cleanList = (v) => Array.isArray(v)
+      ? v.map((x) => String(x || '').trim()).filter(Boolean).slice(0, 20)
+      : null;
+    const nextGaps = cleanList(parsed.dev_gaps);
+    const clarify = cleanList(parsed.clarify_points) || [];
+
     return {
       reply: String(parsed.reply || '').trim().slice(0, 800) || '好',
       patch,
+      gaps: nextGaps,
+      clarify,
       model: r.model
     };
   }

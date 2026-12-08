@@ -77,6 +77,14 @@ console.log('\n=== 2. 触发条件 ===');
   ok('开发 + 有目录触发', shouldVerify(t, project));
   ok('运维 + 有目录触发', shouldVerify({ ...t, category: '运维' }, project));
   ok('工作类不自动触发', !shouldVerify({ ...t, category: '工作' }, project));
+  eq('卡片可以打开非开发分类的自动查证',
+    shouldVerify(core.patch(t.id, { category: '工作', verify_auto: true }), project), true);
+  const disabled = core.patch(t.id, { category: '开发', verify_auto: false });
+  eq('卡片关闭优先于开发分类', shouldVerify(disabled, project), false);
+  const disabledQueue = createVerificationQueue(core, { model: 'fake' });
+  eq('关闭自动查证时自动入队跳过', disabledQueue.enqueue(t.id).skipped, true);
+  await disabledQueue.close();
+  eq('恢复默认后按分类触发', shouldVerify(core.patch(t.id, { verify_auto: null }), project), true);
   ok('没目录不触发', !shouldVerify(t, { ...project, dirs: [] }));
   ok('没授权不触发', !shouldVerify(t, { ...project, verify_enabled: false }));
   ok('授权目录为空不触发', !shouldVerify(t, { ...project, verify_dirs: [] }));
@@ -485,8 +493,8 @@ console.log('\n=== 7d. 授权撤销阻止已排队任务启动 ===');
   }
 }
 
-console.log('\n=== 8. 分类完成自动触发（即使 dev_ready=1 且 gaps 为空） ===');
-{
+if (!process.argv.includes('--offline')) {
+  console.log('\n=== 8. 分类完成自动触发（即使 dev_ready=1 且 gaps 为空） ===');
   const { start } = await import('./server.mjs');
   const fakeAdapter = {
     kind: 'opencode',

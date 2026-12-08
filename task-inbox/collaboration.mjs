@@ -33,6 +33,30 @@ export function jsonObject(text) {
   try { return JSON.parse(body.slice(start, end + 1)); } catch { return null; }
 }
 
+export const REVIEW_OUTPUT = '输出 JSON：{"verdict":"pass 或 changes_requested","items":[{"severity":"blocker 或 warning","file":"相关文件","summary":"可执行的修复建议"}]}。没有问题用 pass 和空列表。';
+
+export function parseReviewResult(text) {
+  const raw = String(text || '').trim();
+  const parsed = jsonObject(raw);
+  const source = Array.isArray(parsed?.items) ? parsed.items : [];
+  let items = source.filter(item => typeof item?.summary === 'string' && item.summary.trim()).map(item => ({
+    severity: item.severity === 'blocker' ? 'blocker' : 'warning',
+    file: typeof item.file === 'string' ? item.file.trim().slice(0, 300) : '',
+    summary: item.summary.trim().slice(0, 600)
+  }));
+  if (parsed?.verdict === 'pass' && Array.isArray(parsed.items) && !source.length) {
+    return { verdict: 'pass', items: [] };
+  }
+  if (!items.length) {
+    items = raw.split('\n').flatMap(line => {
+      const match = line.match(/^\s*(?:[-*+]\s+|\d+[.)]\s+)(.+)/);
+      return match ? [{ severity: 'warning', file: '', summary: match[1].trim().slice(0, 600) }] : [];
+    });
+  }
+  if (!items.length) items.push({ severity: 'warning', file: '', summary: raw.slice(0, 500) || '审阅未返回结论，需人工核对' });
+  return { verdict: 'changes_requested', items: items.slice(0, 20).map((item, i) => ({ ...item, id: 'r' + (i + 1) })) };
+}
+
 /**
  * 解析协议 v1。返回 state=absent 表示这一轮没有协议；invalid 表示有 JSON
  * 但字段/引用不合法；unknown 表示版本不支持。三者都不触发后续动作。
@@ -156,6 +180,9 @@ export function buildMaterialPreview(input = {}) {
     lines.push('\n## 证据');
     for (const a of artifacts) {
       lines.push('- ' + a.id + ' · ' + a.kind + ' · ' + a.path + ' · sha256:' + a.sha256);
+      if (a.kind === 'diff' && a.meta?.unattributed_paths?.length) {
+        lines.push('  归属待确认：' + clip(a.meta.unattributed_paths.join('、'), 2000));
+      }
       if (a.excerpt) {
         lines.push('```' + (a.kind === 'diff' ? 'diff' : '') + '\n'
           + String(a.excerpt).slice(0, 12000) + '\n```');

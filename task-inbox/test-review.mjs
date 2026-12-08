@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { createCore } from './core.mjs';
-import { startReview, decideReview } from './review.mjs';
+import { startReview, decideReview, setReviewAcceptance } from './review.mjs';
 
 let pass = 0, fail = 0;
 const ok = (name, cond, extra = '') => {
@@ -43,9 +43,11 @@ console.log('\n=== 1. 确定性规则自主结案 ===');
   const t = taskWithEvidence('自主结案');
   policy(t, { autoClose: true });
   const r = startReview(core, t.id);
-  eq('规则全过', r.evaluation.ok, true);
-  eq('自动结案', r.review.status, 'closed');
-  eq('决定 approved', r.review.decision, 'approved');
+  eq('逐项验收前等待确认', r.review.status, 'waiting_decision');
+  const closed = setReviewAcceptance(core, r.review.id, { itemId: 'a1', mode: 'manual' });
+  eq('自动结案', closed.status, 'closed');
+  eq('自动结案推进看板', core.getTask(t.id).status, 'done');
+  eq('决定 approved', closed.decision, 'approved');
   eq('验收固定', r.review.acceptance.includes('测试通过'), true);
   ok('证据 id 记录', r.review.evidence_ids.length >= 2);
 }
@@ -56,7 +58,9 @@ console.log('\n=== 2. 规则通过但需人工确认 ===');
   policy(t, { autoClose: false });
   const r = startReview(core, t.id);
   eq('进入待人工', r.review.status, 'waiting_decision');
+  setReviewAcceptance(core, r.review.id, { itemId: 'a1', mode: 'manual' });
   const approved = decideReview(core, r.review.id, { decision: 'approve', note: '我确认' });
+  eq('人工通过推进看板', core.getTask(t.id).status, 'done');
   eq('人工通过后 closed', approved.status, 'closed');
   eq('决定 approved', approved.decision, 'approved');
 }
@@ -182,11 +186,85 @@ console.log('\n=== 5. 缺共识版本 ===');
 console.log('\n=== 6. 预算/轮数 ===');
 {
   const t = taskWithEvidence('预算');
-  policy(t, { autoClose: true, maxRounds: 1 });
-  core.createReviewCase({ taskId: t.id, status: 'waiting_decision', rounds: 1 });
+  const authorization = policy(t, { autoClose: true, maxRounds: 1 });
+  core.createReviewCase({ taskId: t.id, policyId: authorization.id, status: 'waiting_decision', rounds: 1 });
   const r = startReview(core, t.id);
   eq('超轮数不自动通过', r.review.status, 'waiting_decision');
   ok('检查指出轮数', JSON.stringify(r.review.checks).includes('最大审理轮数'));
+}
+
+console.log('\n=== 7. 看板完成与人工豁免 ===');
+{
+  const t = taskWithEvidence('需要豁免');
+  policy(t, { autoClose: false });
+  const first = startReview(core, t.id).review;
+  const second = startReview(core, t.id).review;
+  let blocked;
+  try { core.move(t.id, 'done'); } catch (e) { blocked = e; }
+  eq('未审理直接完成被拦截', blocked?.code, 'EREVIEW');
+  eq('没有改变原看板状态', core.getTask(t.id).status, t.status);
+  core.move(t.id, 'done', '项目以人工现场验证结案');
+  eq('豁免后任务完成', core.getTask(t.id).status, 'done');
+  for (const r of [first, second]) {
+    const saved = core.getReviewCase(r.id);
+    eq('豁免不等于审理通过', saved.decision, 'waived');
+    eq('保留豁免理由', saved.reason, '项目以人工现场验证结案');
+  }
+
+  const dep = core.add({ title: '前置任务', project: t.project });
+  const dependent = taskWithEvidence('有前置的任务');
+  core.linkTasks(dependent.id, dep.id, 'depends_on');
+  policy(dependent, { autoClose: true });
+  const pending = startReview(core, dependent.id).review;
+  eq('前置未完不能自动结案', pending.status, 'waiting_decision');
+  ok('不能绕过前置', /前置/.test(pending.reason));
+  core.move(dep.id, 'done');
+  setReviewAcceptance(core, pending.id, { itemId: 'a1', mode: 'manual' });
+  eq('前置完成后通过审理', core.getTask(dependent.id).status, 'done');
+
+  const parent = taskWithEvidence('要审理的父卡');
+  const kid = core.add({ title: '子卡', project: parent.project });
+  core.linkTasks(kid.id, parent.id, 'parent');
+  policy(parent, { autoClose: false });
+  const parentReview = startReview(core, parent.id).review;
+  ok('父卡等待子项', /子项/.test(parentReview.reason));
+  core.move(kid.id, 'done');
+  eq('父卡所有子项完成后仍等审理', core.getTask(parent.id).status, 'doing');
+  setReviewAcceptance(core, parentReview.id, { itemId: 'a1', mode: 'manual' });
+  decideReview(core, parentReview.id, { decision: 'approve' });
+  eq('父卡通过审理后完成', core.getTask(parent.id).status, 'done');
+}
+
+console.log('\n=== 8. 逐项验收 ===');
+{
+  const t = taskWithEvidence('逐项验收');
+  const other = taskWithEvidence('不同任务的证据');
+  core.createReviewPolicy({
+    taskId: t.id, acceptanceItems: ['人工检查结果', '证据覆盖改动'], autoClose: false
+  });
+  const r = startReview(core, t.id).review;
+  setReviewAcceptance(core, r.id, { itemId: 'a1', mode: 'manual' });
+  let incomplete;
+  try { decideReview(core, r.id, { decision: 'approve' }); } catch (e) { incomplete = e; }
+  ok('只确认一项不能结案', /证据覆盖改动/.test(incomplete?.message || ''));
+  let crossTask;
+  const [foreign] = core.listArtifacts(other.id, { kind: 'diff' });
+  try {
+    setReviewAcceptance(core, r.id, { itemId: 'a2', mode: 'evidence', artifactId: foreign.id });
+  } catch (e) { crossTask = e; }
+  ok('验收证据必须属于当前任务', /本任务/.test(crossTask?.message || ''));
+  const [diff] = core.listArtifacts(t.id, { kind: 'diff' });
+  setReviewAcceptance(core, r.id, { itemId: 'a2', mode: 'evidence', artifactId: diff.id });
+  const artifactPath = core.artifactPath(diff.id);
+  const content = fs.readFileSync(artifactPath, 'utf8');
+  fs.appendFileSync(artifactPath, 'changed');
+  let tampered;
+  try { decideReview(core, r.id, { decision: 'approve' }); } catch (e) { tampered = e; }
+  ok('结案前复核证据内容', /证据覆盖改动/.test(tampered?.message || ''));
+  fs.writeFileSync(artifactPath, content);
+  const closed = decideReview(core, r.id, { decision: 'approve' });
+  eq('验收项全部覆盖后可以结案', closed.status, 'closed');
+  eq('结案保留证据关联', closed.acceptance_checks.a2.artifact_id, diff.id);
 }
 
 core.close();

@@ -21,11 +21,17 @@ const fake = {
       created: !session.external_session_id
     };
   },
-  runTurn({ text, onEvent, signal }) {
-    const delay = /slow/.test(text) ? 5000 : 250;
+  runTurn({ text, onEvent, signal, session }) {
+    const flow = session.role === 'dev' && path.basename(session.working_directory).startsWith('cabinet-e2e-flow-');
+    const delay = /slow/.test(text) ? 5000 : flow ? 1400 : 250;
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         onEvent({ type: 'step_start', part: {} });
+        if (flow && !text.includes('无工作区变更')) {
+          const filePath = path.join(session.working_directory, 'autopilot.txt');
+          fs.appendFileSync(filePath, text.includes('修复已确认的交付问题') ? 'fixed\n' : 'developed\n');
+          onEvent({ type: 'tool_use', part: { tool: 'edit', state: { status: 'completed', input: { filePath } } } });
+        }
         onEvent({ type: 'text', text: '假回复：' + text, part: {} });
         onEvent({ type: 'step_finish', part: { reason: 'stop' } });
         resolve({ externalRef: 'msg_e2e_1', resultText: '假回复：' + text, exitCode: 0, finalReason: 'stop' });
@@ -47,14 +53,30 @@ const fakeCodex = {
   async ensureSession({ session }) {
     return { externalSessionId: session.external_session_id || 'thread_e2e_1', created: !session.external_session_id };
   },
-  async runTurn({ onEvent }) {
+  async runTurn({ onEvent, text, session }) {
+    let resultText = '审阅完成';
+    if (path.basename(session.working_directory).startsWith('cabinet-e2e-flow-')) {
+      if (!session.read_only) throw new Error('自动审阅缺少只读约束');
+      const contents = fs.readFileSync(path.join(session.working_directory, 'autopilot.txt'), 'utf8');
+      resultText = JSON.stringify(text.includes('要求退回') && !contents.includes('fixed')
+        ? { verdict: 'changes_requested', items: [{ severity: 'medium', file: 'autopilot.txt', summary: '请处理边界情况' }] }
+        : { verdict: 'pass', items: [] });
+    }
     onEvent({ type: 'thread.started', thread_id: 'thread_e2e_1' });
-    onEvent({ type: 'item.completed', item: { type: 'agent_message', text: '审阅完成' } });
+    onEvent({ type: 'item.completed', item: { type: 'agent_message', text: resultText } });
     onEvent({ type: 'turn.completed' });
-    return { externalRef: 'thread_e2e_1', resultText: '审阅完成', exitCode: 0, finalReason: 'completed' };
+    return { externalRef: 'thread_e2e_1', resultText, exitCode: 0, finalReason: 'completed' };
   },
   async exportSession() { throw new Error('no export'); }
 };
 
+const _classifyMod = { createClassifier: () => ({
+  async classify({ text, title }) {
+    const flow = text.startsWith('交付自测');
+    return { title, category: '开发', priority: 'p2', kind: 'text', dev_ready: !flow,
+      ...(flow ? { dev_gaps: ['使用哪种模式？'], gap_options: [{ gap: '使用哪种模式？', options: ['常规模式', '简化模式'] }] } : {}) };
+  }
+}) };
+
 const { openRuntime } = await import('../../task-inbox/runtime.mjs');
-await openRuntime({ port: 46300, startOptions: { ports: [46300], adapters: [fake, fakeCodex], summarize: false }, log: () => {} });
+await openRuntime({ port: 46300, startOptions: { ports: [46300], adapters: [fake, fakeCodex], _classifyMod, summarize: false }, log: () => {} });

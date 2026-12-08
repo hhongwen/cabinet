@@ -13,6 +13,9 @@ import path from 'node:path';
 
 import { createOpenCodeAdapter } from './opencode-agent.mjs';
 import { createCodexAdapter } from './codex-agent.mjs';
+import { gitWorkspaceRoot, openWorkspaceSnapshots, observedWritePaths } from './workspace-version.mjs';
+import { requirementHash } from './verification.mjs';
+import { prepareReadOnlyWorkspace } from './readonly-workspace.mjs';
 
 const DEFAULT_TIMEOUT = 30 * 60 * 1000;
 // 任务上下文只随首轮发送，但 brief 可能很长；截断避免一次 prompt 过大。
@@ -80,6 +83,9 @@ export function createAgentRunner(opts = {}) {
 
   // turnId -> { turnId, sessionId, controller, timedOut, done }
   const running = new Map();
+  const workspaceWriters = new Map();
+  const workspaceTests = new Map();
+  let closing = false;
   // 已核对过项目目录的 Session。OpenCode 的 session.directory 在创建时固定，
   // 改 PWD 不会迁移旧会话；旧会话必须在发消息前拦下来。
   const verifiedDirs = new Set();
@@ -145,9 +151,16 @@ export function createAgentRunner(opts = {}) {
     }
   }
 
-  function start({ sessionId, text, raw = false }) {
+  function start({ sessionId, text, raw = false, readOnly = false }) {
+    if (closing) throw new Error('运行器正在退出');
     const session = core.getSession(sessionId);
     if (!session) throw new Error('会话不存在: ' + sessionId);
+    const isolatedReview = session.agent === 'opencode' && session.role === 'review'
+      && (session.read_only || readOnly);
+    const forceReadOnly = session.role === 'review' && (session.read_only || readOnly);
+    if (session.external_session_id && session.status === 'unknown') {
+      throw new Error('外部会话待核对。请先核对状态，或新建会话继续任务。');
+    }
     const clean = String(text || '').trim();
     if (!clean) throw new Error('说点什么再发送');
     ensureDir(session.working_directory);
@@ -162,7 +175,11 @@ export function createAgentRunner(opts = {}) {
     }
     const context = task ? core.getTaskContext(task.id) : null;
     const contextVersion = context ? Number(context.version || 0) : 0;
-    const needsContext = !raw && !session.context_seeded_at;
+    const project = task && (task.project_id ? core.getProject(task.project_id) : core.findProject(task.project));
+    const requirement = project && session.role === 'dev' ? requirementHash(task, project, {
+      filesDir: core.filesDir, imagesDir: core.imagesDir
+    }) : '';
+    const needsContext = !raw && (isolatedReview || !session.context_seeded_at);
     const contextChanged = !needsContext && contextVersion > Number(session.context_version || 0);
     const prompt = needsContext
       ? buildTaskContext(task, session, context) + '\n\n---\n\n' + clean
@@ -172,6 +189,16 @@ export function createAgentRunner(opts = {}) {
 
     const adapter = adapterFor(session.agent);
     if (!adapter) throw new Error('这个 Agent 还没有接入: ' + session.agent);
+
+    let captureError = '';
+    let workspace = null;
+    if (!forceReadOnly && !(session.agent === 'codex' && session.role === 'review')) {
+      try { workspace = gitWorkspaceRoot(session.working_directory); }
+      catch (e) { captureError = e.message; }
+    }
+    const writer = workspaceWriters.get(workspace);
+    if (writer === sessionId) throw new Error('这个会话还有一轮在执行');
+    if (writer) throw new Error('这个 Git 工作区已有一轮在执行，请等待或停止该轮');
 
     const turn = core.startTurn(sessionId, clean);
     // 事件文件路径是**存进数据库**的，必须用 POSIX 分隔符：
@@ -199,6 +226,7 @@ export function createAgentRunner(opts = {}) {
       done: null
     };
     running.set(turn.id, entry);
+    if (workspace) workspaceWriters.set(workspace, sessionId);
 
     // 超时/中断后子进程可能还会吐最后几行。流已经 end 了再 write 会异步
     // 抛 ERR_STREAM_WRITE_AFTER_END —— 不挂 error 监听会直接把进程带走。
@@ -209,10 +237,18 @@ export function createAgentRunner(opts = {}) {
 
     let stderrText = '';
     let contextMarked = false;
+    const reportedWrites = new Set();
     const onEvent = (ev) => {
       if (streamClosed) return;
       try { stream.write(JSON.stringify(ev) + '\n'); } catch { /* 文件已关，不阻断执行 */ }
       if (ev && ev.type === 'stderr' && ev.text) stderrText += ev.text + '\n';
+      if (workspace && session.role === 'dev') {
+        for (const file of observedWritePaths(ev, session.working_directory, workspace)) reportedWrites.add(file);
+      }
+      if (opts.onProgress && (ev?.type === 'tool_use' || ev?.item?.type === 'file_change' || ev?.item?.type === 'command_execution')) {
+        try { opts.onProgress({ session, turn, files: [...reportedWrites], event: ev }); }
+        catch { /* 界面进度不影响执行 */ }
+      }
       // 第一个 step_start 就带 messageID。先写进去，重启后核对才能对回这一轮。
       if (ev && ev.type === 'step_start' && ev.part && ev.part.messageID) {
         try {
@@ -234,19 +270,41 @@ export function createAgentRunner(opts = {}) {
       let thrown = null;
       let timer = null;
       let abortP = null;
+      let snapshots;
+      let before;
+      let execution;
+      let reviewSnapshot;
 
       try {
         const available = await adapter.available();
         if (!available) throw new Error('Agent 不可用: ' + session.agent);
 
-        const ensured = await adapter.ensureSession({ session });
-        if (ensured.externalSessionId) core.bindExternalSession(sessionId, ensured.externalSessionId);
+        let launch = { ...session, read_only: forceReadOnly };
+        if (isolatedReview) {
+          reviewSnapshot = prepareReadOnlyWorkspace({
+            dirs: [session.working_directory], baseDir: path.join(dataDir, 'review-snapshots'), runId: turn.id
+          });
+          launch = { ...launch, working_directory: reviewSnapshot.workspace,
+            readonly_config: reviewSnapshot.configPath, external_session_id: null };
+        }
+        const ensured = await adapter.ensureSession({ session: launch });
+        if (ensured.externalSessionId) {
+          launch.external_session_id = ensured.externalSessionId;
+          if (!isolatedReview) core.bindExternalSession(sessionId, ensured.externalSessionId);
+        }
         // 新建的会话这一轮还没落盘，等下一轮再核对；已有会话必须先核对，
         // 防止「会话在 Cabinet、工作目录写 novartis」继续跑。
-        if (!ensured.created) {
+        if (!ensured.created && !isolatedReview) {
           await assertSessionDirectory(adapter, core.getSession(sessionId));
         }
         core.markTurnRunning(turn.id, { eventsFile });
+
+        if (workspace && session.role === 'dev' && !controller.signal.aborted) {
+          try {
+            snapshots = openWorkspaceSnapshots(workspace);
+            before = snapshots.capture();
+          } catch (e) { captureError = e.message; }
+        }
 
         // 不要 unref：超时计时器本身就是「这一轮还在跑」的最后一个句柄。
         // unref 之后如果 Agent 是纯内存假实现（测试里就是这样），Node 会
@@ -264,17 +322,19 @@ export function createAgentRunner(opts = {}) {
           controller.signal.addEventListener('abort', () => resolve({ aborted: true }), { once: true });
         });
 
-        result = controller.signal.aborted ? { aborted: true } : await Promise.race([
-          adapter.runTurn({
-            session: core.getSession(sessionId),
+        if (controller.signal.aborted) {
+          result = { aborted: true };
+        } else {
+          execution = adapter.runTurn({
+            session: launch,
             text: prompt,
             onEvent,
             signal: controller.signal
-          }),
-          abortP
-        ]);
+          });
+          result = await Promise.race([execution, abortP]);
+        }
         // Codex 的 thread_id 在首轮 thread.started 才出现，跑完再绑定。
-        if (result && result.externalSessionId) {
+        if (result && result.externalSessionId && !isolatedReview) {
           const live = core.getSession(sessionId);
           if (live && !live.external_session_id) core.bindExternalSession(sessionId, result.externalSessionId);
         }
@@ -306,6 +366,9 @@ export function createAgentRunner(opts = {}) {
         status = 'failed';
         error = 'Agent 没有读到消息：' + result.stdinError
           + (result.stderr ? '；' + tail(result.stderr) : '');
+      } else if (result?.completedBeforeCleanup && result.finalReason === 'completed') {
+        status = 'completed';
+        error = '已收到回合完成事件，Cabinet 清理了未退出的 CLI 进程';
       } else if (!result || result.exitCode === null || result.exitCode === undefined) {
         status = 'failed';
         error = 'Agent 没有正常退出' + (stderrText ? '：' + tail(stderrText) : '');
@@ -333,17 +396,53 @@ export function createAgentRunner(opts = {}) {
       }
 
       try {
+        if (before && !controller.signal.aborted) {
+          try {
+            const after = snapshots.capture();
+            const changes = snapshots.compare(before, after);
+            if (changes.patch.length) {
+              const observed = changes.paths.filter(file => reportedWrites.has(file));
+              const unattributed = changes.paths.filter(file => !reportedWrites.has(file));
+              core.recordTurnDiff({
+                taskId: session.task_id, turnId: turn.id, patch: changes.patch,
+                checkState: status === 'completed' ? 'checked' : 'unchecked',
+                checkNote: unattributed.length
+                  ? '本轮期间的变化，部分路径无 Agent 写入事件，归属待确认'
+                  : '本轮期间的变化，Agent 写入事件覆盖相关路径',
+                meta: {
+                  source: 'git', workspace, worktree_changed: changes.worktree,
+                  index_changed: changes.index, before_head: before.head, after_head: after.head,
+                  before_worktree: before.worktree, after_worktree: after.worktree,
+                  before_index: before.index, after_index: after.index,
+                  context_version: contextVersion, requirement_hash: requirement,
+                  observed_paths: observed, unattributed_paths: unattributed
+                }
+              });
+            }
+          } catch (e) { captureError = e.message; }
+        }
+        if (captureError && session.role === 'dev') {
+          error = [error, '变更采集失败：' + captureError].filter(Boolean).join('\n');
+        }
         core.finishTurn(turn.id, {
           status,
           resultText: result ? result.resultText : '',
           error,
           exitCode: result ? result.exitCode : null
         });
-        // 开发/修订轮产生实际 Diff 时登记为证据；只读审阅通常为空。
-        try {
-          core.captureGitDiff({ taskId: session.task_id, turnId: turn.id, dir: session.working_directory });
-        } catch { /* Diff 采集失败不改变 Turn 终态 */ }
       } finally {
+        try { snapshots?.close(); } catch { /* 临时 Git 数据清理失败不改终态 */ }
+        if (reviewSnapshot) {
+          const cleanup = () => { try { reviewSnapshot.cleanup(); } catch { /* 关闭前已清理 */ } };
+          if (controller.signal.aborted && execution) Promise.resolve(execution).then(cleanup, cleanup);
+          else cleanup();
+        }
+        if (workspace) {
+          const release = () => workspaceWriters.delete(workspace);
+          // 中断请求先于进程退出。等适配器收回子进程再释放工作区。
+          if (controller.signal.aborted && execution) Promise.resolve(execution).then(release, release);
+          else release();
+        }
         running.delete(turn.id);
       }
       return core.getTurn(turn.id);
@@ -461,10 +560,27 @@ export function createAgentRunner(opts = {}) {
   }
 
   async function close() {
+    closing = true;
     const entries = [...running.values()];
+    const tests = [...workspaceTests.values()];
     for (const e of entries) e.controller.abort();
-    await Promise.allSettled(entries.filter((e) => e.done).map((e) => e.done));
+    for (const e of tests) e.controller.abort();
+    await Promise.allSettled([...entries, ...tests].map(e => e.done));
     running.clear();
+  }
+
+  async function withWorkspaceTest(workspace, run) {
+    if (closing) throw new Error('运行器正在退出');
+    if (workspaceWriters.has(workspace)) throw new Error('这个 Git 工作区已有一轮在执行');
+    const controller = new AbortController();
+    workspaceWriters.set(workspace, controller);
+    const done = Promise.resolve().then(() => run(controller.signal));
+    workspaceTests.set(workspace, { controller, done });
+    try { return await done; }
+    finally {
+      workspaceTests.delete(workspace);
+      workspaceWriters.delete(workspace);
+    }
   }
 
   return {
@@ -474,6 +590,7 @@ export function createAgentRunner(opts = {}) {
     recover,
     interrupt,
     close,
+    withWorkspaceTest,
     listAgents,
     listCapabilities,
     get runningCount() { return running.size; }

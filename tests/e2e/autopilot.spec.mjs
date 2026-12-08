@@ -1,0 +1,183 @@
+import { test, expect } from '@playwright/test';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+
+let repo;
+let originalRoles;
+
+test.beforeEach(async ({ request }) => {
+  repo = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cabinet-e2e-flow-')));
+  fs.writeFileSync(path.join(repo, 'autopilot.txt'), 'baseline\n');
+  fs.writeFileSync(path.join(repo, 'check.mjs'), 'console.log("verified by test command");\n');
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args]);
+  git('init', '-q');
+  git('add', '-A');
+  git('-c', 'user.name=Cabinet', '-c', 'user.email=cabinet@example.test', 'commit', '-qm', 'baseline');
+  originalRoles = (await (await request.get('/api/settings')).json()).role_defaults;
+  await request.post('/api/settings', { data: { role_defaults: {
+    dev: { agent: 'opencode' }, plan: { agent: 'opencode' }, review: { agent: 'codex' }
+  } } });
+});
+
+test.afterEach(async ({ request }) => {
+  await request.post('/api/settings', { data: { role_defaults: originalRoles } });
+  fs.rmSync(repo, { recursive: true, force: true });
+});
+
+async function projectFor(request, config = {}) {
+  const result = await request.post('/api/projects', { data: {
+    name: path.basename(repo), dirs: [{ path: repo, primary: true }], ...config
+  } });
+  expect(result.ok()).toBeTruthy();
+  return result.json();
+}
+
+test('录入、点选、交办与批阅单直接签字', async ({ page, request }) => {
+  const project = await projectFor(request, { test_command: 'node check.mjs' });
+  await page.goto('/');
+  await page.locator('#navProjects').getByText(project.name, { exact: true }).click();
+  await page.locator('#text').fill('交付自测：增加新模式\n\n## 验收标准\n- 新模式符合选择');
+  const created = page.waitForResponse(r => r.url().endsWith('/api/tasks') && r.request().method() === 'POST');
+  await page.locator('#go').click();
+  const task = await (await created).json();
+  expect(task.project_id).toBe(project.id);
+  await page.locator('[data-view="clarify"]').click();
+  const card = page.locator(`.card[data-id="${task.id}"]`);
+  await expect(card.locator('.card-flow')).toContainText('待点选澄清 (1)');
+  await card.click();
+  const overview = page.locator('#drOverview');
+  await overview.getByRole('radio', { name: '简化模式' }).check();
+  await overview.getByRole('button', { name: '确认并交办开发' }).click();
+  await expect(overview.getByRole('status')).toBeVisible();
+  await page.getByRole('button', { name: '关闭任务详情' }).click();
+  await page.locator('[data-filter="all"]').click();
+  await expect(card.locator('.card-flow')).toContainText('开发中');
+  await expect(card.locator('.card-flow')).toContainText('待签字', { timeout: 15000 });
+  await card.click();
+  await expect(overview).toContainText('项目测试通过');
+  await expect(overview).toContainText('只读审阅通过');
+  await expect(overview).toContainText('新模式符合选择');
+  await overview.getByRole('button', { name: 'autopilot.txt (+1/−0)' }).click();
+  await expect(page.locator('#drDoc')).toContainText('+developed');
+  await page.locator('#drDocClose').click();
+  await overview.getByRole('button', { name: '确认验收完成' }).click();
+  await expect(overview).toContainText('交付已签字');
+  await expect(page.locator('dialog[open]')).toHaveCount(0);
+  const saved = await (await request.get(`/api/tasks/${task.id}`)).json();
+  expect(saved.task.status).toBe('done');
+  expect(saved.task.brief).toContain('简化模式');
+});
+
+test('直通开发的审阅意见可选中退回原会话', async ({ page, request }) => {
+  const project = await projectFor(request);
+  await page.goto('/');
+  await expect(page.locator('#fastGo')).toBeHidden();
+  await page.locator('#navProjects').getByText(project.name, { exact: true }).click();
+  await page.locator('#text').fill('交付自测：要求退回');
+  const creation = page.waitForResponse(r => r.url().endsWith('/api/tasks') && r.request().method() === 'POST');
+  await page.locator('#fastGo').click();
+  const task = await (await creation).json();
+  const card = page.locator(`.card[data-id="${task.id}"]`);
+  await expect(card.locator('.card-flow')).toContainText('审阅有建议 (1)', { timeout: 15000 });
+  await card.click();
+  const overview = page.locator('#drOverview');
+  await expect(overview.getByRole('button', { name: '确认验收完成' })).toHaveCount(0);
+  await overview.getByRole('checkbox', { name: /请处理边界情况/ }).check();
+  await overview.getByRole('button', { name: '将选中项退回开发修复' }).click();
+  await expect(overview.getByRole('button', { name: '确认验收完成' })).toBeVisible({ timeout: 15000 });
+  const { sessions } = await (await request.get(`/api/tasks/${task.id}/sessions`)).json();
+  const dev = sessions.filter(session => session.role === 'dev');
+  expect(dev).toHaveLength(1);
+  expect(dev[0].turn_count).toBe(2);
+  expect(dev[0].last_turn.user_text).toContain('请处理边界情况');
+});
+
+test('知悉审阅建议后仍可正常签字', async ({ page, request }) => {
+  const project = await projectFor(request, { test_command: 'node check.mjs' });
+  const task = await (await request.post('/api/tasks', { data: {
+    title: '要求退回的交付', project_id: project.id, classify: false
+  } })).json();
+  const route = '/api/tasks/' + task.id;
+  await request.post(route + '/dispatch', { data: { role: 'dev' } });
+  await page.goto('/');
+  const card = page.locator(`.card[data-id="${task.id}"]`);
+  await expect(card.locator('.card-flow')).toContainText('审阅有建议 (1)', { timeout: 15000 });
+  await card.click();
+  const overview = page.locator('#drOverview');
+  await expect(overview).toContainText('项目测试通过');
+  const signOff = overview.getByRole('button', { name: '知悉审阅意见并确认验收' });
+  await expect(signOff).toBeVisible();
+  await signOff.click();
+  await expect(overview).toContainText('交付已签字');
+  await expect(page.locator('dialog[open]')).toHaveCount(0);
+  const { latest } = await (await request.get(route + '/reviews')).json();
+  expect(latest.decision).toBe('approved');
+  expect(latest.reason).toContain('已知悉审阅意见');
+  const { sessions } = await (await request.get(route + '/sessions')).json();
+  expect(sessions.find(s => s.role === 'dev').turn_count).toBe(1);
+});
+
+test('接力受阻后卡片保留状态，并可查看原因', async ({ page, request }) => {
+  const project = await projectFor(request);
+  const task = await (await request.post('/api/tasks', { data: {
+    title: '无工作区变更', project_id: project.id, classify: false
+  } })).json();
+  const route = '/api/tasks/' + task.id;
+  await request.post(route + '/dispatch', { data: { role: 'dev' } });
+  await page.goto('/');
+  const card = page.locator(`.card[data-id="${task.id}"]`);
+  await expect(card.locator('.card-flow')).toContainText('接力受阻 · 待核对');
+  await card.click();
+  await expect(page.locator('#drOverview')).toContainText('这轮没有可验收的工作区改动');
+});
+
+test('可自定义澄清、先出方案并采纳后交办开发', async ({ page, request }) => {
+  const project = await projectFor(request);
+  const response = await request.post('/api/tasks', { data: {
+    title: '先出实施方案', project_id: project.id, classify: false, dev_ready: false, dev_gaps: ['保留范围？']
+  } });
+  const task = await response.json();
+  await page.goto('/');
+  await page.locator('[data-view="clarify"]').click();
+  await page.locator(`.card[data-id="${task.id}"]`).click();
+  const overview = page.locator('#drOverview');
+  await expect(overview.getByRole('radio', { name: '按常规默认处理' })).toBeVisible();
+  await overview.getByRole('radio', { name: '自定义…' }).check();
+  await overview.getByRole('textbox', { name: /保留范围/ }).fill('只保留旧数据');
+  await overview.getByText('补充说明 / AI 改卡', { exact: true }).click();
+  await overview.getByRole('textbox', { name: '补充说明' }).fill('上线前安排一次备份');
+  await overview.getByRole('button', { name: '先出方案' }).click();
+  await expect(overview).toContainText('方案待采纳');
+  const before = await (await request.get(`/api/tasks/${task.id}/sessions`)).json();
+  expect(before.sessions.map(s => s.role)).toEqual(['plan']);
+  await overview.getByRole('button', { name: '采纳此方案并交办开发' }).click();
+  await expect(overview.getByRole('button', { name: '确认验收完成' })).toBeVisible({ timeout: 15000 });
+  const detail = await (await request.get(`/api/tasks/${task.id}`)).json();
+  expect(detail.task.brief).toContain('只保留旧数据');
+  expect(detail.task.brief).toContain('已采纳的方案');
+  const consensus = detail.task.brief.split('\n\n## 已采纳的方案\n')[0];
+  expect(consensus.match(/上线前安排一次备份/g)).toHaveLength(1);
+});
+
+test('可从卡片关闭自动接力并停止概览中的执行', async ({ page, request }) => {
+  const project = await projectFor(request);
+  const task = await (await request.post('/api/tasks', { data: {
+    title: 'slow 开发', project_id: project.id, classify: false
+  } })).json();
+  const route = '/api/tasks/' + task.id;
+  await page.goto('/');
+  await page.locator(`.card[data-id="${task.id}"]`).click();
+  await page.getByLabel('更多操作').click();
+  await page.getByRole('button', { name: '关闭自动接力' }).click();
+  await expect.poll(async () => (await (await request.get(route)).json()).task.autopilot).toBe(false);
+  const overview = page.locator('#drOverview');
+  await overview.getByRole('button', { name: '直通开发' }).click();
+  await expect(overview.getByRole('status')).toBeVisible();
+  await expect.poll(async () => (await (await request.get(route + '/sessions')).json()).sessions.length).toBe(1);
+  await overview.getByRole('button', { name: '停止', exact: true }).click();
+  await expect.poll(async () => (await (await request.get(route + '/sessions')).json()).sessions[0].last_turn.status)
+    .toBe('interrupted');
+  expect((await (await request.get(route)).json()).delivery).toBeNull();
+});

@@ -29,6 +29,7 @@ const MAX_SKIPPED_REPORT = 200;
 // 模型上下文失控；.git 则会把历史、远端地址和 hooks 带进来。
 const SKIP_SEGMENTS = new Set([
   '.git', '.hg', '.svn',
+  '.opencode', 'opencode.json', 'opencode.jsonc',
   'node_modules', 'bower_components',
   '.venv', 'venv', '__pycache__', '.pytest_cache', '.mypy_cache',
   '.ruff_cache', '.tox', '.nox',

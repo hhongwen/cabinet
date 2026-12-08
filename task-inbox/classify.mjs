@@ -67,7 +67,8 @@ ${PRIORITY_RUBRIC}
 一条 P3 的小改动只要说清楚了，也是 true。
 
 输出 JSON，字段：
-{"kind":"...","priority":"p0-p4","title":"...","category":"...","project":"项目名或null","reason":"一句话说明为什么是这个优先级","dev_ready":true,"dev_gaps":["还缺什么"]}
+{"kind":"...","priority":"p0-p4","title":"...","category":"...","project":"项目名或null","reason":"一句话说明为什么是这个优先级","dev_ready":false,"dev_gaps":["还缺什么"],"gap_options":[{"gap":"还缺什么","options":["选项一","选项二"]}]}
+对每个缺口给出 2 到 3 个有区别的简短常见选项，gap 必须原样引用 dev_gaps 里的句子。已经可以开工时，两个数组都留空。
 
 不要输出任何解释、不要说"好的"、不要 markdown 代码块。`;
 
@@ -223,6 +224,7 @@ export function createClassifier(opts = {}) {
       // 上层拿到 undefined 就不覆盖库里的值，也就不会把已经在看板上的任务误踢进待澄清。
       dev_ready: typeof parsed.dev_ready === 'boolean' ? parsed.dev_ready : undefined,
       dev_gaps: parseGaps(parsed.dev_gaps),
+      gap_options: Array.isArray(parsed.gap_options) ? parsed.gap_options : [],
       model: r.model || '',
       backend: backend.name
     };

@@ -38,7 +38,7 @@ console.log('\n=== 2. 新会话与 resume ===');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-adapter-'));
   const adapter = createCodexAdapter({
     command: process.execPath, args: [FIXTURE],
-    env: { ...process.env }
+    env: { ...process.env }, exitGraceMs: 100
   });
   const first = await adapter.runTurn({
     session: { working_directory: tmp, external_session_id: null, role: 'review', read_only: true },
@@ -47,6 +47,7 @@ console.log('\n=== 2. 新会话与 resume ===');
   eq('新会话完成', first.status, 'completed');
   eq('返回 thread ID', first.externalSessionId, 'thread_fake_001');
   ok('只读参数进入命令行', first.resultText.includes('-s read-only'));
+  ok('自动只读不允许升级权限', first.resultText.includes('approval_policy="never"'));
   ok('prompt 走 stdin', first.resultText.includes('第一轮'));
   const second = await adapter.runTurn({
     session: { working_directory: tmp, external_session_id: 'thread_fake_001', role: 'review', read_only: true },
@@ -54,6 +55,17 @@ console.log('\n=== 2. 新会话与 resume ===');
   });
   ok('resume 带原 thread', second.resultText.includes('resume thread_fake_001'));
   eq('resume 后 thread 不变', second.externalSessionId, 'thread_fake_001');
+  const stuck = await adapter.runTurn({
+    session: { working_directory: tmp, role: 'review' }, text: 'HANG_AFTER_TURN'
+  });
+  eq('已结束模型回合的挂起 CLI 被回收', stuck.completedBeforeCleanup, true);
+  eq('仍保留实际进程退出码', stuck.exitCode, null);
+  eq('已收到结束事件时保留正文', stuck.resultText.includes('HANG_AFTER_TURN'), true);
+  const failed = await adapter.runTurn({
+    session: { working_directory: tmp, role: 'review' }, text: 'FAIL_AFTER_TURN'
+  });
+  eq('自然退出非零仍算失败', failed.status, 'failed');
+  eq('自然失败不冒充清理', failed.completedBeforeCleanup, false);
   fs.rmSync(tmp, { recursive: true, force: true });
 }
 

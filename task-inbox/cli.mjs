@@ -47,7 +47,7 @@ function args() {
   for (let i = 1; i < argv.length; i++) {
     const a = argv[i];
     if (a.startsWith('--') || a.startsWith('-')) {
-      if (!a.includes('=') && ['-p', '-c', '--project', '--category', '--priority'].includes(a)) i++;
+      if (!a.includes('=') && ['-p', '-c', '--project', '--category', '--priority', '--waive-review'].includes(a)) i++;
       continue;
     }
     out.push(a);
@@ -115,7 +115,7 @@ try {
   if (cmd === 'move' || cmd === 'mv') {
     const [id, status] = args();
     if (!id || !status) { console.error('用法: node cli.mjs move <id> todo|doing|done'); process.exit(1); }
-    const t = core.move(id, status);
+    const t = core.move(id, status, opt('--waive-review'));
     console.log('已移动: ' + t.title + ' → ' + status);
     process.exit(0);
   }
@@ -123,7 +123,7 @@ try {
   if (cmd === 'done') {
     const [id] = args();
     if (!id) { console.error('用法: node cli.mjs done <id>'); process.exit(1); }
-    const t = core.move(id, 'done');
+    const t = core.move(id, 'done', opt('--waive-review'));
     console.log('已完成: ' + t.title);
     process.exit(0);
   }
@@ -185,7 +185,7 @@ try {
     const target = args()[0] || path.join(DATA_DIR, 'backup-bundle-' + stamp());
     const r = core.backupBundle(target);
     console.log('已备份证据包: ' + r.dir);
-    console.log('  DB + ' + r.manifest.artifacts.length + ' 个证据 / '
+    console.log('  DB + ' + r.manifest.artifacts.length + ' 个证据 + ' + r.manifest.files.length + ' 个附件或日志 / '
       + (r.bytes / 1024).toFixed(1) + 'KB（local-only，不上传）');
     process.exit(0);
   }
@@ -200,7 +200,8 @@ try {
       core.close();
       const r = restoreBundle({ bundleDir: source, dataDir: DATA_DIR, force: flag('--force') });
       console.log('已恢复: ' + r.db);
-      console.log('  证据: ' + r.artifacts + ' 个');
+      console.log('  证据: ' + r.artifacts + ' 个，附件或日志: ' + r.files + ' 个');
+      if (r.manifest.version === 1) console.log('  此版本的备份包只包含已登记的证据。');
     } finally { lock.release(); }
     process.exit(0);
   }
@@ -240,7 +241,7 @@ try {
   add <标题> [-p 项目] [--p0..--p3] [-c 类别]   收一条
   ls [--todo|--doing|--done] [--archived] [--json]  看列表（默认不含归档）
   move <id> todo|doing|done                      换列
-  done <id>                                      标完成
+  done <id> [--waive-review <原因>]               标完成
   rm <id>                                        删除
   archive                                        手动跑一次自动归档
   unarchive <id>                                 从归档里取回

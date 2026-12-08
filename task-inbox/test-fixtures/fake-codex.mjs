@@ -17,5 +17,6 @@ process.stdin.on('end', () => {
   if (lastFile) {
     try { fs.writeFileSync(lastFile, 'FAKE_LAST'); } catch { /* ignore */ }
   }
-  process.exit(0);
+  if (input.includes('HANG_AFTER_TURN')) setInterval(() => {}, 1000);
+  else process.exit(input.includes('FAIL_AFTER_TURN') ? 1 : 0);
 });
