@@ -173,6 +173,15 @@ console.log('\n=== 5. CLI 参数 ===');
   });
   ok('写模式保留 --auto', rw.includes('--auto'));
   ok('写模式不加 --standalone', !rw.includes('--standalone'));
+
+  const effort = buildOpenCodeRunArgs({
+    session: { external_session_id: 'ses_z', model: 'p/m', effort: 'high' }
+  });
+  eq('模型追加推理档位', effort[effort.indexOf('--model') + 1], 'p/m#high');
+  const hashed = buildOpenCodeRunArgs({
+    session: { external_session_id: 'ses_w', model: 'p/m#max', effort: 'high' }
+  });
+  eq('已有 #variant 不重复拼', hashed[hashed.indexOf('--model') + 1], 'p/m#max');
 }
 
 console.log('\n=== 6. 真实仓库元数据 ===');

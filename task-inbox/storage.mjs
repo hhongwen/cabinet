@@ -154,7 +154,7 @@ export function openSqlite(file) {
 // ---------- schema ----------
 
 // 版本号存在 meta 里。加字段时：把 SCHEMA_VERSION +1，在 MIGRATIONS 里补一条。
-export const SCHEMA_VERSION = 26;
+export const SCHEMA_VERSION = 27;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (
@@ -278,6 +278,8 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
   external_session_id TEXT,
   working_directory   TEXT NOT NULL,
   model               TEXT,
+  effort              TEXT,                          -- 推理档位；NULL/空 = CLI 默认
+  slot                TEXT,                          -- 派工槽位；NULL = 按 role 兼容匹配
   read_only           INTEGER NOT NULL DEFAULT 0,
   status              TEXT NOT NULL DEFAULT 'idle',
   context_seeded_at   TEXT,                          -- 任务上下文已随首轮发送的时间
@@ -1090,6 +1092,17 @@ CREATE INDEX IF NOT EXISTS idx_review_cases_task ON review_cases(task_id, create
     ]) {
       if (!db.all('PRAGMA table_info(' + table + ')').some(col => col.name === name)) {
         db.exec('ALTER TABLE ' + table + ' ADD COLUMN ' + name + ' ' + ddl);
+      }
+    }
+  },
+  // v26 → v27：多模型协作闭环的派工槽位与推理档位
+  //
+  // 只加两列，老会话保持 NULL：复用键仍可按 role 兼容匹配，不要求老库回填。
+  // design_review / design_review_strong / impl_review / plan_peer 都靠 slot 区分。
+  26: (db) => {
+    for (const name of ['effort', 'slot']) {
+      if (!db.all('PRAGMA table_info(agent_sessions)').some(col => col.name === name)) {
+        db.exec('ALTER TABLE agent_sessions ADD COLUMN ' + name + ' TEXT');
       }
     }
   }

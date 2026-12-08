@@ -50,10 +50,25 @@ export const KIND_LABEL = {
 
 // 角色默认模型/Agent：全局兜底。项目级 default_agent / default_model /
 // verify_model 仍优先；本次启动手选的又优先于项目。空串 = 不指定。
-export const ROLE_DEFAULT_ROLES = ['plan', 'dev', 'review', 'test', 'verification'];
+// design_review / design_review_strong / impl_review 是审阅派工槽位；
+// plan_peer 为第二刀盲写预留。AGENT_ROLES 仍只保留 4 个 Run 角色。
+export const ROLE_DEFAULT_ROLES = [
+  'plan', 'dev', 'review', 'test', 'verification',
+  'design_review', 'design_review_strong', 'impl_review', 'plan_peer'
+];
+export const ROLE_DEFAULT_EFFORTS = ['', 'low', 'medium', 'high', 'max', 'xhigh'];
+const ROLE_DEFAULT_SKILLS = {
+  dev: 'ponytail',
+  design_review: 'design-review',
+  design_review_strong: 'design-review',
+  impl_review: 'implementation-review'
+};
+function defaultSkillFor(role) { return ROLE_DEFAULT_SKILLS[role] || ''; }
 
 export function emptyRoleDefaults() {
-  return Object.fromEntries(ROLE_DEFAULT_ROLES.map((r) => [r, { agent: '', model: '' }]));
+  return Object.fromEntries(ROLE_DEFAULT_ROLES.map((r) => [r, {
+    agent: '', model: '', effort: '', skill: defaultSkillFor(r)
+  }]));
 }
 
 export const DEFAULT_SETTINGS = {
@@ -62,8 +77,20 @@ export const DEFAULT_SETTINGS = {
   classify: true,                       // 关掉就只收不判
   // done 超过这么多天就自动归档。一年调一次的参数，所以只放库里，不做输入框。
   archive_after_days: 30,
+  // 自动互搏上限：0 = 完全退回人工 rework；默认 2 轮。
+  auto_rework_rounds: 2,
   role_defaults: emptyRoleDefaults()
 };
+
+function cleanEffort(value) {
+  const v = String(value || '').trim().toLowerCase();
+  return ROLE_DEFAULT_EFFORTS.includes(v) ? v : '';
+}
+
+function cleanSkill(value) {
+  const v = String(value || '').trim();
+  return /^[a-z0-9_-]{1,80}$/.test(v) ? v : '';
+}
 
 function normalizeRoleDefaults(input) {
   const out = emptyRoleDefaults();
@@ -74,7 +101,9 @@ function normalizeRoleDefaults(input) {
     out[role] = {
       agent: ['opencode', 'codex'].includes(String(v.agent || '').trim())
         ? String(v.agent).trim() : '',
-      model: String(v.model || '').trim().slice(0, 200)
+      model: String(v.model || '').trim().slice(0, 200),
+      effort: cleanEffort(v.effort),
+      skill: cleanSkill(v.skill) || defaultSkillFor(role)
     };
   }
   return out;
@@ -403,6 +432,8 @@ export function createCore(dataDir) {
       external_session_id: r.external_session_id ?? null,
       working_directory: r.working_directory,
       model: r.model ?? null,
+      effort: r.effort || '',
+      slot: r.slot || '',
       read_only: Number(r.read_only || 0) === 1,
       status: r.status,
       // 任务上下文是否已经随某一轮发过；空 = 下一条消息要补一次
@@ -2388,6 +2419,8 @@ export function createCore(dataDir) {
     }
 
     const now = nowIso();
+    const slot = String(input.slot || '').trim();
+    if (slot && !/^[a-z0-9_-]{1,80}$/.test(slot)) throw new Error('非法派工槽位: ' + slot);
     const s = {
       id: newSessionId(),
       task_id: taskId,
@@ -2396,16 +2429,19 @@ export function createCore(dataDir) {
       external_session_id: null,
       working_directory: workingDirectory,
       model: input.model ? String(input.model).trim() : null,
+      effort: cleanEffort(input.effort),
+      slot: slot || null,
       status: 'idle',
       created_at: now,
       updated_at: now
     };
     d.run(
       `INSERT INTO agent_sessions
-         (id, task_id, role, agent, external_session_id, working_directory, model, read_only, status, created_at, updated_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?)`,
+         (id, task_id, role, agent, external_session_id, working_directory, model, effort, slot, read_only, status, created_at, updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [s.id, s.task_id, s.role, s.agent, s.external_session_id, s.working_directory,
-        s.model, role === 'review' && input.readOnly === true ? 1 : 0, s.status, s.created_at, s.updated_at]
+        s.model, s.effort || null, s.slot, role === 'review' && input.readOnly === true ? 1 : 0,
+        s.status, s.created_at, s.updated_at]
     );
     return getSession(s.id);
   }
@@ -4242,6 +4278,8 @@ export function createCore(dataDir) {
     // 老库没有这一键，或旧版本写了个残缺对象：统一补齐成完整形状，
     // 避免每个调用点都自己兜一次 undefined。
     out.role_defaults = normalizeRoleDefaults(out.role_defaults);
+    const rounds = Number(out.auto_rework_rounds);
+    out.auto_rework_rounds = Number.isInteger(rounds) && rounds >= 0 && rounds <= 3 ? rounds : 2;
     return out;
   }
 
@@ -4263,6 +4301,11 @@ export function createCore(dataDir) {
     if (patch.role_defaults !== undefined) {
       next.role_defaults = normalizeRoleDefaults(patch.role_defaults);
     }
+    if (patch.auto_rework_rounds !== undefined) {
+      const n = Number(patch.auto_rework_rounds);
+      if (!Number.isInteger(n) || n < 0 || n > 3) throw new Error('auto_rework_rounds 必须是 0..3 的整数');
+      next.auto_rework_rounds = n;
+    }
     // 归档阈值不做 UI，但要让脚本/CLI 能改；非法值直接拒，别留下一个「永不归档」的 0
     if (patch.archive_after_days !== undefined) {
       const n = Number(patch.archive_after_days);
@@ -4271,7 +4314,7 @@ export function createCore(dataDir) {
     }
 
     d.tx(() => {
-      for (const k of ['backend', 'model', 'classify', 'archive_after_days', 'role_defaults']) {
+      for (const k of ['backend', 'model', 'classify', 'archive_after_days', 'auto_rework_rounds', 'role_defaults']) {
         d.run(
           'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
           [k, JSON.stringify(next[k])]
@@ -4297,7 +4340,15 @@ export function createCore(dataDir) {
    */
   function resolveRoleDefaults(projectOrId, role, explicitAgent = '') {
     const st = loadSettings();
-    const rd = (st.role_defaults && st.role_defaults[role]) || { agent: '', model: '' };
+    const requested = String(role || '').trim();
+    const own = (st.role_defaults && st.role_defaults[requested])
+      || { agent: '', model: '', effort: '', skill: defaultSkillFor(requested) };
+    // design_review / impl_review 未配置时回退到通用 review，老配置仍然可用；
+    // 技能仍用槽位自己的内置名，避免回退后丢掉 design-review / implementation-review。
+    const fallback = ['design_review', 'impl_review'].includes(requested)
+      && !own.agent && !own.model ? (st.role_defaults && st.role_defaults.review) : null;
+    const rd = fallback ? fallback : own;
+    const skill = cleanSkill(own.skill) || cleanSkill(rd.skill) || defaultSkillFor(requested);
     let project = projectOrId;
     if (typeof projectOrId === 'string') {
       project = getProject(projectOrId) || findProject(projectOrId);
@@ -4309,13 +4360,13 @@ export function createCore(dataDir) {
 
     // 仓库查证固定走 OpenCode 只读分析；项目 verify_model 优先。
     // 项目 default_model 只有在项目默认 Agent 没被改成别的时才适用。
-    if (role === 'verification') {
+    if (requested === 'verification') {
       let model = String(p.verify_model || '').trim();
       if (!model && (!p.default_agent || p.default_agent === 'opencode')) {
         model = String(p.default_model || '').trim();
       }
       if (!model) model = String(rd.model || '').trim();
-      return { agent: 'opencode', model };
+      return { agent: 'opencode', model, effort: cleanEffort(rd.effort), skill };
     }
 
     const roleAgent = String(rd.agent || '').trim();
@@ -4332,7 +4383,7 @@ export function createCore(dataDir) {
     // 用该 Agent 对应的角色模型，避免模型跨 Agent 串用。
     if (!model && roleAgent && agent === roleAgent) model = String(rd.model || '').trim();
     if (!model) model = String(rd.model || '').trim();
-    return { agent, model };
+    return { agent, model, effort: cleanEffort(rd.effort), skill };
   }
 
   // ---------- 导出 / 备份 ----------

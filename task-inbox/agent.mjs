@@ -151,7 +151,7 @@ export function createAgentRunner(opts = {}) {
     }
   }
 
-  function start({ sessionId, text, raw = false, readOnly = false }) {
+  function start({ sessionId, text, raw = false, readOnly = false, outputSchemaPath = '' }) {
     if (closing) throw new Error('运行器正在退出');
     const session = core.getSession(sessionId);
     if (!session) throw new Error('会话不存在: ' + sessionId);
@@ -329,7 +329,8 @@ export function createAgentRunner(opts = {}) {
             session: launch,
             text: prompt,
             onEvent,
-            signal: controller.signal
+            signal: controller.signal,
+            outputSchemaPath
           });
           result = await Promise.race([execution, abortP]);
         }

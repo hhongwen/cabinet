@@ -3,7 +3,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createCodexAdapter, parseCodexEventLine, summarizeCodex } from './codex-agent.mjs';
+import {
+  codexReasoningEffort, createCodexAdapter, parseCodexEventLine, summarizeCodex
+} from './codex-agent.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURE = path.join(HERE, 'test-fixtures', 'fake-codex.mjs');
@@ -40,21 +42,35 @@ console.log('\n=== 2. 新会话与 resume ===');
     command: process.execPath, args: [FIXTURE],
     env: { ...process.env }, exitGraceMs: 100
   });
+  const schemaPath = path.join(tmp, 'review.schema.json');
   const first = await adapter.runTurn({
-    session: { working_directory: tmp, external_session_id: null, role: 'review', read_only: true },
-    text: '第一轮', onEvent: () => {}, signal: new AbortController().signal
+    session: {
+      working_directory: tmp, external_session_id: null, role: 'review',
+      read_only: true, effort: 'high'
+    },
+    text: '第一轮', onEvent: () => {}, signal: new AbortController().signal,
+    outputSchemaPath: schemaPath
   });
   eq('新会话完成', first.status, 'completed');
   eq('返回 thread ID', first.externalSessionId, 'thread_fake_001');
   ok('只读参数进入命令行', first.resultText.includes('-s read-only'));
   ok('自动只读不允许升级权限', first.resultText.includes('approval_policy="never"'));
+  ok('推理档位进入命令行', first.resultText.includes('-c model_reasoning_effort=high'));
+  ok('结构化输出进入命令行', first.resultText.includes('--output-schema ' + schemaPath));
   ok('prompt 走 stdin', first.resultText.includes('第一轮'));
   const second = await adapter.runTurn({
-    session: { working_directory: tmp, external_session_id: 'thread_fake_001', role: 'review', read_only: true },
-    text: '第二轮', onEvent: () => {}, signal: new AbortController().signal
+    session: {
+      working_directory: tmp, external_session_id: 'thread_fake_001', role: 'review',
+      read_only: true, effort: 'max'
+    },
+    text: '第二轮', onEvent: () => {}, signal: new AbortController().signal,
+    outputSchemaPath: schemaPath
   });
   ok('resume 带原 thread', second.resultText.includes('resume thread_fake_001'));
+  ok('max 映射为 xhigh', second.resultText.includes('-c model_reasoning_effort=xhigh'));
+  ok('resume 也带结构化输出', second.resultText.includes('--output-schema ' + schemaPath));
   eq('resume 后 thread 不变', second.externalSessionId, 'thread_fake_001');
+  eq('档位映射函数', codexReasoningEffort('max'), 'xhigh');
   const stuck = await adapter.runTurn({
     session: { working_directory: tmp, role: 'review' }, text: 'HANG_AFTER_TURN'
   });

@@ -135,7 +135,14 @@ export function buildOpenCodeRunArgs({ session, baseArgs = [], readOnlyAgent = '
     args.push('--auto');
   }
   args.push('--session', session.external_session_id);
-  if (session.model) args.push('--model', session.model);
+  if (session.model) {
+    // OpenCode 的档位写在模型 ID 后面：provider/model#high。
+    // 用户已经手填了 #variant 时不重复拼接。
+    const model = !String(session.model).includes('#') && session.effort
+      ? session.model + '#' + session.effort
+      : session.model;
+    args.push('--model', model);
+  }
   return args;
 }
 

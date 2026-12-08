@@ -1808,6 +1808,37 @@ console.log('\n=== 38. 自动接力设置与只读会话迁移（v25 → v26） 
   after.close();
 }
 
+console.log('\n=== 39. 派工槽位与推理档位迁移（v26 → v27） ===');
+{
+  const dir = path.join(tmp, 'multi-agent-migration');
+  const before = createCore(dir);
+  before.init();
+  const t = before.add({ title: '迁移前的会话槽位', project: 'Cabinet' });
+  before.createSession({
+    taskId: t.id, role: 'review', agent: 'codex', workingDirectory: tmp,
+    effort: 'high', slot: 'design_review', readOnly: true
+  });
+  before.conn().exec('ALTER TABLE agent_sessions DROP COLUMN effort');
+  before.conn().exec('ALTER TABLE agent_sessions DROP COLUMN slot');
+  before.conn().run("UPDATE meta SET value='26' WHERE key='schema_version'");
+  before.close();
+
+  const after = createCore(dir);
+  after.init();
+  eq('v26 数据升级到当前版本',
+    after.conn().get("SELECT value FROM meta WHERE key='schema_version'").value, String(SCHEMA_VERSION));
+  const cols = after.conn().all('PRAGMA table_info(agent_sessions)').map(x => x.name);
+  ok('agent_sessions.effort 回来了', cols.includes('effort'));
+  ok('agent_sessions.slot 回来了', cols.includes('slot'));
+  const saved = after.createSession({
+    taskId: t.id, role: 'review', agent: 'codex', workingDirectory: tmp,
+    effort: 'max', slot: 'impl_review', readOnly: true
+  });
+  eq('推理档位可读回', after.getSession(saved.id).effort, 'max');
+  eq('派工槽位可读回', after.getSession(saved.id).slot, 'impl_review');
+  after.close();
+}
+
 // Windows 上 SQLite 文件被打开时 rmSync 会 EPERM。第 1 节建的 core
 // 一直用到最后一节，最后统一关掉再删临时目录。
 core.close();

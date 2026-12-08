@@ -33,28 +33,153 @@ export function jsonObject(text) {
   try { return JSON.parse(body.slice(start, end + 1)); } catch { return null; }
 }
 
-export const REVIEW_OUTPUT = '输出 JSON：{"verdict":"pass 或 changes_requested","items":[{"severity":"blocker 或 warning","file":"相关文件","summary":"可执行的修复建议"}]}。没有问题用 pass 和空列表。';
+export const REVIEW_OUTPUT = '只输出 JSON，不要输出其他文字：'
+  + '{"verdict":"pass 或 changes_requested","summary":"1-3 句白话结论",'
+  + '"must_fix":[{"severity":"blocker","file":"相关文件","summary":"必须修复的具体问题"}],'
+  + '"need_decision":[{"question":"需要人拍板的问题","options":["选项一","选项二"],"impact":"影响"}],'
+  + '"optional":[{"file":"相关文件","summary":"可选优化建议"}]}。'
+  + '没有问题用 pass 和空列表；业务取舍放 need_decision，优化建议放 optional，不要混进 must_fix。';
 
+export const REVIEW_SCHEMA = {
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    verdict: { type: 'string', enum: ['pass', 'changes_requested'] },
+    summary: { type: 'string' },
+    must_fix: {
+      type: 'array',
+      items: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          severity: { type: 'string', enum: ['blocker'] },
+          file: { type: 'string' }, summary: { type: 'string' }
+        },
+        required: ['severity', 'summary']
+      }
+    },
+    need_decision: {
+      type: 'array',
+      items: {
+        type: 'object', additionalProperties: false,
+        properties: {
+          question: { type: 'string' },
+          options: { type: 'array', items: { type: 'string' } },
+          impact: { type: 'string' }
+        },
+        required: ['question', 'options']
+      }
+    },
+    optional: {
+      type: 'array',
+      items: {
+        type: 'object', additionalProperties: false,
+        properties: { file: { type: 'string' }, summary: { type: 'string' } },
+        required: ['summary']
+      }
+    }
+  },
+  required: ['verdict', 'summary', 'must_fix', 'need_decision', 'optional']
+};
+
+function reviewItem(value, severity = 'warning') {
+  if (!value || typeof value !== 'object') return null;
+  const summary = String(value.summary || value.text || value.message || '').trim();
+  if (!summary) return null;
+  return {
+    severity: severity === 'blocker' ? 'blocker' : 'warning',
+    file: typeof value.file === 'string' ? value.file.trim().slice(0, 300) : '',
+    summary: summary.slice(0, 600)
+  };
+}
+
+function reviewDecision(value) {
+  if (!value || typeof value !== 'object') return null;
+  const question = String(value.question || value.summary || '').trim();
+  if (!question) return null;
+  const options = Array.isArray(value.options)
+    ? value.options.map(option => typeof option === 'string' ? option : String(option?.label || option?.text || '').trim())
+      .filter(Boolean).slice(0, 8)
+    : [];
+  return {
+    question: question.slice(0, 600),
+    options,
+    impact: String(value.impact || '').trim().slice(0, 600)
+  };
+}
+
+function lineItems(raw) {
+  const items = raw.split('\n').flatMap(line => {
+    const match = line.match(/^\s*(?:[-*+]\s+|\d+[.)]\s+)(.+)/);
+    return match ? [{ severity: 'warning', file: '', summary: match[1].trim().slice(0, 600) }] : [];
+  });
+  return items.length ? items : [{ severity: 'warning', file: '', summary: raw.slice(0, 500) || '审阅未返回结论，需人工核对' }];
+}
+
+function reviewFailure(raw, summary = '') {
+  return {
+    verdict: 'changes_requested',
+    summary: String(summary || '').trim().slice(0, 1200) || '审阅回执无法解析，需人工核对原文',
+    must_fix: [], need_decision: [], optional: [],
+    items: lineItems(raw).slice(0, 20).map((item, i) => ({ ...item, id: 'r' + (i + 1) })),
+    parse_failed: true
+  };
+}
+
+/**
+ * 三分流审阅回执：
+ *   must_fix      明确缺陷，允许自动打回；
+ *   need_decision 业务取舍，立即停下等人；
+ *   optional      优化建议，只记录不阻塞。
+ * 旧格式 {verdict, items} 继续兼容：仅 blocker 归 must_fix，其余归 optional。
+ */
 export function parseReviewResult(text) {
   const raw = String(text || '').trim();
   const parsed = jsonObject(raw);
-  const source = Array.isArray(parsed?.items) ? parsed.items : [];
-  let items = source.filter(item => typeof item?.summary === 'string' && item.summary.trim()).map(item => ({
-    severity: item.severity === 'blocker' ? 'blocker' : 'warning',
-    file: typeof item.file === 'string' ? item.file.trim().slice(0, 300) : '',
-    summary: item.summary.trim().slice(0, 600)
-  }));
-  if (parsed?.verdict === 'pass' && Array.isArray(parsed.items) && !source.length) {
-    return { verdict: 'pass', items: [] };
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return reviewFailure(raw);
+  const summary = typeof parsed.summary === 'string' ? parsed.summary.trim().slice(0, 1200) : '';
+  const hasNew = ['must_fix', 'need_decision', 'optional'].some(key => Array.isArray(parsed[key]));
+  const hasOld = Array.isArray(parsed.items);
+  if (!hasNew && !hasOld) return reviewFailure(raw, summary);
+  if (!['pass', 'changes_requested'].includes(parsed.verdict)) return reviewFailure(raw, summary);
+
+  let mustFix = [];
+  let needDecision = [];
+  let optional = [];
+  if (hasNew) {
+    if (!['must_fix', 'need_decision', 'optional'].every(key => Array.isArray(parsed[key]))
+      || typeof parsed.summary !== 'string') return reviewFailure(raw, summary);
+    mustFix = parsed.must_fix.map(value => reviewItem(value, 'blocker')).filter(Boolean);
+    needDecision = parsed.need_decision.map(reviewDecision).filter(Boolean);
+    optional = parsed.optional.map(value => reviewItem(value, 'warning')).filter(Boolean);
+    if (parsed.must_fix.length !== mustFix.length
+      || parsed.need_decision.length !== needDecision.length
+      || parsed.optional.length !== optional.length) return reviewFailure(raw, summary);
+  } else {
+    for (const value of parsed.items) {
+      const item = reviewItem(value, value?.severity === 'blocker' ? 'blocker' : 'warning');
+      if (!item) continue;
+      if (item.severity === 'blocker') mustFix.push(item);
+      else optional.push(item);
+    }
+    if (parsed.items.length !== mustFix.length + optional.length) return reviewFailure(raw, summary);
   }
-  if (!items.length) {
-    items = raw.split('\n').flatMap(line => {
-      const match = line.match(/^\s*(?:[-*+]\s+|\d+[.)]\s+)(.+)/);
-      return match ? [{ severity: 'warning', file: '', summary: match[1].trim().slice(0, 600) }] : [];
-    });
+
+  let verdict = parsed.verdict;
+  if (verdict === 'pass' && (mustFix.length || needDecision.length)) verdict = 'changes_requested';
+  if (verdict === 'changes_requested' && !mustFix.length && !needDecision.length && !optional.length) {
+    optional.push({ severity: 'warning', file: '', summary: summary || '审阅要求修改，但未给出具体条目' });
   }
-  if (!items.length) items.push({ severity: 'warning', file: '', summary: raw.slice(0, 500) || '审阅未返回结论，需人工核对' });
-  return { verdict: 'changes_requested', items: items.slice(0, 20).map((item, i) => ({ ...item, id: 'r' + (i + 1) })) };
+  const items = [...mustFix, ...optional].slice(0, 20)
+    .map((item, i) => ({ ...item, id: 'r' + (i + 1) }));
+  return {
+    verdict,
+    summary,
+    must_fix: mustFix.slice(0, 20),
+    need_decision: needDecision.slice(0, 20),
+    optional: optional.slice(0, 20),
+    items,
+    parse_failed: false
+  };
 }
 
 /**
@@ -171,10 +296,29 @@ export function buildMaterialPreview(input = {}) {
     }
     for (const u of verification.findings?.unverified || []) lines.push('- 未核实：' + u);
   }
-  if (lastTurn?.summary || lastTurn?.result_text) {
+  if (input.planText) {
+    lines.push('\n## 待审方案（原文）', clip(input.planText, 16000));
+  } else if (lastTurn?.summary || lastTurn?.result_text) {
     lines.push('\n## 最近一轮');
     if (lastTurn.summary) lines.push(lastTurn.summary);
     else lines.push(clip(lastTurn.result_text, 4000));
+  }
+  if (input.previousReview) {
+    const previous = input.previousReview;
+    lines.push('\n## 上次审阅意见');
+    if (previous.summary) lines.push(String(previous.summary).slice(0, 1200));
+    for (const item of previous.must_fix || []) {
+      lines.push('- 必改：' + [item.file, item.summary].filter(Boolean).join(' · '));
+    }
+    for (const item of previous.need_decision || []) {
+      lines.push('- 待决：' + item.question);
+    }
+  }
+  if (input.skill?.name) {
+    lines.push('\n## 审阅技能：' + input.skill.name);
+    lines.push(input.skill.text
+      ? clip(input.skill.text, 16384)
+      : '（未找到技能文件，按角色职责执行）');
   }
   if (artifacts.length) {
     lines.push('\n## 证据');

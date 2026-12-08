@@ -63,37 +63,49 @@ console.log('\n=== 4. 角色默认回退优先级 ===');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ti-models-'));
   const core = createCore(tmp); core.init();
 
-  eq('默认空配置', core.loadSettings().role_defaults.plan, { agent: '', model: '' });
+  eq('默认空配置', core.loadSettings().role_defaults.plan,
+    { agent: '', model: '', effort: '', skill: '' });
+  eq('默认自动互搏轮数', core.loadSettings().auto_rework_rounds, 2);
   core.saveSettings({ role_defaults: {
     plan: { agent: 'opencode', model: 'auto/plan' },
     dev: { agent: 'codex', model: 'gpt-6.2-sol' },
     verification: { agent: 'opencode', model: 'magpie/auto/verify' }
   } });
-  eq('保存后读回', core.loadSettings().role_defaults.dev, { agent: 'codex', model: 'gpt-6.2-sol' });
+  eq('保存后读回', core.loadSettings().role_defaults.dev,
+    { agent: 'codex', model: 'gpt-6.2-sol', effort: '', skill: 'ponytail' });
 
   const project = core.addProject('P-role', { dirs: [{ path: tmp, primary: true }] });
   eq('全局角色默认生效', core.resolveRoleDefaults(project, 'plan'),
-    { agent: 'opencode', model: 'auto/plan' });
+    { agent: 'opencode', model: 'auto/plan', effort: '', skill: '' });
 
   core.updateProject(project.id, { default_agent: 'opencode', default_model: 'auto/project' });
   eq('项目默认优先于角色默认', core.resolveRoleDefaults(project, 'plan'),
-    { agent: 'opencode', model: 'auto/project' });
+    { agent: 'opencode', model: 'auto/project', effort: '', skill: '' });
 
   core.updateProject(project.id, { verify_model: 'magpie/auto/verify-model' });
   eq('查证用 verify_model', core.resolveRoleDefaults(project, 'verification'),
-    { agent: 'opencode', model: 'magpie/auto/verify-model' });
+    { agent: 'opencode', model: 'magpie/auto/verify-model', effort: '', skill: '' });
 
   const none = core.addProject('P-none', { dirs: [{ path: tmp }] });
   eq('没有项目覆盖时用角色默认', core.resolveRoleDefaults(none, 'dev'),
-    { agent: 'codex', model: 'gpt-6.2-sol' });
-  eq('未知角色回退空', core.resolveRoleDefaults(none, 'unknown'), { agent: '', model: '' });
+    { agent: 'codex', model: 'gpt-6.2-sol', effort: '', skill: 'ponytail' });
+  eq('未知角色回退空', core.resolveRoleDefaults(none, 'unknown'),
+    { agent: '', model: '', effort: '', skill: '' });
 
   core.saveSettings({ role_defaults: { plan: { agent: 'bogus', model: 'x' } } });
   eq('非法 Agent 被清掉', core.loadSettings().role_defaults.plan.agent, '');
 
+  core.saveSettings({ auto_rework_rounds: 0 });
+  eq('自动互搏可关闭', core.loadSettings().auto_rework_rounds, 0);
+  let badRounds = '';
+  try { core.saveSettings({ auto_rework_rounds: 4 }); } catch (e) { badRounds = e.message; }
+  ok('非法轮数被拒', /0\.\.3/.test(badRounds), badRounds);
+  core.saveSettings({ auto_rework_rounds: 2 });
+
   // 异构 Agent：项目默认不能跨到别的角色 / 别的 Agent 上
   core.saveSettings({ role_defaults: {
-    review: { agent: 'codex', model: 'gpt-6.2-sol' },
+    review: { agent: 'codex', model: 'gpt-6.2-sol', effort: 'low' },
+    design_review: { agent: '', model: '', effort: '', skill: '' },
     verification: { agent: 'opencode', model: 'magpie/auto/v' }
   } });
   const hetero = core.addProject('P-hetero', { dirs: [{ path: tmp, primary: true }] });
@@ -101,17 +113,21 @@ console.log('\n=== 4. 角色默认回退优先级 ===');
     default_agent: 'opencode', default_model: 'magpie/auto/proj'
   });
   eq('角色专用 Agent 压过项目默认', core.resolveRoleDefaults(hetero, 'review'),
-    { agent: 'codex', model: 'gpt-6.2-sol' });
+    { agent: 'codex', model: 'gpt-6.2-sol', effort: 'low', skill: '' });
+  eq('方案审阅未配置时回退 review', core.resolveRoleDefaults(hetero, 'design_review'),
+    { agent: 'codex', model: 'gpt-6.2-sol', effort: 'low', skill: 'design-review' });
+  eq('实现审阅未配置时回退 review', core.resolveRoleDefaults(hetero, 'impl_review'),
+    { agent: 'codex', model: 'gpt-6.2-sol', effort: 'low', skill: 'implementation-review' });
   eq('显式 Codex 不拿项目的 magpie 模型', core.resolveRoleDefaults(hetero, 'dev', 'codex'),
-    { agent: 'codex', model: '' });
+    { agent: 'codex', model: '', effort: '', skill: 'ponytail' });
   eq('显式 OpenCode 才拿项目模型', core.resolveRoleDefaults(hetero, 'dev', 'opencode'),
-    { agent: 'opencode', model: 'magpie/auto/proj' });
+    { agent: 'opencode', model: 'magpie/auto/proj', effort: '', skill: 'ponytail' });
   core.updateProject(hetero.id, { default_agent: 'codex', default_model: 'gpt-6.2-sol' });
   eq('查证固定 OpenCode，不吃项目 Codex 模型', core.resolveRoleDefaults(hetero, 'verification'),
-    { agent: 'opencode', model: 'magpie/auto/v' });
+    { agent: 'opencode', model: 'magpie/auto/v', effort: '', skill: '' });
   core.updateProject(hetero.id, { verify_model: 'magpie/auto/vm' });
   eq('项目 verify_model 仍优先', core.resolveRoleDefaults(hetero, 'verification'),
-    { agent: 'opencode', model: 'magpie/auto/vm' });
+    { agent: 'opencode', model: 'magpie/auto/vm', effort: '', skill: '' });
 
   core.close();
   fs.rmSync(tmp, { recursive: true, force: true });

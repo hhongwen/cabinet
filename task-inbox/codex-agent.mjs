@@ -27,6 +27,12 @@ export function parseCodexEventLine(line) {
   };
 }
 
+export function codexReasoningEffort(effort) {
+  const value = String(effort || '').trim().toLowerCase();
+  if (!value) return '';
+  return value === 'max' ? 'xhigh' : value;
+}
+
 export function summarizeCodex(events, exitCode) {
   let externalSessionId = null;
   let finalReason = null;
@@ -113,7 +119,7 @@ export function createCodexAdapter(opts = {}) {
     };
   }
 
-  async function runTurn({ session, text, onEvent, signal }) {
+  async function runTurn({ session, text, onEvent, signal, outputSchemaPath = '' }) {
     if (!session || !session.working_directory) throw new Error('会话没有工作目录');
     const readOnly = session.read_only === true || session.role === 'review';
     const lastFile = path.join(os.tmpdir(), 'codex-last-' + process.pid + '-' + Date.now() + '.txt');
@@ -126,6 +132,9 @@ export function createCodexAdapter(opts = {}) {
       '--skip-git-repo-check',
       '-o', lastFile
     ];
+    const effort = codexReasoningEffort(session.effort);
+    if (effort) args.push('-c', 'model_reasoning_effort=' + effort);
+    if (outputSchemaPath) args.push('--output-schema', outputSchemaPath);
     if (session.model) args.push('-m', session.model);
     if (session.external_session_id) {
       args.push('resume', session.external_session_id);

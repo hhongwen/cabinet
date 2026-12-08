@@ -5,7 +5,8 @@ import path from 'node:path';
 
 import { createCore } from './core.mjs';
 import {
-  parseCollaborationProtocol, buildMaterialPreview, buildCollaborationTimeline, ROLES
+  parseCollaborationProtocol, parseReviewResult, buildMaterialPreview, buildCollaborationTimeline,
+  REVIEW_SCHEMA, ROLES
 } from './collaboration.mjs';
 import { buildRecallPrompt, parseRecall, scoreRecall } from './recall.mjs';
 
@@ -52,6 +53,50 @@ console.log('\n=== 1. 协议 v1 ===');
   eq('坏 JSON invalid', parseCollaborationProtocol('{"protocol_version":1,').state, 'invalid');
 }
 
+console.log('\n=== 1b. 三分流审阅回执 ===');
+{
+  const pass = parseReviewResult(JSON.stringify({
+    verdict: 'pass', summary: '通过', must_fix: [], need_decision: [], optional: []
+  }));
+  eq('合法 pass', pass.verdict, 'pass');
+  eq('合法 pass 不算解析失败', pass.parse_failed, false);
+
+  const missing = parseReviewResult('{"verdict":"pass"}');
+  eq('缺字段仍退回', missing.verdict, 'changes_requested');
+  eq('缺字段标记解析失败', missing.parse_failed, true);
+
+  const must = parseReviewResult(JSON.stringify({
+    verdict: 'pass', summary: '还有硬伤',
+    must_fix: [{ severity: 'blocker', file: 'a.js', summary: '补异常分支' }],
+    need_decision: [], optional: []
+  }));
+  eq('pass 但有必改项被纠正', must.verdict, 'changes_requested');
+  eq('必改项保留', must.must_fix[0].summary, '补异常分支');
+  eq('兼容 items 带 id', must.items[0].id, 'r1');
+
+  const decision = parseReviewResult(JSON.stringify({
+    verdict: 'changes_requested', summary: '需要拍板',
+    must_fix: [], need_decision: [{ question: '选 A 还是 B', options: ['A', 'B'] }], optional: []
+  }));
+  eq('待决定保留', decision.need_decision[0].question, '选 A 还是 B');
+
+  const legacy = parseReviewResult(JSON.stringify({
+    verdict: 'changes_requested',
+    items: [{ severity: 'blocker', summary: '必须修' }, { summary: '建议改名' }]
+  }));
+  eq('旧格式 blocker 归必改', legacy.must_fix.length, 1);
+  eq('旧格式普通建议归可选', legacy.optional[0].summary, '建议改名');
+  eq('旧格式不误判解析失败', legacy.parse_failed, false);
+
+  const broken = parseReviewResult('这不是 JSON\n- 请补测试');
+  eq('非法 JSON 保守退回', broken.verdict, 'changes_requested');
+  eq('非法 JSON 标记解析失败', broken.parse_failed, true);
+  eq('非法 JSON 保留可读条目', broken.items[0].summary, '请补测试');
+  ok('审阅 Schema 覆盖五字段',
+    ['verdict', 'summary', 'must_fix', 'need_decision', 'optional']
+      .every(key => REVIEW_SCHEMA.required.includes(key)));
+}
+
 console.log('\n=== 2. 角色材料 ===');
 {
   const task = { id: 't1', title: '通知降频', brief: '把凌晨通知降频', payload: { text: '原文' } };
@@ -72,6 +117,14 @@ console.log('\n=== 2. 角色材料 ===');
   eq('refs 固定版本', p.refs.context_version, 2);
   eq('refs 证据', p.refs.artifact_ids, ['art1']);
   ok('hash 稳定', p.hash === buildMaterialPreview({ task, role: 'review', context, verification, artifacts }).hash);
+  const enhanced = buildMaterialPreview({
+    task, role: 'review', context, planText: '方案原文：先做只读分析。',
+    previousReview: { summary: '上次要求补测试', must_fix: [{ file: 'a.js', summary: '补异常' }] },
+    skill: { name: 'design-review', text: '技能正文：先找硬伤。', fallback: false }
+  });
+  ok('带待审方案原文', enhanced.body.includes('方案原文：先做只读分析。'));
+  ok('带上次审阅意见', enhanced.body.includes('上次要求补测试'));
+  ok('带技能正文', enhanced.body.includes('技能正文：先找硬伤。'));
   let bad = null;
   try { buildMaterialPreview({ task, role: 'admin' }); } catch (e) { bad = e.message; }
   ok('未知角色被拒', /未知角色/.test(String(bad)));

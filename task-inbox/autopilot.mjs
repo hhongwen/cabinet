@@ -1,13 +1,63 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { parseReviewResult, REVIEW_OUTPUT } from './collaboration.mjs';
+import {
+  buildMaterialPreview, parseReviewResult, REVIEW_OUTPUT, REVIEW_SCHEMA, ROLE_PROMPTS
+} from './collaboration.mjs';
 import { matchesDiffVersion, readWorkspaceVersion, runProjectTest } from './project-tests.mjs';
 import { signOffDelivery, startReview } from './review.mjs';
+import { skillText } from './skills.mjs';
 import { authorizationSnapshot, requirementHash } from './verification.mjs';
 
 const message = err => String(err?.message || err || '').slice(0, 500);
 const excerpt = (value, max = 800) => String(value || '').trim().slice(0, max);
+
+export function baseModel(model) {
+  return String(model || '').split('#')[0].trim();
+}
+
+/**
+ * 防自审：同 Agent 同模型基名强拦截；双方模型都留空时放行但留下警告。
+ * 档位（#variant）不参与比较，换档位不等于异构。
+ */
+export function checkHeterogeneousReviewer(sourceSession, targetConfig) {
+  const sourceAgent = String(sourceSession?.agent || '').trim();
+  const targetAgent = String(targetConfig?.agent || '').trim();
+  const sourceModel = baseModel(sourceSession?.model);
+  const targetModel = baseModel(targetConfig?.model);
+  if (!sourceModel && !targetModel) {
+    return { ok: true, warning: '未配置具体异构模型，可能存在自审' };
+  }
+  if (sourceModel && targetModel && sourceAgent && targetAgent
+    && sourceAgent === targetAgent && sourceModel === targetModel) {
+    return {
+      ok: false,
+      warning: '',
+      error: '审阅模型与执行会话相同（' + sourceAgent + ' / ' + sourceModel + '），请配置异构审阅模型'
+    };
+  }
+  return { ok: true, warning: '' };
+}
+
+/** createDecision 至少两个选项；审阅模型可能只给一个或给空，这里补兜底。 */
+export function ensureDecisionOptions(options) {
+  const out = (Array.isArray(options) ? options : []).filter(option => {
+    if (typeof option === 'string') return option.trim();
+    return option && typeof option === 'object'
+      && String(option.label || option.text || '').trim();
+  }).slice(0, 10);
+  const labels = out.map(option => typeof option === 'string'
+    ? option.trim() : String(option.label || option.text || '').trim());
+  for (const fallback of ['按当前方案继续', '按审阅建议调整']) {
+    if (out.length >= 2) break;
+    if (!labels.includes(fallback)) {
+      out.push(fallback);
+      labels.push(fallback);
+    }
+  }
+  return out;
+}
 
 function acceptanceItems(body) {
   const lines = String(body || '').split('\n');
@@ -78,6 +128,14 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
 
   function clearLive(id) { if (live.delete(id)) revision++; }
 
+  // 自动互搏期间，Agent 的事件进度不能把「第 N/M 轮」冲掉。
+  // job.label 是这一阶段的稳定文案，agentProgress 只更新文件列表。
+  function setJobLive(id, job, stage, text, files = []) {
+    job.stage = stage;
+    job.label = text;
+    setLive(id, stage, text, files);
+  }
+
   function checkTask(id) {
     const task = core.getTask(id);
     if (!task) throw new Error('任务不存在');
@@ -90,7 +148,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
   function begin(id, work) {
     if (closed || jobs.has(id)) throw new Error('任务已有后台操作正在执行');
     const controller = new AbortController();
-    const job = { controller, turnId: null, chain: false };
+    const job = { controller, turnId: null, chain: false, stage: '', label: '' };
     jobs.set(id, job);
     job.done = Promise.resolve().then(() => work(job)).catch(err => {
       if (!closed && !job.controller.signal.aborted) setLive(id, 'blocked', message(err));
@@ -105,18 +163,25 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     return task;
   }
 
-  function targetSession(task, project, role, { model, agent, readonly = false, dir } = {}) {
+  function targetSession(task, project, role, {
+    model, agent, effort, slot = '', readonly = false, dir
+  } = {}) {
     const defaults = core.resolveRoleDefaults(project, role, agent);
     const kind = agent || defaults.agent || 'opencode';
     const defaultDir = project?.dirs?.find(item => item.primary) || project?.dirs?.[0];
     const workingDirectory = dir || defaultDir?.path;
     if (!workingDirectory || !path.isAbsolute(workingDirectory)) throw new Error('请先配置项目源目录');
     const pickedModel = model === undefined ? (defaults.model || null) : excerpt(model, 200) || null;
+    const wantedSlot = String(slot || '').trim();
+    const pickedEffort = String(effort === undefined ? (defaults.effort || '') : effort || '').trim();
     const existing = core.listSessions(task.id).filter(session => session.role === role && session.agent === kind
       && session.working_directory === workingDirectory && session.model === pickedModel
+      && String(session.effort || '') === pickedEffort
+      // 老会话 slot 为 NULL：允许按 role 兼容复用；新会话则严格按槽位区分。
+      && (wantedSlot ? (!session.slot || session.slot === wantedSlot) : !session.slot)
       && (!readonly || session.read_only) && session.status !== 'unknown').at(-1);
     return existing || core.createSession({ taskId: task.id, role, agent: kind,
-      workingDirectory, model: pickedModel, readOnly: readonly });
+      workingDirectory, model: pickedModel, effort: pickedEffort, slot: wantedSlot, readOnly: readonly });
   }
 
   function startTurn(job, session, text, options = {}) {
@@ -124,6 +189,35 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     job.turnId = started.turn.id;
     started.done.catch(() => {});
     return started;
+  }
+
+  async function deliverHandoff(job, {
+    taskId, role, targetSession, body, refs = {}, key, options = {},
+    claimMessage = '材料已发送，待核对该会话', failureMessage = '执行未完成'
+  }) {
+    const materialHash = crypto.createHash('sha256').update(body).digest('hex');
+    const handoff = core.createHandoff({
+      taskId, role, targetSessionId: targetSession.id, targetAgent: targetSession.agent,
+      body, refs, materialHash, idempotencyKey: key
+    });
+    if (!core.claimHandoff(handoff.id)) throw new Error(claimMessage);
+    try {
+      const started = startTurn(job, targetSession, body, options);
+      core.updateHandoff(handoff.id, { turnId: started.turn.id });
+      const result = await started.done;
+      core.updateHandoff(handoff.id, {
+        status: result.status === 'completed' ? 'delivered' : 'failed',
+        externalRef: result.external_ref,
+        receipt: JSON.stringify({ turn_id: result.id, status: result.status }),
+        deliveredAt: result.status === 'completed' ? new Date().toISOString() : null,
+        error: result.status === 'completed' ? '' : result.error
+      });
+      if (result.status !== 'completed') throw new Error(result.error || failureMessage);
+      return { result, handoff: core.getHandoff(handoff.id) };
+    } catch (err) {
+      core.updateHandoff(handoff.id, { status: 'failed', error: message(err) });
+      throw err;
+    }
   }
 
   function dispatch(id, input = {}) {
@@ -162,6 +256,10 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
       }
       const ctx = core.getTaskContext(id);
       const facts = (verified?.findings?.facts || []).map(f => '- ' + f.claim + '（' + f.path + '）');
+      const currentProject = projectFor(current);
+      const devDefaults = role === 'dev' ? core.resolveRoleDefaults(currentProject, 'dev') : null;
+      const devSkill = role === 'dev'
+        ? skillText(devDefaults.skill || 'ponytail', ROLE_PROMPTS.dev) : null;
       const body = [
         ctx?.body || current.brief || current.payload?.text || current.title,
         answers.length ? '## 已确认的澄清\n' + answers.map(item => '- ' + item.question + ' → ' + item.answer).join('\n') : '',
@@ -169,22 +267,29 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
         facts.length && !planTurn ? '## 仓库查证\n' + facts.join('\n') : '',
         planTurn ? '## 已采纳的方案\n' + excerpt(planTurn.result_text || planTurn.summary, 12000) : ''
       ].filter(Boolean).join('\n\n');
-      const currentProject = projectFor(current);
       const session = core.conn().tx(() => {
-        const target = targetSession(current, currentProject, role, { model: input.model });
+        const target = targetSession(current, currentProject, role, {
+          model: input.model, effort: devDefaults?.effort
+        });
         if (verified && !verified.user_decision) {
           core.setVerificationDecision(verified.id, 'proceed', input.fastTrack ? '直通开发' : '已确认澄清并交办');
         }
         core.patch(id, { dev_ready: true, dev_gaps: [], verify_blocked: false, status: 'doing' });
         core.saveTaskContext(id, { body, expectedVersion: ctx?.version || 0, source: 'dispatch',
-          requirementHash: hash(current, currentProject), structured: { answers, ...(planTurn ? { plan_turn_id: planTurn.id } : {}) } });
+          requirementHash: hash(current, currentProject), structured: {
+            answers,
+            ...(planTurn ? { plan_turn_id: planTurn.id } : {}),
+            ...(devSkill ? { skill: devSkill.name, skill_fallback: devSkill.fallback } : {})
+          } });
         core.setBrief(id, body, { source: 'user', force: true });
         return target;
       });
       setLive(id, role === 'plan' ? 'planning' : 'developing', role === 'plan' ? '正在制定方案' : '正在开始开发');
-      return startTurn(job, session, role === 'plan'
+      const turnText = role === 'plan'
         ? '依据当前需求共识和验收标准，给出可执行方案，等待人工采纳。'
-        : '按当前需求共识和验收标准执行开发。完成后简述可验证的改动。').turn;
+        : '按当前需求共识和验收标准执行开发。完成后简述可验证的改动。'
+          + (devSkill ? '\n\n## 技能：' + devSkill.name + '\n' + devSkill.text : '');
+      return startTurn(job, session, turnText).turn;
     });
     setLive(id, input.fastTrack ? 'classifying' : role === 'plan' ? 'planning' : 'developing',
       input.fastTrack ? '正在准备直通开发' : '正在交办任务');
@@ -206,45 +311,362 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     clearLive(id);
   }
 
-  function reviewTarget(task, project, devSession) {
+  /**
+   * 选择异构审阅槽位。design_review / impl_review 未配置时回退到 review；
+   * 同 Agent 同模型冲突时优先换其他槽位，仍冲突则报错（required 时）。
+   */
+  function fixedReviewer(task, project, sourceSession) {
     const fixed = core.getSession(task.auto_review_session_id);
-    if (fixed?.task_id === task.id && fixed.role === 'review'
-      && (fixed.agent === 'codex' || fixed.read_only) && fixed.status !== 'unknown') return fixed;
-    const defaults = core.resolveRoleDefaults(project, 'review');
-    if (!defaults.agent && !defaults.model) return null;
-    return targetSession(task, project, 'review', {
-      agent: defaults.agent || 'codex', model: defaults.model || null, readonly: true,
-      dir: (project?.dirs?.find(d => d.primary) || project?.dirs?.[0])?.path || devSession.working_directory
+    if (!fixed || fixed.task_id !== task.id || fixed.role !== 'review'
+      || !(fixed.agent === 'codex' || fixed.read_only) || fixed.status === 'unknown') return null;
+    const hetero = checkHeterogeneousReviewer(sourceSession, {
+      agent: fixed.agent, model: fixed.model || ''
+    });
+    if (!hetero.ok) return { conflict: hetero.error };
+    return {
+      slotRole: 'impl_review', role: 'review', agent: fixed.agent,
+      model: fixed.model || '', effort: fixed.effort || '',
+      skill: core.resolveRoleDefaults(project, 'impl_review').skill || 'implementation-review',
+      warning: hetero.warning || '', fallback: false, session: fixed, fixed: true
+    };
+  }
+
+  function reviewerFor(task, project, sourceSession, slotRole, { required = false } = {}) {
+    const candidates = slotRole === 'design_review' ? ['design_review', 'review']
+      : slotRole === 'impl_review' ? ['impl_review', 'review']
+        : [slotRole];
+    const slotSkill = core.resolveRoleDefaults(project, slotRole).skill;
+    let lastError = '';
+    if (slotRole === 'impl_review') {
+      const fixed = fixedReviewer(task, project, sourceSession);
+      if (fixed?.session) return fixed;
+      if (fixed?.conflict) lastError = fixed.conflict;
+    }
+    for (const role of candidates) {
+      const defaults = core.resolveRoleDefaults(project, role);
+      if (!defaults.agent && !defaults.model) continue;
+      const agent = defaults.agent || 'codex';
+      const hetero = checkHeterogeneousReviewer(sourceSession, { agent, model: defaults.model });
+      if (!hetero.ok) { lastError = hetero.error; continue; }
+      return {
+        slotRole, role, agent, model: defaults.model || '', effort: defaults.effort || '',
+        skill: slotSkill || defaults.skill || '', warning: hetero.warning || '',
+        fallback: role !== slotRole, session: null
+      };
+    }
+    if (required) throw new Error(lastError || '请先在设置里配置审阅 Agent 或模型');
+    if (lastError) throw new Error(lastError);
+    return null;
+  }
+
+  function reviewerSession(task, project, sourceSession, reviewer) {
+    if (reviewer.session) return reviewer.session;
+    reviewer.session = targetSession(task, project, 'review', {
+      agent: reviewer.agent, model: reviewer.model || null, effort: reviewer.effort,
+      slot: reviewer.slotRole, readonly: true,
+      dir: (project?.dirs?.find(d => d.primary) || project?.dirs?.[0])?.path
+        || sourceSession.working_directory
+    });
+    return reviewer.session;
+  }
+
+  function planReviewMaterial(task, planTurn, reviewer, previousReview = null) {
+    const skill = skillText(reviewer.skill || 'design-review', '');
+    const preview = buildMaterialPreview({
+      task, role: 'review',
+      context: core.getTaskContext(task.id),
+      verification: currentVerification(task).valid || null,
+      lastTurn: null,
+      planText: planTurn.result_text || planTurn.summary || '',
+      previousReview,
+      skill: { name: skill.name, text: skill.text, fallback: skill.fallback }
+    });
+    return { ...preview, skill, skill_fallback: skill.fallback };
+  }
+
+  function implementationReviewMaterial(task, devTurn, reviewer) {
+    const base = reviewMaterial(task, devTurn.id);
+    const skill = skillText(reviewer.skill || 'implementation-review', '');
+    return {
+      body: base.body + '\n\n## 审阅技能：' + skill.name + '\n'
+        + (skill.text || '（未找到技能文件，按角色职责执行）'),
+      refs: {
+        ...base.refs, slot: reviewer.slotRole, skill: skill.name,
+        skill_fallback: skill.fallback
+      },
+      skill,
+      skill_fallback: skill.fallback
+    };
+  }
+
+  async function sendReview(job, task, sourceSession, reviewer, { key, preview }) {
+    const target = reviewerSession(task, projectFor(task), sourceSession, reviewer);
+    const body = preview.body + '\n\n' + REVIEW_OUTPUT;
+    let schemaPath = '';
+    try {
+      if (target.agent === 'codex') {
+        schemaPath = path.join(os.tmpdir(), 'cabinet-review-' + process.pid + '-'
+          + Date.now().toString(36) + '.json');
+        fs.writeFileSync(schemaPath, JSON.stringify(REVIEW_SCHEMA), 'utf8');
+      }
+      const delivered = await deliverHandoff(job, {
+        taskId: task.id, role: 'review', targetSession: target, body, key,
+        refs: {
+          ...preview.refs, slot: reviewer.slotRole, effort: reviewer.effort,
+          skill: reviewer.skill, heterogeneous_warning: reviewer.warning
+        },
+        options: {
+          raw: true, readOnly: true, ...(schemaPath ? { outputSchemaPath: schemaPath } : {})
+        },
+        claimMessage: '审阅材料已发送，待核对该会话',
+        failureMessage: '审阅未完成'
+      });
+      return {
+        review: parseReviewResult(delivered.result.result_text),
+        turn: delivered.result,
+        handoff: delivered.handoff
+      };
+    } finally {
+      if (schemaPath) { try { fs.unlinkSync(schemaPath); } catch { /* temp */ } }
+    }
+  }
+
+  function findingsText(review) {
+    const lines = [];
+    if (review?.summary) lines.push('审阅结论：' + review.summary);
+    for (const item of review?.must_fix || []) {
+      lines.push('- ' + [item.file, item.summary].filter(Boolean).join('：'));
+    }
+    return lines.filter(Boolean).join('\n');
+  }
+
+  function testFailureText(test) {
+    let log = '';
+    try { log = fs.readFileSync(core.artifactPath(test.id), 'utf8'); } catch { /* 证据可能已清理 */ }
+    return [
+      '测试失败：' + String(test.meta?.command || ''),
+      '退出码：' + String(test.meta?.exitCode ?? ''),
+      String(test.check_note || '').trim(),
+      log.split('\n').slice(-40).join('\n').trim()
+    ].filter(Boolean).join('\n').slice(0, 6000);
+  }
+
+  async function sendPlanRework(job, task, planSession, planTurn, review, round, reviewTurnId = '') {
+    const body = '设计审阅要求修订方案（第 ' + (round + 1) + ' 轮）：\n\n'
+      + findingsText(review) + '\n\n请只修订方案，不要修改代码；修订后等待再次审阅。';
+    const delivered = await deliverHandoff(job, {
+      taskId: task.id, role: 'plan', targetSession: planSession, body,
+      key: 'autopilot-plan-rework:' + planTurn.id + ':r' + (round + 1),
+      refs: {
+        slot: 'plan', plan_turn_id: planTurn.id, review_turn_id: reviewTurnId || null,
+        round: round + 1
+      },
+      options: { raw: true },
+      claimMessage: '方案修订材料已发送，待核对该会话',
+      failureMessage: '方案修订未完成'
+    });
+    return delivered.result;
+  }
+
+  async function sendDevRework(job, task, devSession, currentTurn, payload, round) {
+    const text = payload.type === 'test'
+      ? '修复已确认的交付问题：\n\n' + testFailureText(payload.test)
+      : '修复已确认的交付问题：\n\n' + findingsText(payload.review);
+    const delivered = await deliverHandoff(job, {
+      taskId: task.id, role: 'dev', targetSession: devSession, body: text,
+      key: 'autopilot-dev-rework:' + currentTurn.id + ':r' + (round + 1),
+      refs: {
+        slot: 'dev', source_turn_id: currentTurn.id, round: round + 1,
+        stage: payload.type
+      },
+      claimMessage: '修复材料已发送，待核对该会话',
+      failureMessage: '自动修复未完成'
+    });
+    return delivered.result;
+  }
+
+  function createReviewDecisions(taskId, items, evidence, targetSessionId) {
+    const pending = core.listDecisions(taskId, 100);
+    const out = [];
+    for (const item of items || []) {
+      const question = String(item?.question || '').trim();
+      if (!question) continue;
+      const existing = pending.find(d => d.status === 'pending' && d.question === question);
+      if (existing) { out.push(existing); continue; }
+      out.push(core.createDecision({
+        taskId, question, options: ensureDecisionOptions(item.options),
+        evidence, recommendation: item.impact || '', targetSessionId
+      }));
+    }
+    return out;
+  }
+
+  function writePlanReview(id, details) {
+    const stamp = Date.now().toString(36) + '-' + crypto.randomBytes(3).toString('hex');
+    const relative = 'artifacts/plan-review-' + details.plan_turn_id + '-' + stamp + '.json';
+    fs.mkdirSync(path.join(core.dataDir, 'artifacts'), { recursive: true });
+    fs.writeFileSync(path.join(core.dataDir, relative), JSON.stringify(details), 'utf8');
+    return core.addArtifact({
+      taskId: id, sourceKind: 'turn', sourceId: details.plan_turn_id,
+      kind: 'plan_review', path: relative, mediaType: 'application/json', meta: details
     });
   }
 
-  async function sendReview(job, task, devTurn, target) {
-    const preview = reviewMaterial(task, devTurn.id);
-    const body = preview.body + '\n\n' + REVIEW_OUTPUT;
-    const materialHash = crypto.createHash('sha256').update(body).digest('hex');
-    const key = 'autopilot-review:' + devTurn.id;
-    const handoff = core.createHandoff({
-      taskId: task.id, role: 'review', targetSessionId: target.id, targetAgent: target.agent,
-      body, refs: preview.refs, materialHash, idempotencyKey: key
-    });
-    if (!core.claimHandoff(handoff.id)) throw new Error('审阅材料已发送，待核对该会话');
-    try {
-      const started = startTurn(job, target, body, { raw: true, readOnly: true });
-      core.updateHandoff(handoff.id, { turnId: started.turn.id });
-      const result = await started.done;
-      core.updateHandoff(handoff.id, {
-        status: result.status === 'completed' ? 'delivered' : 'failed',
-        externalRef: result.external_ref,
-        receipt: JSON.stringify({ turn_id: result.id, status: result.status }),
-        deliveredAt: result.status === 'completed' ? new Date().toISOString() : null,
-        error: result.status === 'completed' ? '' : result.error
-      });
-      if (result.status !== 'completed') throw new Error(result.error || '审阅未完成');
-      return parseReviewResult(result.result_text);
-    } catch (err) {
-      core.updateHandoff(handoff.id, { status: 'failed', error: message(err) });
-      throw err;
+  function planReview(id) {
+    const artifact = core.listArtifacts(id, { kind: 'plan_review', limit: 1 })[0];
+    return artifact
+      ? { ...artifact.meta, id: artifact.id, source_turn_id: artifact.source_id, created_at: artifact.created_at }
+      : null;
+  }
+
+  function latestPlanTurn(taskId) {
+    let best = null;
+    for (const session of core.listSessions(taskId).filter(item => item.role === 'plan')) {
+      for (const turn of core.listTurns(session.id, 50)) {
+        if (turn.status !== 'completed') continue;
+        const at = String(turn.ended_at || turn.created_at || '');
+        if (!best || at > String(best.turn.ended_at || best.turn.created_at || '')) {
+          best = { turn, session };
+        }
+      }
     }
+    return best;
+  }
+
+  function reviewPlan(id, input = {}) {
+    const task = checkTask(id);
+    const project = projectFor(task);
+    if (!project?.dirs?.length || project.archived_at) throw new Error('请先配置可用的项目源目录');
+    if (core.listSessions(id).some(session => core.openTurn(session.id))) {
+      throw new Error('任务已有会话正在执行');
+    }
+    let picked = null;
+    if (input.planTurnId) {
+      const turn = core.getTurn(input.planTurnId);
+      const session = turn ? core.getSession(turn.session_id) : null;
+      if (!turn || turn.status !== 'completed' || !session || session.role !== 'plan' || session.task_id !== id) {
+        throw new Error('请选择本任务已完成的规划');
+      }
+      picked = { turn, session };
+    } else {
+      picked = latestPlanTurn(id);
+    }
+    if (!picked) throw new Error('还没有已完成的规划，先让规划会话出方案');
+    const primary = reviewerFor(task, project, picked.session, 'design_review', { required: true });
+    const strong = input.strongReview
+      ? reviewerFor(task, project, picked.session, 'design_review_strong', { required: true })
+      : null;
+    const settings = core.loadSettings();
+    const maxRounds = Math.max(0, Math.min(3, Number(settings.auto_rework_rounds) || 0));
+    // 同一 plan Turn 可以显式重审；历史次数进入幂等键，重试不会撞上一轮的已发送记录。
+    const attempt = core.listArtifacts(id, { kind: 'plan_review', limit: 200 })
+      .filter(item => String(item.meta?.plan_turn_id) === String(picked.turn.id)).length;
+    const jobDone = begin(id, async job => {
+      job.chain = true;
+      const contextVersion = core.getTaskContext(id)?.version || 0;
+      let planTurn = picked.turn;
+      let round = 0;
+      let reviewer = primary;
+      let strongUsed = false;
+      let lastReview = null;
+      let lastReviewTurn = null;
+      let state = 'blocked';
+      let note = '';
+      let skillFallback = false;
+      const history = [];
+      try {
+        while (true) {
+          const current = checkJob(id, job, { chain: true });
+          if ((core.getTaskContext(id)?.version || 0) !== contextVersion) {
+            throw new Error('需求共识已变化，请重新发起方案审阅');
+          }
+          const roundText = maxRounds
+            ? '第 ' + Math.min(round + 1, maxRounds) + '/' + maxRounds + ' 轮'
+            : '未开启自动打回';
+          setJobLive(id, job, 'reviewing',
+            (reviewer === strong ? '强模型复核 · ' : '方案审阅互搏 · ') + roundText);
+          const preview = planReviewMaterial(current, planTurn, reviewer, lastReview);
+          skillFallback = preview.skill_fallback;
+          const sent = await sendReview(job, current, picked.session, reviewer, {
+            key: 'autopilot-plan-review:' + planTurn.id + ':a' + attempt
+              + ':r' + round + ':' + reviewer.slotRole,
+            preview
+          });
+          if ((core.getTaskContext(id)?.version || 0) !== contextVersion) {
+            throw new Error('需求共识已变化，请重新发起方案审阅');
+          }
+          lastReview = sent.review;
+          lastReviewTurn = sent.turn;
+          history.push({
+            round: round + 1, stage: 'plan_review', slot: reviewer.slotRole,
+            fallback: reviewer.fallback, reviewer_model: reviewer.model,
+            warning: reviewer.warning || '', verdict: lastReview.verdict,
+            summary: lastReview.summary, must_fix: lastReview.must_fix.length,
+            need_decision: lastReview.need_decision.length,
+            optional: lastReview.optional.length, parse_failed: lastReview.parse_failed
+          });
+          if (lastReview.parse_failed) {
+            state = 'parse_failed';
+            note = '方案审阅回执无法解析，请人工核对原文';
+            break;
+          }
+          if (lastReview.need_decision.length) {
+            state = 'needs_decision';
+            note = '方案审阅有业务取舍待拍板';
+            break;
+          }
+          if (lastReview.must_fix.length) {
+            if (round < maxRounds) {
+              setJobLive(id, job, 'planning', '方案修订中 · 第 ' + (round + 1) + '/' + maxRounds + ' 轮');
+              planTurn = await sendPlanRework(job, current, picked.session, planTurn,
+                lastReview, round, lastReviewTurn?.id);
+              round++;
+              continue;
+            }
+            state = 'changes_requested';
+            note = maxRounds ? '方案仍有必改项，已达自动互搏上限' : '方案仍有必改项，自动打回已关闭';
+            break;
+          }
+          if (strong && !strongUsed) {
+            strongUsed = true;
+            reviewer = strong;
+            continue;
+          }
+          state = 'ready';
+          note = '方案已过审，待拍板';
+          break;
+        }
+      } catch (err) {
+        state = 'blocked';
+        note = message(err);
+      }
+      if (!closed && !job.controller.signal.aborted) {
+        const details = {
+          state, message: note,
+          plan_turn_id: planTurn.id, plan_session_id: picked.session.id,
+          review_turn_id: lastReviewTurn?.id || null,
+          review_session_id: reviewer.session?.id || null,
+          slot: reviewer.slotRole, reviewer_role: reviewer.role,
+          reviewer_fallback: reviewer.fallback, reviewer_agent: reviewer.agent,
+          reviewer_model: reviewer.model, effort: reviewer.effort, skill: reviewer.skill,
+          round: round, rounds: round, max_rounds: maxRounds, review_attempt: attempt,
+          strong_review: !!input.strongReview, history,
+          review: lastReview, heterogeneous_warning: reviewer.warning || '',
+          skill_fallback: skillFallback,
+          context_version: contextVersion
+        };
+        const artifact = writePlanReview(id, details);
+        if (state === 'needs_decision' && lastReview) {
+          createReviewDecisions(id, lastReview.need_decision,
+            { plan_review_artifact_id: artifact.id, plan_turn_id: planTurn.id },
+            picked.session.id);
+        }
+        if (state === 'blocked') setLive(id, 'blocked', note || '方案审阅已停下，待人工裁决');
+        else clearLive(id);
+      }
+    });
+    setLive(id, 'reviewing', '方案审阅准备中');
+    return { queued: true, done: jobDone };
   }
 
   function turnFinished({ turn, session, task }) {
@@ -260,56 +682,174 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     const id = task.id;
     return begin(id, async job => {
       job.chain = true;
-      let info = { state: 'blocked', context_version: core.getTaskContext(id)?.version || 0,
-        dev_session_id: session.id, diff_id: null, test_id: null, review: null, review_id: null };
+      const settings = core.loadSettings();
+      const maxRounds = Math.max(0, Math.min(3, Number(settings.auto_rework_rounds) || 0));
+      const history = [];
+      let currentDevTurn = turn;
+      let round = 0;
+      const initialContext = core.getTaskContext(id);
+      let info = {
+        state: 'blocked', context_version: initialContext?.version || 0,
+        dev_session_id: session.id, diff_id: null, test_id: null, test_command: '',
+        review: null, review_id: null, review_turn_id: null,
+        rounds: 0, max_rounds: maxRounds, history,
+        dev_skill: initialContext?.structured?.skill || '',
+        dev_skill_fallback: !!initialContext?.structured?.skill_fallback,
+        heterogeneous_warning: '', skill_fallback: !!initialContext?.structured?.skill_fallback
+      };
+      const ensureContext = () => {
+        if ((core.getTaskContext(id)?.version || 0) !== info.context_version) {
+          throw new Error('需求共识已变化，请人工核对');
+        }
+      };
       try {
-        let current = checkJob(id, job, { chain: true });
-        const project = projectFor(current);
-        const diff = core.listArtifacts(id, { kind: 'diff', sourceId: turn.id, limit: 1 })[0];
-        info.diff_id = diff?.id || null;
-        if (!diff?.meta?.worktree_changed || diff.check_state !== 'checked') throw new Error(turn.error || '这轮没有可验收的工作区改动');
-        if (diff.meta.unattributed_paths?.length) throw new Error('本轮有归属待确认的改动，请人工核对');
-        if (!Array.isArray(diff.meta.unattributed_paths) || diff.meta.context_version !== info.context_version
-          || diff.meta.requirement_hash !== hash(current, project)
-          || !matchesDiffVersion(readWorkspaceVersion(diff.meta.workspace), diff)) {
-          throw new Error('需求、共识或工作区已变化，请人工核对');
-        }
-        if (project?.test_command) {
-          setLive(id, 'testing', '自动运行项目测试');
-          info.test_command = project.test_command;
-          info.state = 'test_failed';
-          const test = await runProjectTest({ core, runner, task: current, project, diffId: diff.id,
-            requirementHash: hash(current, project), signal: job.controller.signal });
-          info.test_id = test.id;
-          current = checkJob(id, job, { chain: true });
-          if (test.meta.exitCode !== 0 || test.meta.execution?.status !== 'finished') {
-            throw new Error(test.check_note || '项目测试未通过');
+        while (true) {
+          let current = checkJob(id, job, { chain: true });
+          const project = projectFor(current);
+          if (!project) throw new Error('找不到任务项目');
+          info.test_command = project.test_command || '';
+          ensureContext();
+          const diff = core.listArtifacts(id, { kind: 'diff', sourceId: currentDevTurn.id, limit: 1 })[0];
+          info.diff_id = diff?.id || null;
+          if (!diff?.meta?.worktree_changed || diff.check_state !== 'checked') {
+            throw new Error(currentDevTurn.error || '这轮没有可验收的工作区改动');
           }
-          info.state = 'blocked';
-        }
-        const target = reviewTarget(current, project, session);
-        if (target) {
-          setLive(id, 'reviewing', '自动只读审阅中');
-          info.review = await sendReview(job, current, turn, target);
+          if (diff.meta.unattributed_paths?.length) throw new Error('本轮有归属待确认的改动，请人工核对');
+          if (!Array.isArray(diff.meta.unattributed_paths) || diff.meta.context_version !== info.context_version
+            || diff.meta.requirement_hash !== hash(current, project)
+            || !matchesDiffVersion(readWorkspaceVersion(diff.meta.workspace), diff)) {
+            throw new Error('需求、共识或工作区已变化，请人工核对');
+          }
+
+          if (project.test_command) {
+            setJobLive(id, job, 'testing', '自动运行项目测试 · 第 ' + (round + 1) + ' 轮');
+            info.state = 'test_failed';
+            const test = await runProjectTest({
+              core, runner, task: current, project, diffId: diff.id,
+              requirementHash: hash(current, project), signal: job.controller.signal
+            });
+            info.test_id = test.id;
+            current = checkJob(id, job, { chain: true });
+            ensureContext();
+            if (test.meta.exitCode !== 0 || test.meta.execution?.status !== 'finished') {
+              history.push({
+                round: round + 1, stage: 'test', state: 'failed',
+                message: test.check_note || '项目测试未通过', exit_code: test.meta.exitCode
+              });
+              if (round < maxRounds) {
+                ensureContext();
+                setJobLive(id, job, 'developing', '测试失败，自动打回开发 · 第 ' + (round + 1) + '/' + maxRounds + ' 轮');
+                currentDevTurn = await sendDevRework(job, current, session, currentDevTurn,
+                  { type: 'test', test }, round);
+                round++;
+                continue;
+              }
+              info.state = 'test_failed';
+              info.message = test.check_note || '项目测试未通过，已达自动互搏上限';
+              break;
+            }
+            history.push({ round: round + 1, stage: 'test', state: 'passed' });
+            info.state = 'blocked';
+          }
+
+          const reviewer = reviewerFor(current, project, session, 'impl_review');
+          if (!reviewer) {
+            info.state = 'ready';
+            info.heterogeneous_warning = '未配置实现审阅模型，已跳过自动审阅';
+            break;
+          }
+          setJobLive(id, job, 'reviewing', '实现审阅互搏 · 第 ' + (round + 1) + ' 轮');
+          const preview = implementationReviewMaterial(current, currentDevTurn, reviewer);
+          const sent = await sendReview(job, current, session, reviewer, {
+            key: 'autopilot-impl-review:' + currentDevTurn.id + ':r' + round + ':' + reviewer.slotRole,
+            preview
+          });
           current = checkJob(id, job, { chain: true });
+          ensureContext();
+          info.review = sent.review;
+          info.review_turn_id = sent.turn.id;
+          info.reviewer_role = reviewer.role;
+          info.reviewer_fallback = reviewer.fallback;
+          info.reviewer_model = reviewer.model;
+          info.heterogeneous_warning = reviewer.warning || '';
+          info.skill_fallback = info.skill_fallback || preview.skill_fallback;
+          history.push({
+            round: round + 1, stage: 'impl_review', slot: reviewer.slotRole,
+            fallback: reviewer.fallback, reviewer_model: reviewer.model,
+            warning: reviewer.warning || '', verdict: sent.review.verdict,
+            summary: sent.review.summary, must_fix: sent.review.must_fix.length,
+            need_decision: sent.review.need_decision.length,
+            optional: sent.review.optional.length, parse_failed: sent.review.parse_failed
+          });
+          if (sent.review.parse_failed) {
+            info.state = 'changes_requested';
+            info.message = '实现审阅回执无法解析，请人工核对原文';
+            break;
+          }
+          if (sent.review.need_decision.length) {
+            createReviewDecisions(id, sent.review.need_decision,
+              { stage: 'impl_review', dev_turn_id: currentDevTurn.id }, session.id);
+            info.state = 'changes_requested';
+            info.message = '实现审阅有业务取舍待拍板';
+            break;
+          }
+          if (sent.review.must_fix.length) {
+            if (round < maxRounds) {
+              ensureContext();
+              setJobLive(id, job, 'developing', '实现审阅打回开发 · 第 ' + (round + 1) + '/' + maxRounds + ' 轮');
+              currentDevTurn = await sendDevRework(job, current, session, currentDevTurn,
+                { type: 'review', review: sent.review }, round);
+              round++;
+              continue;
+            }
+            info.state = 'changes_requested';
+            info.message = maxRounds
+              ? '实现审阅仍有必改项，已达自动互搏上限'
+              : '实现审阅仍有必改项，自动打回已关闭';
+            break;
+          }
+          if (sent.review.verdict === 'changes_requested') {
+            info.state = 'changes_requested';
+            info.message = '实现审阅只有可选建议，等人工知悉';
+            break;
+          }
+          info.state = 'ready';
+          break;
         }
-        if (diff.meta.context_version !== (core.getTaskContext(id)?.version || 0)
-          || diff.meta.requirement_hash !== hash(current, projectFor(current))
-          || !matchesDiffVersion(readWorkspaceVersion(diff.meta.workspace), diff)) {
-          throw new Error('验收依据已变化，请人工核对');
+
+        if (info.state !== 'test_failed') {
+          const project = projectFor(core.getTask(id));
+          const finalDiff = core.listArtifacts(id, { kind: 'diff', sourceId: currentDevTurn.id, limit: 1 })[0];
+          if (finalDiff) {
+            info.diff_id = finalDiff.id;
+            if (finalDiff.meta.context_version !== (core.getTaskContext(id)?.version || 0)
+              || finalDiff.meta.requirement_hash !== hash(core.getTask(id), project)
+              || !matchesDiffVersion(readWorkspaceVersion(finalDiff.meta.workspace), finalDiff)) {
+              throw new Error('验收依据已变化，请人工核对');
+            }
+          }
+          const finalTask = core.getTask(id);
+          ensureContext();
+          const original = core.latestReviewPolicy(id);
+          const policy = original && !original.revoked_at ? original : core.createReviewPolicy({
+            taskId: id, acceptanceItems: acceptanceItems(core.getTaskContext(id)?.body || finalTask.brief),
+            maxRounds: 1, requireDiff: true, requireTest: !!project?.test_command,
+            requireCabinetTest: !!project?.test_command
+          });
+          const { review, evaluation } = startReview(core, id, { policyId: policy.id, delivery: true });
+          info.review_id = review.id;
+          const blockers = evaluation.checks.filter(check => !check.ok && !check.name.startsWith('acceptance:'));
+          if (blockers.length) throw new Error(blockers.map(check => check.reason).join('；'));
+          info.state = info.review?.verdict === 'changes_requested' ? 'changes_requested' : 'ready';
         }
-        const original = core.latestReviewPolicy(id);
-        const policy = original && !original.revoked_at ? original : core.createReviewPolicy({
-          taskId: id, acceptanceItems: acceptanceItems(core.getTaskContext(id)?.body || current.brief),
-          maxRounds: 1, requireDiff: true, requireTest: !!project?.test_command, requireCabinetTest: !!project?.test_command
-        });
-        const { review, evaluation } = startReview(core, id, { policyId: policy.id, delivery: true });
-        info.review_id = review.id;
-        const blockers = evaluation.checks.filter(check => !check.ok && !check.name.startsWith('acceptance:'));
-        if (blockers.length) throw new Error(blockers.map(check => check.reason).join('；'));
-        info.state = info.review?.verdict === 'changes_requested' ? 'changes_requested' : 'ready';
-      } catch (err) { info.message = message(err); }
-      if (!closed && !job.controller.signal.aborted && core.getTask(id)) record(id, turn, info);
+      } catch (err) {
+        info.message = message(err);
+        if (info.state !== 'test_failed') info.state = 'blocked';
+      }
+      info.rounds = round;
+      if (!closed && !job.controller.signal.aborted && core.getTask(id)) {
+        record(id, currentDevTurn, info);
+      }
     });
   }
 
@@ -380,6 +920,11 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     const id = session.task_id;
     const stage = session.role === 'dev' ? 'developing' : session.role === 'plan' ? 'planning' : 'reviewing';
     if (!['dev', 'plan', 'review'].includes(session.role)) return;
+    const job = jobs.get(id);
+    if (job?.label) {
+      setLive(id, job.stage || stage, job.label, files.slice(0, 100));
+      return;
+    }
     const file = files.at(-1);
     const text = file ? '正在处理 ' + file + '（已改 ' + files.length + ' 个文件）'
       : event?.item?.type === 'command_execution' ? '正在执行项目命令'
@@ -409,6 +954,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     for (const id of jobs.keys()) stop(id);
   }
 
-  return { dispatch, rework, signOff, stop, stopChain, close, turnFinished, agentProgress, delivery,
-    liveState: id => live.get(id) || null, busy: id => jobs.has(id), get revision() { return revision; } };
+  return { dispatch, reviewPlan, rework, signOff, stop, stopChain, close, turnFinished, agentProgress,
+    delivery, planReview, liveState: id => live.get(id) || null, busy: id => jobs.has(id),
+    get revision() { return revision; } };
 }

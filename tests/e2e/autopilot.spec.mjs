@@ -152,7 +152,7 @@ test('可自定义澄清、先出方案并采纳后交办开发', async ({ page,
   await expect(overview).toContainText('方案待采纳');
   const before = await (await request.get(`/api/tasks/${task.id}/sessions`)).json();
   expect(before.sessions.map(s => s.role)).toEqual(['plan']);
-  await overview.getByRole('button', { name: '采纳此方案并交办开发' }).click();
+  await overview.getByRole('button', { name: '直接拍板并开发' }).click();
   await expect(overview.getByRole('button', { name: '确认验收完成' })).toBeVisible({ timeout: 15000 });
   const detail = await (await request.get(`/api/tasks/${task.id}`)).json();
   expect(detail.task.brief).toContain('只保留旧数据');

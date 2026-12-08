@@ -1790,7 +1790,7 @@ export function createHandler(core, opts = {}) {
       }
 
       {
-        const flow = p.match(/^\/api\/tasks\/([^/]+)\/(dispatch|rework|sign-off|stop|delivery)$/);
+        const flow = p.match(/^\/api\/tasks\/([^/]+)\/(dispatch|review-plan|rework|sign-off|stop|delivery)$/);
         if (flow) {
           const id = decodeURIComponent(flow[1]);
           const action = flow[2];
@@ -1804,7 +1804,13 @@ export function createHandler(core, opts = {}) {
           if (action === 'stop') { autopilot.stop(id); return json(res, 200, { stopped: true }); }
           const b = await readBody(req);
           if (action === 'sign-off') return json(res, 200, autopilot.signOff(id, b?.acknowledgedDeliveryId));
-          if (action === 'dispatch') {
+          if (action === 'review-plan') {
+            try {
+              autopilot.reviewPlan(id, b || {});
+            } catch (e) {
+              return json(res, 400, { error: e.message });
+            }
+          } else if (action === 'dispatch') {
             const classified = b.fastTrack === true && queue && task.classify_state !== 'done'
               ? () => queue.enqueue(id, { keepProject: true }) : () => queue?.pendingTask?.(id);
             autopilot.dispatch(id, { ...b, classified });
@@ -1826,7 +1832,8 @@ export function createHandler(core, opts = {}) {
             messages: core.listMessages(id),
             verification: cv.verification,
             verification_current: cv.current,
-            delivery: autopilot?.delivery(id, { task: t }) || null
+            delivery: autopilot?.delivery(id, { task: t }) || null,
+            plan_review: autopilot?.planReview(id) || null
           });
         }
       }

@@ -1702,6 +1702,8 @@ body.col-resizing .drawer{transition:none}
 .role-defaults{display:flex;flex-direction:column;gap:6px}
 .role-default-row{display:grid;grid-template-columns:62px 104px 1fr;gap:6px;align-items:center}
 .role-default-row > span{font-size:11.5px;color:var(--text-2)}
+.role-default-extra{grid-column:1/-1;display:grid;grid-template-columns:84px 1fr;gap:6px;align-items:center}
+.role-default-extra input{min-width:0}
 .dec-list{display:flex;flex-direction:column;gap:8px}
 .dec-row{padding:8px;border:1px solid var(--line);border-radius:var(--radius-sm);background:var(--silver-00)}
 .dec-q{font-size:12px;line-height:1.55;color:var(--text-1)}
@@ -2269,6 +2271,17 @@ body.solo #collapseBtn{display:none}
         <label>角色默认模型（新会话没手选时用）</label>
         <div class="role-defaults" id="roleDefaults"></div>
         <div class="hint">优先级：本次启动手选 &gt; 项目默认 &gt; 这里 &gt; CLI 默认。留空即不指定。</div>
+      </div>
+
+      <div class="field">
+        <label for="c-rework-rounds">自动互搏轮数（0–3）</label>
+        <select id="c-rework-rounds" class="sel-native" data-sel="field">
+          <option value="0">0 · 关闭自动打回</option>
+          <option value="1">1 轮</option>
+          <option value="2">2 轮（默认）</option>
+          <option value="3">3 轮</option>
+        </select>
+        <div class="hint">方案审阅与开发/实现审阅默认最多自动往返 2 轮；0 = 只由人点击退回。</div>
       </div>
 
       <div class="field">
@@ -4999,7 +5012,11 @@ function renderCapabilityList(){
 
 /* 角色默认模型表：每行「角色 / Agent / 模型」。模型用和设置页同一个
    可搜索下拉，但候选按该行的 Agent 过滤。 */
-const ROLE_DEFAULT_LABELS = { plan: '规划', dev: '开发', review: '审阅', test: '测试', verification: '查证' };
+const ROLE_DEFAULT_LABELS = {
+  plan: '规划', plan_peer: '盲写对照', design_review: '方案审阅',
+  design_review_strong: '强模型复核', dev: '开发', review: '审阅（兜底）',
+  impl_review: '实现审阅', test: '测试', verification: '查证'
+};
 let roleDefaultCombos = [];
 let roleDefaultDraft = {};
 
@@ -5011,7 +5028,9 @@ function renderRoleDefaults(settings){
   for (const role of Object.keys(ROLE_DEFAULT_LABELS)) {
     roleDefaultDraft[role] = {
       agent: String(rd[role]?.agent || ''),
-      model: String(rd[role]?.model || '')
+      model: String(rd[role]?.model || ''),
+      effort: String(rd[role]?.effort || ''),
+      skill: String(rd[role]?.skill || '')
     };
   }
   host.innerHTML = Object.keys(ROLE_DEFAULT_LABELS).map(role => {
@@ -5019,12 +5038,20 @@ function renderRoleDefaults(settings){
     const agentOpts = '<option value="">默认</option>'
       + '<option value="opencode"' + (v.agent === 'opencode' ? ' selected' : '') + '>OpenCode</option>'
       + '<option value="codex"' + (v.agent === 'codex' ? ' selected' : '') + '>Codex</option>';
+    const effortOpts = ['', 'low', 'medium', 'high', 'max', 'xhigh'].map(value =>
+      '<option value="' + value + '"' + (v.effort === value ? ' selected' : '') + '>'
+      + (value ? value : '默认档位') + '</option>').join('');
     return '<div class="role-default-row" data-role="' + role + '">'
       + '<span>' + esc(ROLE_DEFAULT_LABELS[role]) + '</span>'
       + '<select class="sel-native" data-sel="inline" aria-label="' + esc(ROLE_DEFAULT_LABELS[role]) + ' Agent">'
       + agentOpts + '</select>'
       + comboMarkup('c-rd-' + role, '留空 = 不指定')
-      + '</div>';
+      + '<div class="role-default-extra">'
+      + '<select class="sel-native" data-sel="inline" data-role-effort aria-label="'
+      + esc(ROLE_DEFAULT_LABELS[role]) + ' 推理档位">' + effortOpts + '</select>'
+      + '<input data-role-skill aria-label="' + esc(ROLE_DEFAULT_LABELS[role])
+      + ' 技能" placeholder="技能名（留空 = 内置默认）" value="' + esc(v.skill) + '">'
+      + '</div></div>';
   }).join('');
   buildSels(host);
   selSync();
@@ -5039,14 +5066,23 @@ function renderRoleDefaults(settings){
       combo.setValue('');
       combo.refresh();
     });
-    return { role, agentSel, combo };
+    return {
+      role, agentSel, combo,
+      effortSel: row.querySelector('[data-role-effort]'),
+      skillInput: row.querySelector('[data-role-skill]')
+    };
   });
 }
 
 function collectRoleDefaults(){
   const out = {};
   for (const item of roleDefaultCombos) {
-    out[item.role] = { agent: item.agentSel.value || '', model: item.combo.value() || '' };
+    out[item.role] = {
+      agent: item.agentSel.value || '',
+      model: item.combo.value() || '',
+      effort: item.effortSel.value || '',
+      skill: item.skillInput.value.trim()
+    };
   }
   return out;
 }
@@ -5061,6 +5097,7 @@ async function openSettings(){
     selSync();                       // 直接改 value 不会触发 change，得手动同步自定义下拉的显示
     $('#c-model').value = cfg.model || '';
     $('#c-classify').checked = cfg.classify !== false;
+    $('#c-rework-rounds').value = String(cfg.auto_rework_rounds ?? 2);
   } catch (e) {
     toast('读设置失败：' + e.message);
   }
@@ -5310,6 +5347,7 @@ async function drLoad(){
     if (r.verification !== undefined) t.verification = r.verification;
     if (r.verification_current !== undefined) t.verification_current = r.verification_current;
     t.delivery = r.delivery || null;
+    t.plan_review = r.plan_review || null;
     drRenderHead(t);
     drRenderDetail(t);
     drRenderAgents();
@@ -6133,19 +6171,34 @@ function drFlowDelivery(t){
   const active = !signed && t.runtime_state === 'active';
   const canResolveFindings = sheet.state === 'changes_requested' && active;
   const findings = (review?.items || []).map(item => {
+    const kind = item.severity === 'blocker' ? '必改' : '可选';
     const text = esc([item.file, item.summary].filter(Boolean).join(' · '))
-      + (item.severity ? ' <small>(' + esc(item.severity) + ')</small>' : '');
+      + ' <small>(' + kind + ')</small>';
     return canResolveFindings
       ? '<label class="flow-check"><input type="checkbox" data-flow-issue="' + esc(item.id) + '"><span>' + text + '</span></label>'
       : '<div class="flow-check">' + text + '</div>';
   }).join('');
+  const needDecision = (review?.need_decision || []).map(item => '<div class="flow-check"><b>'
+    + esc(item.question) + '</b><small>' + esc((item.options || []).join(' / ')) + '</small></div>').join('');
+  const pendingDecision = (drDecisions || []).find(d => d.status === 'pending'
+    && (review?.need_decision || []).some(item => item.question === d.question));
+  const roundText = Number.isInteger(Number(sheet.rounds))
+    ? '自动互搏 ' + Number(sheet.rounds) + '/' + Number(sheet.max_rounds ?? 2) + ' 轮' : '';
   const testLabel = testFailed ? '测试未通过' : sheet.test?.exitCode === 0 ? '项目测试通过' : '';
   const test = testLabel ? '<div><h4>' + esc(testLabel) + '</h4>' + (sheet.test_log ? '<details'
     + (testFailed ? ' open' : '') + '><summary>测试日志</summary><pre class="flow-log">'
     + esc(sheet.test_log) + '</pre></details>' : '')
     + (testFailed && !signed ? '<button type="button" class="mini-btn primary" data-flow-action="fix-test">一键让开发修复测试</button>' : '')
     + '</div>' : '';
-  const reviewHtml = review ? '<div><h4>' + (findings ? '审阅意见' : '只读审阅通过') + '</h4>' + findings
+  const reviewHtml = review ? '<div>'
+    + (review.summary ? '<div class="doc-md">' + mdToHtml(review.summary) + '</div>' : '')
+    + '<h4>' + (findings || needDecision ? '审阅结论' : '只读审阅通过') + '</h4>' + findings
+    + (needDecision ? '<div><h4>待决定</h4>' + needDecision
+      + (pendingDecision ? '<div class="flow-actions">'
+        + drViewButton('处理待决定', 'action', 'decisions', pendingDecision.id, true) + '</div>' : '')
+      + '</div>' : '')
+    + (roundText ? '<div class="hint">' + esc(roundText) + '</div>' : '')
+    + (sheet.heterogeneous_warning ? '<div class="hint">' + esc(sheet.heterogeneous_warning) + '</div>' : '')
     + (findings && canResolveFindings ? '<button type="button" class="mini-btn primary" data-flow-action="fix-review">将选中项退回开发修复</button>' : '') + '</div>' : '';
   return '<section class="dr-consensus flow-detail" aria-label="交付批阅单"><h3>'
     + (signed ? '交付已签字' : '交付批阅单') + '</h3>'
@@ -6160,12 +6213,53 @@ function drFlowDelivery(t){
     + '</section>';
 }
 
-function drFlowPlan(session){
+function drFlowPlan(session, t){
   const turn = session.last_turn;
-  return '<section class="dr-consensus flow-detail"><h3>方案待采纳</h3><div class="doc-md">'
-    + mdToHtml(turn.summary || String(turn.result_text || '').slice(0, 1000)) + '</div><div class="flow-actions">'
-    + '<button type="button" class="mini-btn primary" data-flow-plan="' + esc(turn.id)
-    + '">采纳此方案并交办开发</button>' + drFlowModel('dev')
+  const pr = t?.plan_review || null;
+  const review = pr?.review || null;
+  const ready = pr?.state === 'ready';
+  const stateText = pr ? ({
+    ready: '方案已过审，待拍板',
+    changes_requested: '方案仍有必改项，待人工裁决',
+    needs_decision: '方案有业务取舍待拍板',
+    parse_failed: '审阅回执无法解析，待人工核对',
+    blocked: '方案审阅受阻，待人工核对'
+  }[pr.state] || pr.state) : '';
+  const mustFix = (review?.must_fix || []).map(item => '<li>' + esc([item.file, item.summary]
+    .filter(Boolean).join(' · ')) + '</li>').join('');
+  const optional = (review?.optional || []).map(item => '<li>' + esc([item.file, item.summary]
+    .filter(Boolean).join(' · ')) + '</li>').join('');
+  const need = (review?.need_decision || []).map(item => '<div class="flow-check"><b>'
+    + esc(item.question) + '</b><small>' + esc((item.options || []).join(' / ')) + '</small></div>').join('');
+  const decision = (drDecisions || []).find(d => d.status === 'pending'
+    && (review?.need_decision || []).some(item => item.question === d.question));
+  const roundText = pr ? '自动互搏 ' + Number(pr.rounds || 0) + '/' + Number(pr.max_rounds || 0) + ' 轮' : '';
+  const reviewedThisTurn = !!pr && String(pr.plan_turn_id) === String(turn.id);
+  const hideReview = reviewedThisTurn && pr.state === 'ready';
+  const retryReview = reviewedThisTurn && ['parse_failed', 'changes_requested'].includes(pr.state);
+  const adoptPrimary = ready || (reviewedThisTurn && pr.state === 'needs_decision');
+  const reviewHtml = pr ? '<div class="flow-detail" aria-label="方案审阅结果">'
+    + '<h4>' + esc(stateText) + '</h4>'
+    + (review?.summary ? '<div class="doc-md">' + mdToHtml(review.summary) + '</div>' : '')
+    + (mustFix ? '<div><h4>必改项</h4><ul class="ver-list">' + mustFix + '</ul></div>' : '')
+    + (need ? '<div><h4>待决定</h4>' + need + (decision
+      ? '<div class="flow-actions">' + drViewButton('处理待决定', 'action', 'decisions', decision.id, true) + '</div>' : '')
+      + '</div>' : '')
+    + (optional ? '<div><h4>可选建议</h4><ul class="ver-list">' + optional + '</ul></div>' : '')
+    + (roundText ? '<div class="hint">' + esc(roundText)
+      + (pr.heterogeneous_warning ? ' · ' + esc(pr.heterogeneous_warning) : '') + '</div>' : '')
+    + '</div>' : '';
+  return '<section class="dr-consensus flow-detail"><h3>方案' + (ready ? '已过审' : '待采纳') + '</h3><div class="doc-md">'
+    + mdToHtml(turn.summary || String(turn.result_text || '').slice(0, 1000)) + '</div>'
+    + reviewHtml + '<div class="flow-actions">'
+    + (hideReview ? '' : '<button type="button" class="mini-btn'
+      + (adoptPrimary ? '' : ' primary') + '" data-flow-review-plan="' + esc(turn.id) + '">'
+      + (retryReview ? '重新送审' : '送方案审阅') + '</button>'
+      + '<label class="chk"><input type="checkbox" id="drStrongReview">'
+      + '<span class="box" aria-hidden="true"></span><span class="chk-text">复杂需求·追加强模型复核</span></label>')
+    + '<button type="button" class="mini-btn' + (adoptPrimary ? ' primary' : '')
+    + '" data-flow-plan="' + esc(turn.id) + '">' + (adoptPrimary ? '拍板并开始开发' : '直接拍板并开发')
+    + '</button>' + drFlowModel('dev')
     + drViewButton('查看规划会话', 'agents', '', session.id) + '</div></section>';
 }
 
@@ -6174,6 +6268,7 @@ async function drFlowAction(btn){
   const base = '/api/tasks/' + encodeURIComponent(id);
   const dispatch = btn.dataset.flowDispatch;
   const planTurnId = btn.dataset.flowPlan;
+  const reviewPlanTurnId = btn.dataset.flowReviewPlan;
   const action = btn.dataset.flowAction;
   if (drBusy) return;
   btn.disabled = true;
@@ -6191,6 +6286,9 @@ async function drFlowAction(btn){
     if (btn.id === 'drAutopilotToggle') {
       await api('PATCH', base, { autopilot: drTask.autopilot === false });
       $('#drMore').open = false;
+    } else if (reviewPlanTurnId) {
+      const strongReview = !!btn.closest('.flow-actions')?.querySelector('#drStrongReview')?.checked;
+      await api('POST', base + '/review-plan', { planTurnId: reviewPlanTurnId, strongReview });
     } else if (dispatch || planTurnId) {
       const fastTrack = dispatch === 'fast';
       const role = dispatch === 'plan' ? 'plan' : 'dev';
@@ -6298,7 +6396,7 @@ function drRenderOverview(t){
     overview(drFlowDelivery(t) + drFlowProgress(t));
     return;
   }
-  if (canAdopt) { overview(drFlowPlan(plan) + drConsensusBlock(t)); return; }
+  if (canAdopt) { overview(drFlowPlan(plan, t) + drConsensusBlock(t)); return; }
   if (t.runtime_state === 'active' && ['pending', 'running'].includes(t.verification?.state)) {
     overview(drFlowProgress({ live_state: { stage: 'verifying', text: '正在读取仓库快照', files: [] } })
       + (projectForTask(t)?.dirs?.length && !t.blocked
@@ -9045,6 +9143,7 @@ $('#cfgForm').addEventListener('submit', async e => {
       backend: $('#c-backend').value,
       model: $('#c-model').value.trim(),
       classify: $('#c-classify').checked,
+      auto_rework_rounds: Number($('#c-rework-rounds').value),
       role_defaults: collectRoleDefaults()
     });
     appRoleDefaults = next.role_defaults || appRoleDefaults;
