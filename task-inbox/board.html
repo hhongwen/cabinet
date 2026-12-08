@@ -5348,6 +5348,7 @@ async function drLoad(){
     if (r.verification_current !== undefined) t.verification_current = r.verification_current;
     t.delivery = r.delivery || null;
     t.plan_review = r.plan_review || null;
+    t.plan_synthesis = r.plan_synthesis || null;
     drRenderHead(t);
     drRenderDetail(t);
     drRenderAgents();
@@ -6136,6 +6137,10 @@ function drClarifyBlock(t){
     + (waiting || t.blocked ? ' disabled' : '') + '>确认并交办开发</button>' + drFlowModel('dev')
     + '<button type="button" class="mini-btn" data-flow-dispatch="plan"'
     + (waiting || t.blocked ? ' disabled' : '') + '>先出方案</button>' + drFlowModel('plan')
+    + '<button type="button" class="mini-btn" data-flow-blind-plan="1"'
+    + (waiting || t.blocked ? ' disabled' : '') + '>双模型盲写</button>'
+    + '<label class="chk"><input type="checkbox" id="drStrongSynth">'
+    + '<span class="box" aria-hidden="true"></span><span class="chk-text">强模型交叉合成</span></label>'
     + '<button type="button" class="mini-btn" data-flow-dispatch="fast"'
     + (t.blocked ? ' disabled' : '') + '>直通开发</button></div>'
     : '<div class="rel-act">' + (t.dev_ready === false
@@ -6215,7 +6220,12 @@ function drFlowDelivery(t){
 
 function drFlowPlan(session, t){
   const turn = session.last_turn;
-  const pr = t?.plan_review || null;
+  const syn = t?.plan_synthesis || null;
+  const synActive = !!syn && (String(syn.lead_turn_id) === String(turn.id)
+    || String(syn.synthesis_turn_id) === String(turn.id));
+  const planTurnId = synActive ? syn.synthesis_turn_id : turn.id;
+  const rawPr = t?.plan_review || null;
+  const pr = rawPr && String(rawPr.plan_turn_id) === String(planTurnId) ? rawPr : null;
   const review = pr?.review || null;
   const ready = pr?.state === 'ready';
   const stateText = pr ? ({
@@ -6234,7 +6244,7 @@ function drFlowPlan(session, t){
   const decision = (drDecisions || []).find(d => d.status === 'pending'
     && (review?.need_decision || []).some(item => item.question === d.question));
   const roundText = pr ? '自动互搏 ' + Number(pr.rounds || 0) + '/' + Number(pr.max_rounds || 0) + ' 轮' : '';
-  const reviewedThisTurn = !!pr && String(pr.plan_turn_id) === String(turn.id);
+  const reviewedThisTurn = !!pr && String(pr.plan_turn_id) === String(planTurnId);
   const hideReview = reviewedThisTurn && pr.state === 'ready';
   const retryReview = reviewedThisTurn && ['parse_failed', 'changes_requested'].includes(pr.state);
   const adoptPrimary = ready || (reviewedThisTurn && pr.state === 'needs_decision');
@@ -6249,16 +6259,26 @@ function drFlowPlan(session, t){
     + (roundText ? '<div class="hint">' + esc(roundText)
       + (pr.heterogeneous_warning ? ' · ' + esc(pr.heterogeneous_warning) : '') + '</div>' : '')
     + '</div>' : '';
-  return '<section class="dr-consensus flow-detail"><h3>方案' + (ready ? '已过审' : '待采纳') + '</h3><div class="doc-md">'
-    + mdToHtml(turn.summary || String(turn.result_text || '').slice(0, 1000)) + '</div>'
-    + reviewHtml + '<div class="flow-actions">'
+  const planText = synActive ? String(syn.synthesis_text || '').slice(0, 12000)
+    : (turn.summary || String(turn.result_text || '').slice(0, 1000));
+  const originals = synActive ? '<div class="flow-detail">'
+    + '<details><summary>方案 A（主控原文）</summary><div class="doc-md">'
+    + mdToHtml(String(syn.lead_text || '').slice(0, 4000)) + '</div></details>'
+    + '<details><summary>方案 B（异构对照原文）</summary><div class="doc-md">'
+    + mdToHtml(String(syn.peer_text || '').slice(0, 4000)) + '</div></details></div>' : '';
+  return '<section class="dr-consensus flow-detail"><h3>'
+    + (synActive ? '双模型盲写合成方案' : '方案' + (ready ? '已过审' : '待采纳'))
+    + '</h3><div class="doc-md">' + mdToHtml(planText) + '</div>'
+    + (synActive && syn.heterogeneous_warning
+      ? '<div class="hint">' + esc(syn.heterogeneous_warning) + '</div>' : '')
+    + originals + reviewHtml + '<div class="flow-actions">'
     + (hideReview ? '' : '<button type="button" class="mini-btn'
-      + (adoptPrimary ? '' : ' primary') + '" data-flow-review-plan="' + esc(turn.id) + '">'
+      + (adoptPrimary ? '' : ' primary') + '" data-flow-review-plan="' + esc(planTurnId) + '">'
       + (retryReview ? '重新送审' : '送方案审阅') + '</button>'
       + '<label class="chk"><input type="checkbox" id="drStrongReview">'
       + '<span class="box" aria-hidden="true"></span><span class="chk-text">复杂需求·追加强模型复核</span></label>')
     + '<button type="button" class="mini-btn' + (adoptPrimary ? ' primary' : '')
-    + '" data-flow-plan="' + esc(turn.id) + '">' + (adoptPrimary ? '拍板并开始开发' : '直接拍板并开发')
+    + '" data-flow-plan="' + esc(planTurnId) + '">' + (adoptPrimary ? '拍板并开始开发' : '直接拍板并开发')
     + '</button>' + drFlowModel('dev')
     + drViewButton('查看规划会话', 'agents', '', session.id) + '</div></section>';
 }
@@ -6269,6 +6289,7 @@ async function drFlowAction(btn){
   const dispatch = btn.dataset.flowDispatch;
   const planTurnId = btn.dataset.flowPlan;
   const reviewPlanTurnId = btn.dataset.flowReviewPlan;
+  const blindPlan = btn.hasAttribute('data-flow-blind-plan');
   const action = btn.dataset.flowAction;
   if (drBusy) return;
   btn.disabled = true;
@@ -6289,7 +6310,7 @@ async function drFlowAction(btn){
     } else if (reviewPlanTurnId) {
       const strongReview = !!btn.closest('.flow-actions')?.querySelector('#drStrongReview')?.checked;
       await api('POST', base + '/review-plan', { planTurnId: reviewPlanTurnId, strongReview });
-    } else if (dispatch || planTurnId) {
+    } else if (blindPlan || dispatch || planTurnId) {
       const fastTrack = dispatch === 'fast';
       const role = dispatch === 'plan' ? 'plan' : 'dev';
       const answers = [];
@@ -6302,10 +6323,18 @@ async function drFlowAction(btn){
         }
         if (answer) answers.push({ question: group.dataset.flowQuestion, answer });
       }
-      await api('POST', base + '/dispatch', {
-        role, fastTrack, answers, ...(planTurnId ? { planTurnId } : { note: drFlowNote }),
-        ...(drFlowModels[role] ? { model: drFlowModels[role] } : {})
-      });
+      if (blindPlan) {
+        const strongSynthesizer = !!btn.closest('.flow-actions')?.querySelector('#drStrongSynth')?.checked;
+        await api('POST', base + '/blind-plan', {
+          answers, note: drFlowNote, strongSynthesizer,
+          ...(drFlowModels.plan ? { model: drFlowModels.plan } : {})
+        });
+      } else {
+        await api('POST', base + '/dispatch', {
+          role, fastTrack, answers, ...(planTurnId ? { planTurnId } : { note: drFlowNote }),
+          ...(drFlowModels[role] ? { model: drFlowModels[role] } : {})
+        });
+      }
     } else if (action === 'fix-test' || action === 'fix-review') {
       const reviewItems = [...$('#drOverview').querySelectorAll('[data-flow-issue]:checked')].map(item => item.dataset.flowIssue);
       if (action === 'fix-review' && !reviewItems.length) throw new Error('请先勾选要退回的审阅意见');
@@ -6368,11 +6397,16 @@ function drRenderOverview(t){
   const host = $('#drOverview');
   const sessions = drSessions.sessions || [];
   const busy = sessions.find(agentSessionBusy);
-  const plan = sessions.filter(s => s.role === 'plan' && s.last_turn?.status === 'completed')
+  const plan = sessions.filter(s => s.role === 'plan' && s.slot !== 'plan_peer'
+    && s.last_turn?.status === 'completed')
     .sort((a, b) => String(b.last_turn.ended_at).localeCompare(String(a.last_turn.ended_at)))[0];
   const adopted = drEvidence.context?.structured?.plan_turn_id;
+  const effectivePlanTurn = plan && t.plan_synthesis
+    && [String(t.plan_synthesis.lead_turn_id), String(t.plan_synthesis.synthesis_turn_id)]
+      .includes(String(plan.last_turn.id))
+    ? t.plan_synthesis.synthesis_turn_id : plan?.last_turn?.id;
   const canAdopt = t.status !== 'done' && t.runtime_state === 'active' && !t.archived_at && !t.merged_into
-    && plan && plan.last_turn.id !== adopted && !busy && !t.delivery;
+    && plan && String(effectivePlanTurn) !== String(adopted) && !busy && !t.delivery;
   const overview = content => {
     const html = drStageBar(t) + content;
     if (host.innerHTML === html) return;
@@ -8513,6 +8547,7 @@ $('#drawer').addEventListener('click', async e => {
     drSyncTabs();
     if (drFlowAi) $('#drInput').focus();
   } else if (btn.dataset.flowDispatch || btn.hasAttribute('data-flow-file') || btn.dataset.flowPlan
+    || btn.dataset.flowReviewPlan || btn.hasAttribute('data-flow-blind-plan')
     || btn.dataset.flowAction || btn.id === 'drAutopilotToggle') {
     await drFlowAction(btn);
   } else if (btn.hasAttribute('data-test-evidence')) {

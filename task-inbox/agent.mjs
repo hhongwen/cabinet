@@ -155,9 +155,10 @@ export function createAgentRunner(opts = {}) {
     if (closing) throw new Error('运行器正在退出');
     const session = core.getSession(sessionId);
     if (!session) throw new Error('会话不存在: ' + sessionId);
-    const isolatedReview = session.agent === 'opencode' && session.role === 'review'
+    const isolatedReadOnly = session.agent === 'opencode'
+      && ['review', 'plan'].includes(session.role) && (session.read_only || readOnly);
+    const forceReadOnly = ['review', 'plan'].includes(session.role)
       && (session.read_only || readOnly);
-    const forceReadOnly = session.role === 'review' && (session.read_only || readOnly);
     if (session.external_session_id && session.status === 'unknown') {
       throw new Error('外部会话待核对。请先核对状态，或新建会话继续任务。');
     }
@@ -179,7 +180,7 @@ export function createAgentRunner(opts = {}) {
     const requirement = project && session.role === 'dev' ? requirementHash(task, project, {
       filesDir: core.filesDir, imagesDir: core.imagesDir
     }) : '';
-    const needsContext = !raw && (isolatedReview || !session.context_seeded_at);
+    const needsContext = !raw && (isolatedReadOnly || !session.context_seeded_at);
     const contextChanged = !needsContext && contextVersion > Number(session.context_version || 0);
     const prompt = needsContext
       ? buildTaskContext(task, session, context) + '\n\n---\n\n' + clean
@@ -280,7 +281,7 @@ export function createAgentRunner(opts = {}) {
         if (!available) throw new Error('Agent 不可用: ' + session.agent);
 
         let launch = { ...session, read_only: forceReadOnly };
-        if (isolatedReview) {
+        if (isolatedReadOnly) {
           reviewSnapshot = prepareReadOnlyWorkspace({
             dirs: [session.working_directory], baseDir: path.join(dataDir, 'review-snapshots'), runId: turn.id
           });
@@ -290,11 +291,11 @@ export function createAgentRunner(opts = {}) {
         const ensured = await adapter.ensureSession({ session: launch });
         if (ensured.externalSessionId) {
           launch.external_session_id = ensured.externalSessionId;
-          if (!isolatedReview) core.bindExternalSession(sessionId, ensured.externalSessionId);
+          if (!isolatedReadOnly) core.bindExternalSession(sessionId, ensured.externalSessionId);
         }
         // 新建的会话这一轮还没落盘，等下一轮再核对；已有会话必须先核对，
         // 防止「会话在 Cabinet、工作目录写 novartis」继续跑。
-        if (!ensured.created && !isolatedReview) {
+        if (!ensured.created && !isolatedReadOnly) {
           await assertSessionDirectory(adapter, core.getSession(sessionId));
         }
         core.markTurnRunning(turn.id, { eventsFile });
@@ -335,7 +336,7 @@ export function createAgentRunner(opts = {}) {
           result = await Promise.race([execution, abortP]);
         }
         // Codex 的 thread_id 在首轮 thread.started 才出现，跑完再绑定。
-        if (result && result.externalSessionId && !isolatedReview) {
+        if (result && result.externalSessionId && !isolatedReadOnly) {
           const live = core.getSession(sessionId);
           if (live && !live.external_session_id) core.bindExternalSession(sessionId, result.externalSessionId);
         }

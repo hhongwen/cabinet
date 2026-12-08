@@ -13,6 +13,9 @@ const launches = [];
 const order = [];
 const reviewRounds = new Map();
 let progress;
+let blindArrivals = 0;
+let blindRelease;
+const blindGate = new Promise((resolve) => { blindRelease = resolve; });
 const sourceFile = '工作.txt';
 const adapter = kind => ({
   kind,
@@ -20,7 +23,7 @@ const adapter = kind => ({
   async ensureSession({ session }) {
     return { externalSessionId: session.external_session_id || 'session_' + session.id, created: !session.external_session_id };
   },
-  async runTurn({ session, text, onEvent }) {
+  async runTurn({ session, text, onEvent, signal }) {
     const { role, task_id: taskId, working_directory: cwd } = session;
     launches.push({ kind, session, text });
     order.push(role);
@@ -38,7 +41,9 @@ const adapter = kind => ({
       const reviewKey = taskId + ':' + (session.slot || session.role);
       const n = (reviewRounds.get(reviewKey) || 0) + 1;
       reviewRounds.set(reviewKey, n);
-      if (text.includes('plan-need') && session.slot === 'design_review') {
+      if (text.includes('【双方案逐条合成】')) {
+        resultText = '强模型合成方案：逐条对比 A / B 后合并，仍需人拍板的分歧已标注。';
+      } else if (text.includes('plan-need') && session.slot === 'design_review') {
         resultText = JSON.stringify({
           verdict: 'changes_requested', summary: '业务取舍待拍板',
           must_fix: [], need_decision: [{
@@ -63,6 +68,14 @@ const adapter = kind => ({
         } : {
           verdict: 'pass', summary: '方案通过', must_fix: [], need_decision: [], optional: []
         });
+      } else if (text.includes('blind-rework') && session.slot === 'design_review') {
+        resultText = JSON.stringify(n === 1 ? {
+          verdict: 'changes_requested', summary: '合成方案还要补充回滚路径',
+          must_fix: [{ severity: 'blocker', file: sourceFile, summary: '补充回滚路径' }],
+          need_decision: [], optional: []
+        } : {
+          verdict: 'pass', summary: '合成方案修订通过', must_fix: [], need_decision: [], optional: []
+        });
       } else if (text.includes('dev-auto') && session.slot === 'impl_review') {
         resultText = JSON.stringify(n === 1 ? {
           verdict: 'changes_requested', summary: '实现少一处校验',
@@ -77,8 +90,44 @@ const adapter = kind => ({
           : { verdict: 'pass', items: [] });
       }
     } else if (role === 'plan') {
-      resultText = text.includes('设计审阅要求修订方案')
-        ? '修订方案：补充异常处理并保持原范围。' : '方案：先覆盖正常路径，再补异常处理。';
+      const assertPeerReadOnly = () => {
+        assert.equal(session.read_only, true);
+        if (kind === 'opencode') {
+          assert.ok(cwd.startsWith(path.join(root, 'data', 'review-snapshots') + path.sep), cwd);
+          const config = JSON.parse(fs.readFileSync(session.readonly_config, 'utf8'));
+          assert.deepEqual(config.agents['cabinet-readonly'].permissions[0],
+            { action: '*', resource: '*', effect: 'deny' });
+        }
+      };
+      if (text.includes('控制盲写')) {
+        return new Promise((resolve) => {
+          const finish = () => resolve({
+            externalRef: 'message_stop_' + session.id, resultText: '', exitCode: null, finalReason: null
+          });
+          if (signal?.aborted) finish();
+          else signal?.addEventListener('abort', finish, { once: true });
+        });
+      }
+      if (text.includes('并发盲写')) {
+        if (session.slot === 'plan_peer') assertPeerReadOnly();
+        blindArrivals++;
+        if (blindArrivals === 2) blindRelease();
+        await blindGate;
+        resultText = session.slot === 'plan_peer'
+          ? '方案 B：异构对照独立方案\n- B 要点：先补异常路径'
+          : '方案 A：主控独立方案\n- A 要点：先覆盖正常路径';
+      } else if (session.slot === 'plan_peer') {
+        assertPeerReadOnly();
+        resultText = '方案 B：异构对照独立方案\n- B 要点：先补异常路径';
+      } else if (text.includes('【双方案逐条合成】')) {
+        resultText = '合成方案：逐条对比 A/B 后合成\n- 采纳 A：正常路径\n- 采纳 B：异常路径\n- 仍需人拍板：错误提示文案';
+      } else if (text.includes('设计审阅要求修订方案')) {
+        resultText = '修订方案：补充异常处理并保持原范围。';
+      } else if (text.includes('【双模型盲写】')) {
+        resultText = '方案 A：主控独立方案\n- A 要点：先覆盖正常路径';
+      } else {
+        resultText = '方案：先覆盖正常路径，再补异常处理。';
+      }
     } else {
       const filePath = path.join(cwd, sourceFile);
       if (text.includes('控制进度')) {
@@ -365,7 +414,192 @@ try {
   assert.ok(devReady.delivery.history.some(item => item.stage === 'test' && item.state === 'failed'));
   assert.equal(launches.filter(x => x.session.task_id === devAuto.id && x.session.role === 'dev').length, 3);
 
-  console.log('✓ 自动接力：配置测试、只读审阅、签字、失败修复、禁用、直通查证、采纳方案、方案互搏与实现互搏');
+  // 第二刀：只读 plan_peer 并发盲写 + 自动合成
+  await call('POST', '/api/settings', { auto_rework_rounds: 2, role_defaults: {
+    plan: { agent: 'opencode', model: 'lead-model' },
+    plan_peer: { agent: 'opencode', model: 'peer-model' },
+    design_review: { agent: 'codex', model: 'review-model' },
+    design_review_strong: { agent: 'codex', model: 'strong-model' },
+    impl_review: { agent: 'opencode', model: 'impl-model' },
+    review: { agent: 'opencode', model: 'review-model' }
+  } });
+
+  // 防自审：plan 与 plan_peer 同 Agent 同基名模型时强拦截
+  await call('POST', '/api/settings', { role_defaults: {
+    plan: { agent: 'opencode', model: 'same-model' },
+    plan_peer: { agent: 'opencode', model: 'same-model' },
+    design_review: { agent: 'opencode', model: 'same-model' },
+    review: { agent: 'opencode', model: 'same-model' }
+  } });
+  const conflict = await fixture('blind-conflict');
+  const conflictResponse = await fetch(rt.url + conflict.route + '/blind-plan', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}'
+  });
+  assert.equal(conflictResponse.status, 400);
+  assert.match((await conflictResponse.json()).error, /异构/);
+
+  // 双方模型都留空：放行并记录 heterogeneous_warning
+  await call('POST', '/api/settings', { role_defaults: {
+    plan: { agent: 'opencode' },
+    plan_peer: { agent: 'codex' },
+    design_review: { agent: 'codex', model: 'review-model' },
+    review: { agent: 'opencode', model: 'review-model' }
+  } });
+  const warned = await fixture('blind-warning');
+  await call('POST', warned.route + '/blind-plan', {});
+  const warnedDone = await waitFor(warned, r => r.plan_synthesis && !r.task.live_state);
+  assert.match(warnedDone.plan_synthesis.heterogeneous_warning, /自审/);
+
+  // 并发盲写：同一背景、互不可见、自动合成；合成可直接送审和拍板开工
+  await call('POST', '/api/settings', { role_defaults: {
+    plan: { agent: 'opencode', model: 'lead-model' },
+    plan_peer: { agent: 'opencode', model: 'peer-model' },
+    design_review: { agent: 'codex', model: 'review-model' },
+    design_review_strong: { agent: 'codex', model: 'strong-model' },
+    impl_review: { agent: 'opencode', model: 'impl-model' },
+    review: { agent: 'opencode', model: 'review-model' }
+  } });
+  const blind = await fixture('blind-concurrent', {
+    text: '并发盲写\n## 验收标准\n- 确认真实变更'
+  });
+  await call('POST', blind.route + '/blind-plan', {
+    answers: [{ question: '范围', answer: '只做核心' }], note: '保留现有接口'
+  });
+  const blindDone = await waitFor(blind, r => r.plan_synthesis && !r.task.live_state);
+  const synthesis = blindDone.plan_synthesis;
+  assert.equal(synthesis.synthesizer_slot, 'plan');
+  assert.equal(synthesis.synthesis_session_id, synthesis.lead_session_id);
+  assert.equal(blindArrivals, 2);
+  const planLaunches = launches.filter(item =>
+    item.session.task_id === blind.id && item.session.role === 'plan');
+  const leadLaunch = planLaunches.find(item => item.session.slot !== 'plan_peer');
+  const peerLaunch = planLaunches.find(item => item.session.slot === 'plan_peer');
+  assert.ok(leadLaunch && peerLaunch);
+  assert.equal(leadLaunch.text, peerLaunch.text);
+  assert.ok(!leadLaunch.text.includes('方案 A：') && !leadLaunch.text.includes('方案 B：'));
+  assert.equal(peerLaunch.session.read_only, true);
+  const synthLaunch = planLaunches.find(item =>
+    item.session.slot !== 'plan_peer' && item.text.includes('【双方案逐条合成】'));
+  assert.ok(synthLaunch.text.includes('## 方案 A（主控独立方案）'));
+  assert.ok(synthLaunch.text.includes('## 方案 B（异构对照独立方案）'));
+  assert.ok(!blindDone.task.brief.includes('## 技能：'));
+  assert.ok(blindDone.task.brief.includes('只做核心'));
+  assert.ok(blindDone.task.brief.includes('保留现有接口'));
+  assert.equal(synthesis.heterogeneous_warning, '');
+  assert.match(synthesis.synthesis_text, /合成方案/);
+  assert.match(synthesis.lead_text, /方案 A/);
+  assert.match(synthesis.peer_text, /方案 B/);
+  const blindArtifacts = (await call('GET', blind.route + '/artifacts')).artifacts;
+  assert.ok(blindArtifacts.some(item => item.kind === 'plan_synthesis'
+    && item.meta.lead_text.includes('方案 A') && item.meta.peer_text.includes('方案 B')));
+  const peerPlanTurn = await fetch(rt.url + blind.route + '/review-plan', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ planTurnId: synthesis.peer_turn_id })
+  });
+  assert.equal(peerPlanTurn.status, 400);
+  const peerDispatch = await fetch(rt.url + blind.route + '/dispatch', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ role: 'dev', planTurnId: synthesis.peer_turn_id })
+  });
+  assert.equal(peerDispatch.status, 400);
+
+  await call('POST', blind.route + '/review-plan', { planTurnId: synthesis.synthesis_turn_id });
+  const blindReviewed = await waitFor(blind, r => r.plan_review?.state === 'ready');
+  assert.equal(blindReviewed.plan_review.plan_turn_id, synthesis.synthesis_turn_id);
+  assert.equal(blindReviewed.task.live_state, null);
+  await call('POST', blind.route + '/dispatch', { role: 'dev', planTurnId: synthesis.synthesis_turn_id });
+  const blindReady = await waitFor(blind, r => r.delivery?.state === 'ready');
+  assert.match(blindReady.task.brief, /已采纳的方案[\s\S]*合成方案/);
+  const blindSessions = (await call('GET', blind.route + '/sessions')).sessions
+    .filter(session => session.role === 'plan');
+  const blindLead = blindSessions.find(session => session.slot !== 'plan_peer');
+  const blindPeer = blindSessions.find(session => session.slot === 'plan_peer');
+  assert.notEqual(blindLead.id, blindPeer.id);
+  assert.equal(blindPeer.turn_count, 1);
+  assert.equal(blindLead.turn_count, 2);
+
+  // 合成方案送审被打回：修订回到 Lead plan 会话，而不是 Peer 或审阅会话
+  const rework = await fixture('blind-rework');
+  await call('POST', rework.route + '/blind-plan', {});
+  const reworkDone = await waitFor(rework, r => r.plan_synthesis && !r.task.live_state);
+  const reworkSynth = reworkDone.plan_synthesis;
+  await call('POST', rework.route + '/review-plan', { planTurnId: reworkSynth.synthesis_turn_id });
+  const reworkReviewed = await waitFor(rework, r => r.plan_review?.state === 'ready');
+  assert.equal(reworkReviewed.plan_review.rounds, 1);
+  assert.ok(reworkReviewed.plan_review.history.some(item =>
+    item.stage === 'plan_review' && item.must_fix === 1));
+  const reworkSessions = (await call('GET', rework.route + '/sessions')).sessions;
+  const reworkLead = reworkSessions.find(session => session.role === 'plan' && session.slot !== 'plan_peer');
+  const reworkPeer = reworkSessions.find(session => session.role === 'plan' && session.slot === 'plan_peer');
+  assert.equal(reworkLead.turn_count, 3);
+  assert.equal(reworkPeer.turn_count, 1);
+  assert.ok(launches.some(item => item.session.id === reworkLead.id
+    && item.text.includes('设计审阅要求修订方案')));
+  await call('POST', rework.route + '/dispatch', {
+    role: 'dev', planTurnId: reworkReviewed.plan_review.plan_turn_id
+  });
+  await waitFor(rework, r => r.delivery?.state === 'ready');
+
+  // 强模型交叉合成：合成 Turn 在 design_review_strong，仍可按合成 Turn 送审和拍板
+  const strong = await fixture('blind-strong');
+  await call('POST', strong.route + '/blind-plan', { strongSynthesizer: true });
+  const strongDone = await waitFor(strong, r => r.plan_synthesis && !r.task.live_state);
+  const strongSynthesis = strongDone.plan_synthesis;
+  assert.equal(strongSynthesis.synthesizer_slot, 'design_review_strong');
+  assert.notEqual(strongSynthesis.synthesis_session_id, strongSynthesis.lead_session_id);
+  assert.match(strongSynthesis.synthesis_text, /强模型合成方案/);
+  const strongSessions = (await call('GET', strong.route + '/sessions')).sessions;
+  const strongSynthSession = strongSessions.find(session => session.id === strongSynthesis.synthesis_session_id);
+  assert.equal(strongSynthSession.role, 'review');
+  assert.equal(strongSynthSession.slot, 'design_review_strong');
+  assert.equal(strongSynthSession.read_only, true);
+  await call('POST', strong.route + '/review-plan', { planTurnId: strongSynthesis.synthesis_turn_id });
+  await waitFor(strong, r => r.plan_review?.state === 'ready');
+  await call('POST', strong.route + '/dispatch', { role: 'dev', planTurnId: strongSynthesis.synthesis_turn_id });
+  await waitFor(strong, r => r.delivery?.state === 'ready');
+
+  // stop / stopChain 同时中断两个并行盲写 Turn
+  const stopFixture = await fixture('blind-stop', {
+    text: '控制盲写\n## 验收标准\n- 确认真实变更'
+  });
+  await call('POST', stopFixture.route + '/blind-plan', {});
+  for (let i = 0; i < 100; i++) {
+    const planSessions = (await call('GET', stopFixture.route + '/sessions')).sessions
+      .filter(session => session.role === 'plan');
+    if (planSessions.length === 2 && planSessions.every(session => session.last_turn?.status === 'running')) break;
+    await delay(20);
+  }
+  await call('POST', stopFixture.route + '/stop');
+  let stopStatuses = [];
+  for (let i = 0; i < 100; i++) {
+    stopStatuses = (await call('GET', stopFixture.route + '/sessions')).sessions
+      .filter(session => session.role === 'plan').map(session => session.last_turn?.status);
+    if (stopStatuses.length === 2 && stopStatuses.every(status => status === 'interrupted')) break;
+    await delay(20);
+  }
+  assert.deepEqual(stopStatuses.sort(), ['interrupted', 'interrupted']);
+
+  const chainStop = await fixture('blind-chain-stop', {
+    text: '控制盲写\n## 验收标准\n- 确认真实变更'
+  });
+  await call('POST', chainStop.route + '/blind-plan', {});
+  for (let i = 0; i < 100; i++) {
+    const planSessions = (await call('GET', chainStop.route + '/sessions')).sessions
+      .filter(session => session.role === 'plan');
+    if (planSessions.length === 2 && planSessions.every(session => session.last_turn?.status === 'running')) break;
+    await delay(20);
+  }
+  await call('PATCH', chainStop.route, { autopilot: false });
+  let chainStatuses = [];
+  for (let i = 0; i < 100; i++) {
+    chainStatuses = (await call('GET', chainStop.route + '/sessions')).sessions
+      .filter(session => session.role === 'plan').map(session => session.last_turn?.status);
+    if (chainStatuses.length === 2 && chainStatuses.every(status => status === 'interrupted')) break;
+    await delay(20);
+  }
+  assert.deepEqual(chainStatuses.sort(), ['interrupted', 'interrupted']);
+
+  console.log('✓ 自动接力：配置测试、只读审阅、签字、失败修复、禁用、直通查证、采纳方案、方案互搏、实现互搏、双模型盲写与合成');
 } finally {
   progress?.finish?.();
   progress?.advance?.();

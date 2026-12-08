@@ -5,12 +5,14 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 import { createCore } from './core.mjs';
 import { createAgentRunner, buildTaskContext, buildContextUpdate } from './agent.mjs';
 import { createOpenCodeAdapter, parseEventLine, summarizeExport } from './opencode-agent.mjs';
 import { resolveCliBin } from './backend.mjs';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURE = path.join(HERE, 'test-fixtures', 'fake-opencode.mjs');
@@ -578,6 +580,65 @@ console.log('\n=== 19. 首轮任务上下文：新会话带、老会话补一次
   ok('老会话下一条自动补上下文', seen[2].includes('上下文任务') && seen[2].includes('补上下文'));
   ok('老会话补完也标记', !!core.getSession(oldSess.id).context_seeded_at);
 
+  runner.close();
+}
+
+console.log('\n=== 19b. 只读 plan 会话：可持久化且不占工作区锁 ===');
+{
+  const planDir = path.join(tmp, 'plan-concurrent');
+  fs.mkdirSync(planDir, { recursive: true });
+  fs.writeFileSync(path.join(planDir, 'README.md'), 'baseline\n');
+  const git = (...args) => execFileSync('git', ['-C', planDir, ...args], { stdio: 'ignore' });
+  git('init', '-q');
+  git('add', '-A');
+  git('-c', 'user.name=Cabinet', '-c', 'user.email=cabinet@example.test', 'commit', '-qm', 'baseline');
+
+  const lead = core.createSession({
+    taskId: task.id, role: 'plan', agent: 'opencode', workingDirectory: planDir, model: 'lead-model'
+  });
+  const peer = core.createSession({
+    taskId: task.id, role: 'plan', agent: 'opencode', workingDirectory: planDir,
+    model: 'peer-model', slot: 'plan_peer', readOnly: true
+  });
+  eq('plan 会话可以持久化 read_only', peer.read_only, true);
+  eq('Lead plan 不是只读', lead.read_only, false);
+
+  const active = new Map();
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  const concurrent = {
+    kind: 'opencode',
+    async available() { return true; },
+    async ensureSession({ session }) {
+      return {
+        externalSessionId: session.external_session_id || 'ses_' + session.id,
+        created: !session.external_session_id
+      };
+    },
+    async runTurn({ session, onEvent }) {
+      active.set(session.id, session);
+      onEvent({ type: 'step_start', part: { messageID: 'msg_' + session.id } });
+      await gate;
+      onEvent({ type: 'step_finish', part: { reason: 'stop' } });
+      return {
+        externalRef: 'msg_' + session.id, resultText: '方案', exitCode: 0, finalReason: 'stop'
+      };
+    },
+    async exportSession() { return {}; }
+  };
+  const runner = createAgentRunner({ core, dataDir: tmp, adapters: [concurrent], timeoutMs: 3000 });
+  const leadRun = runner.start({ sessionId: lead.id, text: '主控方案' });
+  const peerRun = runner.start({ sessionId: peer.id, text: '异构对照方案', readOnly: true });
+  for (let i = 0; i < 100 && active.size < 2; i++) await delay(10);
+  eq('Lead plan 与只读 plan 同时执行', active.size, 2);
+  ok('只读 plan 走隔离快照', active.get(peer.id).working_directory
+    .startsWith(path.join(tmp, 'review-snapshots') + path.sep), active.get(peer.id).working_directory);
+  eq('Lead plan 仍在真实工作目录', active.get(lead.id).working_directory, planDir);
+  release();
+  await Promise.all([leadRun.done, peerRun.done]);
+  eq('Lead plan 完成', core.getTurn(leadRun.turn.id).status, 'completed');
+  eq('只读 plan 完成', core.getTurn(peerRun.turn.id).status, 'completed');
+  eq('plan 会话不采集写模式 Diff', core.listArtifacts(task.id, { kind: 'diff' }).length, 0);
   runner.close();
 }
 

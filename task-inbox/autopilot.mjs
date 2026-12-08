@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { buildTaskContext } from './agent.mjs';
 import {
   buildMaterialPreview, parseReviewResult, REVIEW_OUTPUT, REVIEW_SCHEMA, ROLE_PROMPTS
 } from './collaboration.mjs';
@@ -148,7 +149,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
   function begin(id, work) {
     if (closed || jobs.has(id)) throw new Error('任务已有后台操作正在执行');
     const controller = new AbortController();
-    const job = { controller, turnId: null, chain: false, stage: '', label: '' };
+    const job = { controller, turnId: null, turnIds: new Set(), chain: false, stage: '', label: '' };
     jobs.set(id, job);
     job.done = Promise.resolve().then(() => work(job)).catch(err => {
       if (!closed && !job.controller.signal.aborted) setLive(id, 'blocked', message(err));
@@ -187,6 +188,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
   function startTurn(job, session, text, options = {}) {
     const started = runner.start({ sessionId: session.id, text, ...options });
     job.turnId = started.turn.id;
+    job.turnIds.add(started.turn.id);
     started.done.catch(() => {});
     return started;
   }
@@ -235,9 +237,15 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     });
     const note = excerpt(input.note, 5000);
     const planTurn = input.planTurnId ? core.getTurn(input.planTurnId) : null;
+    const planSyn = planTurn ? synthesisForTurn(id, planTurn.id) : null;
     if (input.planTurnId && (!planTurn || planTurn.status !== 'completed'
-      || !core.listSessions(id).some(s => s.role === 'plan' && s.id === planTurn.session_id))) {
+      || !(core.listSessions(id).some(s => s.role === 'plan' && s.slot !== 'plan_peer'
+        && s.id === planTurn.session_id) || planSyn))) {
       throw new Error('请选择本任务已完成的规划');
+    }
+    if (planSyn && Number(planSyn.context_version || 0)
+      !== Number(core.getTaskContext(id)?.version || 0)) {
+      throw new Error('方案合成基于旧共识，请重新盲写或审阅');
     }
     const done = begin(id, async job => {
       await (typeof input.classified === 'function' ? input.classified() : input.classified);
@@ -368,6 +376,26 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
         || sourceSession.working_directory
     });
     return reviewer.session;
+  }
+
+  /**
+   * 异构盲写对照：plan_peer 未配置时依次回退 design_review / review。
+   * 同 Agent 同模型基名冲突时继续找其他槽位，全冲突才报错。
+   */
+  function planPeerFor(project, leadConfig) {
+    let lastError = '';
+    for (const role of ['plan_peer', 'design_review', 'review']) {
+      const defaults = core.resolveRoleDefaults(project, role);
+      if (!defaults.agent && !defaults.model) continue;
+      const agent = defaults.agent || 'codex';
+      const hetero = checkHeterogeneousReviewer(leadConfig, { agent, model: defaults.model });
+      if (!hetero.ok) { lastError = hetero.error; continue; }
+      return {
+        agent, model: defaults.model || '',
+        effort: defaults.effort || '', warning: hetero.warning || ''
+      };
+    }
+    throw new Error(lastError || '请先在设置里配置盲写对照 Agent 或模型');
   }
 
   function planReviewMaterial(task, planTurn, reviewer, previousReview = null) {
@@ -519,9 +547,34 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
       : null;
   }
 
+  function writePlanSynthesis(id, details) {
+    const stamp = Date.now().toString(36) + '-' + crypto.randomBytes(3).toString('hex');
+    const relative = 'artifacts/plan-synthesis-' + details.lead_turn_id + '-' + stamp + '.json';
+    fs.mkdirSync(path.join(core.dataDir, 'artifacts'), { recursive: true });
+    fs.writeFileSync(path.join(core.dataDir, relative), JSON.stringify(details), 'utf8');
+    return core.addArtifact({
+      taskId: id, sourceKind: 'turn', sourceId: details.synthesis_turn_id,
+      kind: 'plan_synthesis', path: relative, mediaType: 'application/json', meta: details
+    });
+  }
+
+  function planSynthesis(id) {
+    const artifact = core.listArtifacts(id, { kind: 'plan_synthesis', limit: 1 })[0];
+    return artifact
+      ? { ...artifact.meta, id: artifact.id, created_at: artifact.created_at }
+      : null;
+  }
+
+  function synthesisForTurn(taskId, turnId) {
+    const synthesis = planSynthesis(taskId);
+    return synthesis && String(synthesis.synthesis_turn_id) === String(turnId)
+      ? synthesis : null;
+  }
+
   function latestPlanTurn(taskId) {
     let best = null;
-    for (const session of core.listSessions(taskId).filter(item => item.role === 'plan')) {
+    for (const session of core.listSessions(taskId).filter(item =>
+      item.role === 'plan' && item.slot !== 'plan_peer')) {
       for (const turn of core.listTurns(session.id, 50)) {
         if (turn.status !== 'completed') continue;
         const at = String(turn.ended_at || turn.created_at || '');
@@ -544,10 +597,25 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     if (input.planTurnId) {
       const turn = core.getTurn(input.planTurnId);
       const session = turn ? core.getSession(turn.session_id) : null;
-      if (!turn || turn.status !== 'completed' || !session || session.role !== 'plan' || session.task_id !== id) {
-        throw new Error('请选择本任务已完成的规划');
+      const synthesis = turn ? synthesisForTurn(id, turn.id) : null;
+      if (synthesis) {
+        const leadSession = core.getSession(synthesis.lead_session_id);
+        if (!turn || turn.status !== 'completed' || !leadSession
+          || leadSession.task_id !== id || leadSession.role !== 'plan') {
+          throw new Error('请选择本任务已完成的规划');
+        }
+        if (Number(synthesis.context_version || 0)
+          !== Number(core.getTaskContext(id)?.version || 0)) {
+          throw new Error('方案合成基于旧共识，请重新盲写或审阅');
+        }
+        picked = { turn, session: leadSession };
+      } else {
+        if (!turn || turn.status !== 'completed' || !session
+          || session.role !== 'plan' || session.slot === 'plan_peer' || session.task_id !== id) {
+          throw new Error('请选择本任务已完成的规划');
+        }
+        picked = { turn, session };
       }
-      picked = { turn, session };
     } else {
       picked = latestPlanTurn(id);
     }
@@ -669,10 +737,158 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     return { queued: true, done: jobDone };
   }
 
+  function blindPlan(id, input = {}) {
+    const task = checkTask(id);
+    const project = projectFor(task);
+    if (!project?.dirs?.length || project.archived_at) throw new Error('请先配置可用的项目源目录');
+    if (task.blocked) throw new Error('请先完成前置任务');
+    if (core.listSessions(id).some(session => core.openTurn(session.id))) {
+      throw new Error('任务已有会话正在执行');
+    }
+    const answers = (Array.isArray(input.answers) ? input.answers : []).slice(0, 20).flatMap(item => {
+      const question = excerpt(item?.question, 1200);
+      const answer = excerpt(item?.answer, 1000);
+      return question && answer ? [{ question, answer }] : [];
+    });
+    const note = excerpt(input.note, 5000);
+    const leadDefaults = core.resolveRoleDefaults(project, 'plan');
+    const leadConfig = {
+      agent: leadDefaults.agent || 'opencode',
+      model: input.model === undefined ? (leadDefaults.model || '') : excerpt(input.model, 200)
+    };
+    // 同步先验一遍配置，配置错误直接 400，不等到后台 job 才在 live_state 里冒出来。
+    planPeerFor(project, leadConfig);
+    const strong = input.strongSynthesizer === true
+      ? reviewerFor(task, project, leadConfig, 'design_review_strong', { required: true })
+      : null;
+    const done = begin(id, async job => {
+      job.chain = true;
+      const contextBase = core.getTaskContext(id);
+      const body = [
+        contextBase?.body || task.brief || task.payload?.text || task.title,
+        answers.length ? '## 已确认的澄清\n'
+          + answers.map(item => '- ' + item.question + ' → ' + item.answer).join('\n') : '',
+        note ? '## 补充说明\n' + note : ''
+      ].filter(Boolean).join('\n\n');
+      const leadSession = core.conn().tx(() => {
+        const target = targetSession(task, project, 'plan', { model: input.model });
+        core.patch(id, { dev_ready: true, dev_gaps: [], verify_blocked: false, status: 'doing' });
+        core.saveTaskContext(id, {
+          body, expectedVersion: contextBase?.version || 0, source: 'blind_plan',
+          requirementHash: hash(task, project),
+          structured: { ...(contextBase?.structured || {}), answers }
+        });
+        core.setBrief(id, body, { source: 'user', force: true });
+        return target;
+      });
+      const peer = planPeerFor(project, leadSession);
+      if (strong) {
+        const hetero = checkHeterogeneousReviewer(leadSession, {
+          agent: strong.agent, model: strong.model
+        });
+        if (!hetero.ok) throw new Error(hetero.error);
+      }
+      const peerSession = targetSession(task, project, 'plan', {
+        agent: peer.agent, model: peer.model || null, effort: peer.effort,
+        slot: 'plan_peer', readonly: true, dir: leadSession.working_directory
+      });
+      const contextVersion = core.getTaskContext(id)?.version || 0;
+      const frozen = buildTaskContext(core.getTask(id), {
+        role: 'plan', working_directory: leadSession.working_directory
+      }, core.getTaskContext(id));
+      const blindText = frozen + '\n\n---\n\n'
+        + '【双模型盲写】请独立读代码并给出一份可执行方案：目标、关键改动点、实施步骤、风险与验收方式。'
+        + '不要修改任何文件，也不要假设另一份方案存在。';
+      setJobLive(id, job, 'planning', '双模型盲写中（主控 + 异构对照）');
+      const started = [];
+      try {
+        started.push(startTurn(job, leadSession, blindText, { raw: true }));
+        started.push(startTurn(job, peerSession, blindText, { raw: true, readOnly: true }));
+      } catch (err) {
+        for (const item of started) runner.interrupt(item.turn.id);
+        throw err;
+      }
+      const outcomes = new Array(started.length);
+      const stopOthers = (skip) => {
+        started.forEach((item, i) => {
+          if (i !== skip && outcomes[i] === undefined) runner.interrupt(item.turn.id);
+        });
+      };
+      await Promise.all(started.map((item, i) => item.done.then(
+        turn => {
+          outcomes[i] = turn;
+          if (turn.status !== 'completed') stopOthers(i);
+        },
+        err => {
+          outcomes[i] = { status: 'failed', error: message(err) };
+          stopOthers(i);
+        }
+      )));
+      const unfinished = outcomes.findIndex(turn => !turn || turn.status !== 'completed');
+      if (unfinished !== -1) {
+        const reason = [
+          outcomes[0]?.status !== 'completed'
+            ? '方案 A：' + (outcomes[0]?.error || outcomes[0]?.status || '未完成') : '',
+          outcomes[1]?.status !== 'completed'
+            ? '方案 B：' + (outcomes[1]?.error || outcomes[1]?.status || '未完成') : ''
+        ].filter(Boolean).join('；');
+        throw new Error('双模型盲写未完成（' + reason + '）');
+      }
+      if ((core.getTaskContext(id)?.version || 0) !== contextVersion) {
+        throw new Error('需求共识已变化，请重新发起双模型盲写');
+      }
+      const leadResult = outcomes[0];
+      const peerResult = outcomes[1];
+      const synthesisSession = strong ? reviewerSession(task, project, leadSession, strong) : leadSession;
+      const synthesisPrompt = [
+        '【双方案逐条合成】主控方案 A 与异构对照方案 B 均已独立完成。',
+        '请逐条对比两份方案，合成一份可执行方案，并明确标清：',
+        '1. 每一条采纳了谁的（A / B / 两者合并 / 都不采纳）；',
+        '2. 没采纳的为什么；',
+        '3. 仍需人拍板的分歧。',
+        '不要修改任何文件。',
+        '',
+        '## 方案 A（主控独立方案）',
+        excerpt(leadResult.result_text, 16000),
+        '',
+        '## 方案 B（异构对照独立方案）',
+        excerpt(peerResult.result_text, 16000)
+      ].join('\n');
+      setJobLive(id, job, 'planning', '逐条对比并合成方案');
+      const synthStarted = startTurn(job, synthesisSession, synthesisPrompt, {
+        raw: true, ...(strong ? { readOnly: true } : {})
+      });
+      const synthesisResult = await synthStarted.done;
+      if (synthesisResult.status !== 'completed') {
+        throw new Error('方案合成未完成：' + (synthesisResult.error || synthesisResult.status));
+      }
+      if ((core.getTaskContext(id)?.version || 0) !== contextVersion) {
+        throw new Error('需求共识已变化，请重新发起双模型盲写');
+      }
+      writePlanSynthesis(id, {
+        state: 'completed',
+        lead_turn_id: leadResult.id, lead_session_id: leadSession.id,
+        peer_turn_id: peerResult.id, peer_session_id: peerSession.id,
+        synthesis_turn_id: synthesisResult.id, synthesis_session_id: synthesisSession.id,
+        synthesizer_slot: strong ? 'design_review_strong' : 'plan',
+        lead_text: leadResult.result_text, peer_text: peerResult.result_text,
+        synthesis_text: synthesisResult.result_text,
+        lead_model: leadSession.model || '', peer_model: peerSession.model || '',
+        heterogeneous_warning: peer.warning || '',
+        context_version: contextVersion
+      });
+      clearLive(id);
+    });
+    setLive(id, 'planning', '双模型盲写准备中');
+    return { queued: true, done };
+  }
+
   function turnFinished({ turn, session, task }) {
     if (closed || !turn || !session || !task) return;
     if (session.role === 'review' && !jobs.has(task.id)) clearLive(task.id);
     if (!['plan', 'dev'].includes(session.role)) return;
+    // 盲写 job 里 Lead / Peer 并行，任意一方完成不能把 job 的阶段文案清掉。
+    if (session.role === 'plan' && jobs.has(task.id)) return;
     if (turn.status !== 'completed' || session.role === 'plan' || task.autopilot === false) {
       clearLive(task.id);
       return;
@@ -944,7 +1160,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     const job = jobs.get(id);
     if (job?.chain) {
       job.controller.abort();
-      if (job.turnId) runner.interrupt(job.turnId);
+      for (const turnId of job.turnIds) runner.interrupt(turnId);
       clearLive(id);
     }
   }
@@ -954,7 +1170,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     for (const id of jobs.keys()) stop(id);
   }
 
-  return { dispatch, reviewPlan, rework, signOff, stop, stopChain, close, turnFinished, agentProgress,
-    delivery, planReview, liveState: id => live.get(id) || null, busy: id => jobs.has(id),
+  return { dispatch, blindPlan, reviewPlan, rework, signOff, stop, stopChain, close, turnFinished, agentProgress,
+    delivery, planReview, planSynthesis, liveState: id => live.get(id) || null, busy: id => jobs.has(id),
     get revision() { return revision; } };
 }

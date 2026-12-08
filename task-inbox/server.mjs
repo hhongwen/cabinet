@@ -1790,7 +1790,7 @@ export function createHandler(core, opts = {}) {
       }
 
       {
-        const flow = p.match(/^\/api\/tasks\/([^/]+)\/(dispatch|review-plan|rework|sign-off|stop|delivery)$/);
+        const flow = p.match(/^\/api\/tasks\/([^/]+)\/(dispatch|review-plan|blind-plan|rework|sign-off|stop|delivery)$/);
         if (flow) {
           const id = decodeURIComponent(flow[1]);
           const action = flow[2];
@@ -1807,6 +1807,12 @@ export function createHandler(core, opts = {}) {
           if (action === 'review-plan') {
             try {
               autopilot.reviewPlan(id, b || {});
+            } catch (e) {
+              return json(res, 400, { error: e.message });
+            }
+          } else if (action === 'blind-plan') {
+            try {
+              autopilot.blindPlan(id, b || {});
             } catch (e) {
               return json(res, 400, { error: e.message });
             }
@@ -1833,7 +1839,8 @@ export function createHandler(core, opts = {}) {
             verification: cv.verification,
             verification_current: cv.current,
             delivery: autopilot?.delivery(id, { task: t }) || null,
-            plan_review: autopilot?.planReview(id) || null
+            plan_review: autopilot?.planReview(id) || null,
+            plan_synthesis: autopilot?.planSynthesis(id) || null
           });
         }
       }

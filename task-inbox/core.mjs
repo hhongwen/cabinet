@@ -2440,7 +2440,8 @@ export function createCore(dataDir) {
          (id, task_id, role, agent, external_session_id, working_directory, model, effort, slot, read_only, status, created_at, updated_at)
        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [s.id, s.task_id, s.role, s.agent, s.external_session_id, s.working_directory,
-        s.model, s.effort || null, s.slot, role === 'review' && input.readOnly === true ? 1 : 0,
+        s.model, s.effort || null, s.slot,
+        ['review', 'plan'].includes(role) && input.readOnly === true ? 1 : 0,
         s.status, s.created_at, s.updated_at]
     );
     return getSession(s.id);
