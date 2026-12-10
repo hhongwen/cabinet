@@ -154,7 +154,45 @@ export function openSqlite(file) {
 // ---------- schema ----------
 
 // 版本号存在 meta 里。加字段时：把 SCHEMA_VERSION +1，在 MIGRATIONS 里补一条。
-export const SCHEMA_VERSION = 27;
+export const SCHEMA_VERSION = 28;
+
+const FEISHU_SCHEMA = `
+CREATE TABLE IF NOT EXISTS feishu_bindings (
+  chat_id TEXT PRIMARY KEY,
+  chat_name TEXT NOT NULL DEFAULT '',
+  chat_mode TEXT NOT NULL DEFAULT 'group',
+  role TEXT NOT NULL DEFAULT 'ignored',
+  project_id TEXT REFERENCES projects(id) ON DELETE SET NULL,
+  trigger_mode TEXT NOT NULL DEFAULT 'mention',
+  notify_enabled INTEGER NOT NULL DEFAULT 1,
+  notify_decisions INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_feishu_bindings_project ON feishu_bindings(project_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_feishu_one_project_chat ON feishu_bindings(project_id)
+  WHERE role = 'project';
+
+CREATE TABLE IF NOT EXISTS feishu_threads (
+  id TEXT PRIMARY KEY,
+  chat_id TEXT NOT NULL,
+  thread_key TEXT NOT NULL,
+  root_message_id TEXT NOT NULL DEFAULT '',
+  task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  UNIQUE(chat_id, thread_key)
+);
+CREATE INDEX IF NOT EXISTS idx_feishu_threads_task ON feishu_threads(task_id, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS feishu_events (
+  event_key TEXT PRIMARY KEY,
+  kind TEXT NOT NULL,
+  task_id TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_feishu_events_age ON feishu_events(created_at);
+`;
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS meta (
@@ -1105,7 +1143,8 @@ CREATE INDEX IF NOT EXISTS idx_review_cases_task ON review_cases(task_id, create
         db.exec('ALTER TABLE agent_sessions ADD COLUMN ' + name + ' TEXT');
       }
     }
-  }
+  },
+  27: db => db.exec(FEISHU_SCHEMA)
 };
 
 export function applySchema(db) {
@@ -1122,6 +1161,7 @@ export function applySchema(db) {
   db.exec(SCHEMA);   // 全部 CREATE TABLE IF NOT EXISTS，对老库是空操作
 
   if (fromVersion === null) {
+    db.exec(FEISHU_SCHEMA);
     // 新库：SCHEMA 已经建全，只差那条不能写进 SCHEMA 的索引（见上面注释）
     db.exec('CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks(parent_id)');
     db.run('INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)', ['schema_version', String(SCHEMA_VERSION)]);

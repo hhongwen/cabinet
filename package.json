@@ -11,7 +11,7 @@
     "build:win": "electron-builder --win --x64",
     "server": "node task-inbox/server.mjs",
     "test": "npm run test:offline && npm run test:http",
-    "test:offline": "node task-inbox/test-sqlite.mjs && node task-inbox/test-agent.mjs && node task-inbox/test-turn-changes.mjs && node task-inbox/test-project-tests.mjs && node task-inbox/test-models.mjs && node task-inbox/test-chat.mjs && node task-inbox/test-parsers.mjs && node task-inbox/test-lock.mjs && node task-inbox/test-events.mjs && node task-inbox/test-readonly.mjs && node task-inbox/test-verification.mjs --offline && node task-inbox/test-summary.mjs && node task-inbox/test-backup.mjs && node task-inbox/test-collaboration.mjs && node task-inbox/test-skills.mjs && node task-inbox/test-codex-agent.mjs && node task-inbox/test-handoff.mjs && node task-inbox/test-decision.mjs && node task-inbox/test-review.mjs && node task-inbox/test-inbox-2b.mjs && node task-inbox/style-audit.mjs",
+    "test:offline": "node task-inbox/test-sqlite.mjs && node task-inbox/test-agent.mjs && node task-inbox/test-turn-changes.mjs && node task-inbox/test-project-tests.mjs && node task-inbox/test-models.mjs && node task-inbox/test-chat.mjs && node task-inbox/test-parsers.mjs && node task-inbox/test-lock.mjs && node task-inbox/test-events.mjs && node task-inbox/test-readonly.mjs && node task-inbox/test-verification.mjs --offline && node task-inbox/test-summary.mjs && node task-inbox/test-backup.mjs && node task-inbox/test-collaboration.mjs && node task-inbox/test-skills.mjs && node task-inbox/test-codex-agent.mjs && node task-inbox/test-handoff.mjs && node task-inbox/test-decision.mjs && node task-inbox/test-review.mjs && node task-inbox/test-inbox-2b.mjs && node task-inbox/test-feishu.mjs && node task-inbox/style-audit.mjs",
     "test:http": "node task-inbox/test-agent-http.mjs && node task-inbox/test-auto-review.mjs && node task-inbox/test-autopilot.mjs && node task-inbox/test-runtime.mjs && node task-inbox/test-auth.mjs && node task-inbox/test-verification.mjs",
     "test:readonly": "node task-inbox/test-readonly.mjs",
     "test:verification": "node task-inbox/test-verification.mjs",
@@ -43,5 +43,8 @@
     "@playwright/test": "^1.65.1",
     "electron": "45.5.0",
     "electron-builder": "^26.18.0"
+  },
+  "dependencies": {
+    "@larksuiteoapi/node-sdk": "^1.77.0"
   }
 }

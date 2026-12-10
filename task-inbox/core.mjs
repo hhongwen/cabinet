@@ -71,6 +71,42 @@ export function emptyRoleDefaults() {
   }]));
 }
 
+const DEFAULT_FEISHU_SETTINGS = {
+  enabled: false,
+  app_id: '',
+  app_secret: '',
+  domain: 'feishu',
+  dm_enabled: true,
+  owner_open_id: '',
+  notify_level: 'action',
+  allowed_open_ids: []
+};
+
+export function normalizeFeishuSettings(input, previous = DEFAULT_FEISHU_SETTINGS) {
+  const value = { ...previous, ...input };
+  const secret = String(value.app_secret || '').trim();
+  return {
+    enabled: value.enabled === true,
+    app_id: String(value.app_id || '').trim(),
+    app_secret: !secret || secret.startsWith('****') ? previous.app_secret : secret,
+    domain: value.domain === 'lark' ? 'lark' : 'feishu',
+    dm_enabled: value.dm_enabled !== false,
+    owner_open_id: String(value.owner_open_id || '').trim(),
+    notify_level: ['action', 'all', 'off'].includes(value.notify_level) ? value.notify_level : 'action',
+    allowed_open_ids: Array.isArray(value.allowed_open_ids)
+      ? [...new Set(value.allowed_open_ids.map(id => String(id || '').trim()).filter(Boolean))] : []
+  };
+}
+
+export function publicFeishuSettings(settings) {
+  const secret = settings.app_secret;
+  return {
+    ...settings,
+    app_secret: secret ? '****' + (secret.length > 4 ? secret.slice(-4) : '') : '',
+    app_secret_set: !!secret
+  };
+}
+
 export const DEFAULT_SETTINGS = {
   backend: 'auto',                      // auto | magpie | opencode | codex
   model: 'auto/deepseek-v4.1-flash',
@@ -79,7 +115,8 @@ export const DEFAULT_SETTINGS = {
   archive_after_days: 30,
   // 自动互搏上限：0 = 完全退回人工 rework；默认 2 轮。
   auto_rework_rounds: 2,
-  role_defaults: emptyRoleDefaults()
+  role_defaults: emptyRoleDefaults(),
+  feishu: DEFAULT_FEISHU_SETTINGS
 };
 
 function cleanEffort(value) {
@@ -139,6 +176,19 @@ export function createCore(dataDir) {
     turnFinishListeners.add(fn);
     return () => turnFinishListeners.delete(fn);
   }
+  const activityListeners = new Set();
+  function onTaskActivity(fn) {
+    activityListeners.add(fn);
+    return () => activityListeners.delete(fn);
+  }
+  function emitTaskActivity(event) {
+    for (const fn of activityListeners) {
+      try { fn(event); } catch (e) {
+        console.warn('[task-inbox] 任务事件监听器失败：' + e.message);
+      }
+    }
+  }
+
   // 还在跑（或排队）的 Turn 数：退出确认和「是否有任务在跑」都看这个。
   function countOpenTurns() {
     const d = conn();
@@ -411,13 +461,16 @@ export function createCore(dataDir) {
 
   function rowToMessage(r) {
     if (!r) return null;
+    const stored = parseJson(r.attachments, null);
+    const { source, ...attachments } = stored || {};
     return {
       id: r.id,
       role: r.role,
       text: r.text,
       patch: parseJson(r.patch, null),
       // 形状跟 tasks.payload 的 images/files 一致，前端两处能用同一套渲染
-      attachments: parseJson(r.attachments, null),
+      attachments: source ? normalizeAttachments(attachments) : stored,
+      ...(source ? { source } : {}),
       at: r.at
     };
   }
@@ -1166,7 +1219,8 @@ export function createCore(dataDir) {
         images: Array.isArray(input.images) ? input.images : [],
         files: Array.isArray(input.files) ? input.files : [],
         urls: Array.isArray(input.urls) ? input.urls : [],
-        path: input.path ?? null
+        path: input.path ?? null,
+        ...(input.feishuSource ? { source: input.feishuSource } : {})
       },
       project: String(input.project || DEFAULT_PROJECT_NAME),
       project_id: input.project_id || null,
@@ -2257,6 +2311,107 @@ export function createCore(dataDir) {
     return { ...t, removedFiles: removed, removedTurnFiles, removedArtifacts };
   }
 
+  // ---------- 飞书会话及幂等 ----------
+
+  function feishuBinding(row) {
+    if (!row) return null;
+    return {
+      ...row,
+      role: row.role === 'project' && !row.project_id ? 'ignored' : row.role,
+      notify_enabled: !!row.notify_enabled,
+      notify_decisions: !!row.notify_decisions
+    };
+  }
+
+  function getFeishuBinding(chatId) {
+    return feishuBinding(conn().get('SELECT * FROM feishu_bindings WHERE chat_id = ?', [chatId]));
+  }
+
+  function listFeishuBindings() {
+    return conn().all('SELECT * FROM feishu_bindings ORDER BY chat_name, chat_id').map(feishuBinding);
+  }
+
+  function saveFeishuBinding(chatId, input = {}) {
+    if (!chatId) throw new Error('缺少会话 ID');
+    const previous = getFeishuBinding(chatId);
+    const value = { role: 'ignored', chat_mode: 'group', trigger_mode: 'mention',
+      chat_name: '', notify_enabled: true, notify_decisions: true, ...previous, ...input };
+    if (!['project', 'admin', 'ignored', 'personal'].includes(value.role)) throw new Error('未知群角色');
+    if (!['group', 'topic', 'p2p'].includes(value.chat_mode)
+      || (value.role === 'personal') !== (value.chat_mode === 'p2p')) throw new Error('未知会话模式');
+    if (!['mention', 'thread_auto', 'all'].includes(value.trigger_mode)) throw new Error('未知触发方式');
+    const projectId = value.role === 'project' ? value.project_id : null;
+    if (value.role === 'project' && (!projectId || !getProject(projectId))) throw new Error('请选择有效的项目');
+    const d = conn();
+    const now = nowIso();
+    d.tx(() => {
+      if (projectId && d.get("SELECT chat_id FROM feishu_bindings WHERE role = 'project' AND project_id = ? AND chat_id <> ?",
+        [projectId, chatId])) {
+        const error = new Error('该项目已有绑定群，请先移除原绑定');
+        error.code = 'ECONFLICT';
+        throw error;
+      }
+      d.run(`INSERT INTO feishu_bindings
+        (chat_id, chat_name, chat_mode, role, project_id, trigger_mode, notify_enabled, notify_decisions, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(chat_id) DO UPDATE SET chat_name = excluded.chat_name, chat_mode = excluded.chat_mode,
+          role = excluded.role, project_id = excluded.project_id, trigger_mode = excluded.trigger_mode,
+          notify_enabled = excluded.notify_enabled, notify_decisions = excluded.notify_decisions, updated_at = excluded.updated_at`,
+      [chatId, String(value.chat_name || '').slice(0, 300), value.chat_mode, value.role, projectId,
+        value.trigger_mode, value.notify_enabled !== false ? 1 : 0, value.notify_decisions !== false ? 1 : 0, now, now]);
+    });
+    return getFeishuBinding(chatId);
+  }
+
+  function removeFeishuBinding(chatId) {
+    return !!conn().run('DELETE FROM feishu_bindings WHERE chat_id = ?', [chatId]).changes;
+  }
+
+  function getFeishuThread(chatId, keys) {
+    const d = conn();
+    for (const key of keys.filter(Boolean)) {
+      const row = d.get('SELECT * FROM feishu_threads WHERE chat_id = ? AND thread_key = ?', [chatId, key]);
+      if (row) return row;
+    }
+    return null;
+  }
+
+  function bindFeishuThread({ chatId, keys, rootMessageId, taskId }) {
+    const d = conn();
+    const now = nowIso();
+    d.tx(() => {
+      for (const key of new Set(keys.filter(Boolean))) {
+        d.run(`INSERT INTO feishu_threads (id, chat_id, thread_key, root_message_id, task_id, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(chat_id, thread_key)
+          DO UPDATE SET updated_at = excluded.updated_at WHERE feishu_threads.task_id = excluded.task_id`,
+        [shortId('ft_'), chatId, key, rootMessageId, taskId, now, now]);
+      }
+    });
+  }
+
+  function listFeishuThreads(taskId) {
+    return conn().all(`SELECT * FROM feishu_threads WHERE task_id = ?
+      ORDER BY updated_at DESC, rowid DESC`, [taskId]);
+  }
+
+  function claimFeishuEvent(key, kind, taskId = null) {
+    return !!conn().run(`INSERT INTO feishu_events (event_key, kind, task_id, created_at)
+      VALUES (?, ?, ?, ?) ON CONFLICT(event_key) DO NOTHING`, [key, kind, taskId, nowIso()]).changes;
+  }
+
+  function setFeishuEventTask(key, taskId) {
+    conn().run('UPDATE feishu_events SET task_id = ? WHERE event_key = ?', [taskId, key]);
+  }
+
+  function releaseFeishuEvent(key) {
+    conn().run('DELETE FROM feishu_events WHERE event_key = ?', [key]);
+  }
+
+  function pruneFeishuEvents() {
+    const cutoff = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
+    conn().run('DELETE FROM feishu_events WHERE created_at < ?', [cutoff]);
+  }
+
   // ---------- 聊天消息 ----------
 
   function listMessages(taskId, opts = {}) {
@@ -2289,6 +2444,7 @@ export function createCore(dataDir) {
       text: String(msg.text || '').slice(0, 4000),
       patch: msg.patch && typeof msg.patch === 'object' && Object.keys(msg.patch).length ? msg.patch : null,
       attachments: normalizeAttachments(msg.attachments),
+      ...(msg.source ? { source: msg.source } : {}),
       at: nowIso()
     };
 
@@ -2296,7 +2452,8 @@ export function createCore(dataDir) {
       d.run(
         'INSERT INTO messages (id, task_id, role, text, patch, attachments, at) VALUES (?,?,?,?,?,?,?)',
         [m.id, id, m.role, m.text, m.patch ? JSON.stringify(m.patch) : null,
-          m.attachments ? JSON.stringify(m.attachments) : null, m.at]
+          m.source ? JSON.stringify({ ...m.attachments, source: m.source })
+            : m.attachments ? JSON.stringify(m.attachments) : null, m.at]
       );
       // 超出上限就丢掉最旧的几条，保持单卡片体积可控
       const count = Number(d.get('SELECT COUNT(*) AS c FROM messages WHERE task_id = ?', [id])?.c || 0);
@@ -3675,7 +3832,9 @@ export function createCore(dataDir) {
         String(input.requirementHash || ''), input.targetSessionId || null,
         'pending', null, '', null, now, now, null, null]
     );
-    return getDecision(id);
+    const decision = getDecision(id);
+    emitTaskActivity({ type: 'decisionCreated', taskId, decision });
+    return decision;
   }
 
   function getDecision(id) {
@@ -4279,6 +4438,7 @@ export function createCore(dataDir) {
     // 老库没有这一键，或旧版本写了个残缺对象：统一补齐成完整形状，
     // 避免每个调用点都自己兜一次 undefined。
     out.role_defaults = normalizeRoleDefaults(out.role_defaults);
+    out.feishu = normalizeFeishuSettings(out.feishu);
     const rounds = Number(out.auto_rework_rounds);
     out.auto_rework_rounds = Number.isInteger(rounds) && rounds >= 0 && rounds <= 3 ? rounds : 2;
     return out;
@@ -4314,8 +4474,13 @@ export function createCore(dataDir) {
       next.archive_after_days = Math.round(n);
     }
 
+    const keys = ['backend', 'model', 'classify', 'archive_after_days', 'auto_rework_rounds', 'role_defaults'];
+    if (patch.feishu !== undefined) {
+      next.feishu = normalizeFeishuSettings(patch.feishu, next.feishu);
+      keys.push('feishu');
+    }
     d.tx(() => {
-      for (const k of ['backend', 'model', 'classify', 'archive_after_days', 'auto_rework_rounds', 'role_defaults']) {
+      for (const k of keys) {
         d.run(
           'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value',
           [k, JSON.stringify(next[k])]
@@ -4525,8 +4690,15 @@ export function createCore(dataDir) {
       .replace(/[\\/:*?"<>|]/g, '_')
       .replace(/^[.]+/, '')
       .slice(-80);
-    const name = Date.now().toString(36) + '_' + (safe || 'file');
-    fs.writeFileSync(path.join(filesDir, name), buf);
+    const prefix = Date.now().toString(36) + '_';
+    let name = prefix + (safe || 'file');
+    try {
+      fs.writeFileSync(path.join(filesDir, name), buf, { flag: 'wx' });
+    } catch (e) {
+      if (e.code !== 'EEXIST') throw e;
+      name = prefix + crypto.randomBytes(6).toString('hex') + '_' + (safe || 'file');
+      fs.writeFileSync(path.join(filesDir, name), buf, { flag: 'wx' });
+    }
     return { path: path.join(filesDir, name), name, original: safe, size: buf.length };
   }
 
@@ -4554,7 +4726,7 @@ export function createCore(dataDir) {
     dataFile: dbFile,   // 兼容旧调用方的命名，指向的已经是 .db
     imagesDir, filesDir, settingsFile,
     conn, init, close,
-    onTurnFinished, countOpenTurns,
+    onTurnFinished, countOpenTurns, onTaskActivity, emitTaskActivity,
     add, getTask, patch, move, remove, list, state, count, revision, archiveStale,
     linkTasks, unlinkTasks, deleteLink, listLinks, linksOf,
     blockedBy, reachable,
@@ -4589,6 +4761,9 @@ export function createCore(dataDir) {
     listProjects, getProject, addProject, updateProject, deleteProject, findProject, ensureProject,
     reorderProjects,
     loadSettings, saveSettings, resolveRoleDefaults,
+    getFeishuBinding, listFeishuBindings, saveFeishuBinding, removeFeishuBinding,
+    getFeishuThread, bindFeishuThread, listFeishuThreads,
+    claimFeishuEvent, setFeishuEventTask, releaseFeishuEvent, pruneFeishuEvents,
     exportAll, backupTo, backupBundle,
     saveImage, imagePath, saveFile, filePath
   };

@@ -20,7 +20,7 @@ import { spawn } from 'node:child_process';
 const RELOAD_TAG = new URL(import.meta.url).search || '';
 const loadLocal = (rel) => import(pathToFileURL(path.join(path.dirname(fileURLToPath(import.meta.url)), rel)).href + RELOAD_TAG);
 
-const { createCore, AGENT_ROLES } = await loadLocal('core.mjs');
+const { createCore, AGENT_ROLES, publicFeishuSettings } = await loadLocal('core.mjs');
 const { createAgentRunner } = await loadLocal('agent.mjs');
 const { createClassifier } = await loadLocal('classify.mjs');
 const { listRoots, listDir } = await loadLocal('browse.mjs');
@@ -34,6 +34,7 @@ const { createTurnSummarizer } = await loadLocal('summary.mjs');
 const { listModels } = await loadLocal('models.mjs');
 const { runProjectTest } = await loadLocal('project-tests.mjs');
 const { createAutopilot } = await loadLocal('autopilot.mjs');
+const { createFeishuBridge } = await loadLocal('feishu-bridge.mjs');
 const { startReview, decideReview, reviewReadiness, setReviewAcceptance } = await loadLocal('review.mjs');
 const {
   parseCollaborationProtocol, buildMaterialPreview, buildCollaborationTimeline,
@@ -61,6 +62,7 @@ export const FALLBACK_PORTS = [46002, 46003, 46004, 46005];
 
 const WATCH_FILES = [
   'core.mjs', 'storage.mjs', 'server.mjs', 'board.html', 'classify.mjs', 'chat.mjs', 'brief.mjs', 'backend.mjs',
+  'feishu-bridge.mjs', 'feishu-transport.mjs',
   'verification.mjs', 'readonly-analysis.mjs', 'readonly-workspace.mjs', 'opencode-agent.mjs',
   'agent.mjs', 'workspace-version.mjs', 'project-tests.mjs', 'review.mjs', 'backup.mjs',
   'models.mjs', 'autopilot.mjs'
@@ -365,6 +367,9 @@ export function createClassifyQueue(core, opts = {}) {
       patch.needs_project = !projectId && (!t.project_id || t.project === '默认');
 
       const updated = core.patch(id, patch);
+      if (updated && !updated.dev_ready && updated.dev_gaps.length) {
+        core.emitTaskActivity({ type: 'classifyDone', taskId: id });
+      }
       onDone(updated);
       return updated;
     } catch (e) {
@@ -593,6 +598,223 @@ function handoffDeliveryFor(turn) {
   return { status: 'failed', receipt };
 }
 
+export function createTaskServices(core, { queue, runner, autopilot, chatFactory = createChat, ...opts }) {
+  const response = (status, body) => ({ status, body });
+
+  async function replyToTask(b, { source, projectId, isActive = () => true } = {}) {
+    if (!queue) return response(400, { error: '模型未启用' });
+    const t = core.getTask(b.taskId);
+    if (!t) return response(404, { error: '任务不存在' });
+
+    const userText = String(b.text || '').trim();
+    // 附件形状跟 /api/tasks 一致（上传完的 {path,url,name} / {path,name,original,size}）
+    const images = Array.isArray(b.images) ? b.images.filter(Boolean) : [];
+    const files = Array.isArray(b.files) ? b.files.filter(Boolean) : [];
+    // 纯文件、纯图片没有文字也要能发。三者全空才算「什么都没说」。
+    if (!userText && !images.length && !files.length) {
+      return response(400, { error: '说点什么，或者贴张图/加个文件' });
+    }
+
+    // 先取旧对话当上下文（不含这条新消息，和改造前一致），再写库
+    const thread = core.listMessages(t.id);
+
+    // 先把用户这句存进去，再调模型
+    core.pushMessage(t.id, {
+      role: 'user',
+      text: userText,
+      attachments: { images, files },
+      source
+    });
+
+    const chat = chatFactory({
+      ...opts,
+      imagesDir: core.imagesDir,
+      filesDir: core.filesDir,
+      mode: core.loadSettings().backend,
+      model: core.loadSettings().model
+    });
+
+    let result;
+    try {
+      result = await chat.reply({
+        task: t,
+        thread,
+        userText,
+        images,
+        files,
+        projects: core.listProjects().filter(project => !projectId || project.id === projectId),
+        verification: currentVerificationFor(core, t).valid || null
+      });
+    } catch (e) {
+      if (!isActive()) return response(409, { error: '飞书连接已关闭' });
+      // CLI 通道不支持图片时 backend 直接抛错 —— 原样显示给用户，
+      // 不要在这里吞掉改写成「调用失败」，否则用户不知道该换通道。
+      const msg = core.pushMessage(t.id, {
+        role: 'assistant',
+        text: '模型调用失败：' + String(e.message || e).slice(0, 200)
+      });
+      return response(200, { reply: msg.text, patch: {}, failed: true });
+    }
+
+    if (!isActive()) return response(409, { error: '飞书连接已关闭' });
+
+    // 应用补丁（模型说要改的字段）
+    if (result.patch && Object.keys(result.patch).length) {
+      const patch = { ...result.patch };
+      // 项目名要对回 id
+      if (projectId) {
+        delete patch.project;
+        delete patch.project_id;
+      } else if (patch.project) {
+        const hit = core.findProject(patch.project);
+        if (hit) { patch.project_id = hit.id; patch.project = hit.name; }
+      }
+      patch.needs_project = false;
+      try { core.patch(t.id, patch); } catch { /* 字段非法就跳过 */ }
+    }
+    // 模型判断哪些澄清点已经消除：只更新缺口，不替用户放行 dev_ready。
+    if (Array.isArray(result.gaps)) {
+      try { core.patch(t.id, { dev_gaps: result.gaps }); } catch { /* 跳过 */ }
+    }
+
+    const msg = core.pushMessage(t.id, {
+      role: 'assistant',
+      text: result.reply,
+      patch: result.patch
+    });
+
+    return response(200, {
+      reply: result.reply,
+      patch: result.patch,
+      clarify_points: result.clarify || [],
+      dev_gaps: core.getTask(t.id).dev_gaps,
+      message: msg,
+      task: core.getTask(t.id)
+    });
+  }
+
+  function resolveDecision(id, b, expected) {
+    const d = core.getDecision(id);
+    if (!d) return response(404, { error: '决策不存在' });
+    const task = core.getTask(d.task_id);
+    if (!task) return response(404, { error: '任务不存在' });
+    const project = task.project_id ? core.getProject(task.project_id) : core.findProject(task.project);
+    const currentHash = project ? requirementHash(task, project, {
+      filesDir: core.filesDir, imagesDir: core.imagesDir
+    }) : '';
+    if (expected) {
+      const contextVersion = core.getTaskContext(task.id)?.version || 0;
+      const outdatedCard = expected.contextVersion !== contextVersion || expected.requirementVersion !== currentHash;
+      const outdatedDecision = d.context_version !== contextVersion
+        || (currentHash && d.requirement_hash && d.requirement_hash !== currentHash);
+      // 过期决策照常由 core 拒绝并收口。单张旧卡无需作废当前仍有效的决策。
+      if (outdatedCard && !outdatedDecision) {
+        return response(409, { error: '卡片依据已变化，请在 Cabinet 中核对。', decision: d });
+      }
+    }
+    let result;
+    try {
+      result = core.confirmDecision(id, {
+        optionId: b.optionId, note: b.note || '',
+        requirementHash: currentHash,
+        targetSessionId: b.targetSessionId
+      });
+    } catch (e) {
+      if (e.code === 'ECONFLICT') {
+        const cur = core.getDecision(id);
+        if (cur && !['resolved', 'superseded', 'cancelled'].includes(cur.status)) {
+          try { core.transitionDecision(id, 'supersede', e.message); } catch { /* 已结束 */ }
+        }
+        return response(409, { error: e.message, decision: core.getDecision(id) });
+      }
+      if (e.code === 'EUNCERTAIN') {
+        return response(409, {
+          error: e.message, decision: d, handoff: e.handoff || null
+        });
+      }
+      return response(400, { error: e.message, decision: core.getDecision(id) });
+    }
+    let handoff = result.handoff;
+    if (handoff && handoff.status === 'delivered') {
+      return response(200, { decision: result.decision, handoff, queued: false });
+    }
+    if (handoff && ['sending', 'unknown'].includes(handoff.status)) {
+      return response(409, {
+        error: '续办投递状态不确定，不能重复发送；请人工核对目标 Session',
+        decision: result.decision, handoff
+      });
+    }
+    if (!handoff) {
+      return response(200, { decision: result.decision, handoff: null, queued: false });
+    }
+    if (!core.claimHandoff(handoff.id)) {
+      return response(409, {
+        error: '续办正在发送或状态不确定，不能重复发送',
+        decision: result.decision, handoff: core.getHandoff(handoff.id)
+      });
+    }
+    const target = core.getSession(String(result.decision.target_session_id || ''));
+    if (!target) {
+      core.releaseHandoff(handoff.id);
+      return response(409, {
+        error: '决策创建时的目标 Session 已不存在，待发送记录已保留',
+        decision: result.decision, handoff: core.getHandoff(handoff.id)
+      });
+    }
+    try {
+      const started = runner.start({ sessionId: target.id, text: handoff.body, raw: true });
+      core.updateHandoff(handoff.id, { turnId: started.turn.id });
+      Promise.resolve(started.done).then((turn) => {
+        const delivery = handoffDeliveryFor(turn);
+        core.updateHandoff(handoff.id, {
+          status: delivery.status,
+          externalRef: turn && turn.external_ref || null,
+          receipt: delivery.receipt,
+          deliveredAt: delivery.status === 'delivered' ? new Date().toISOString() : null
+        });
+      }).catch((e) => core.updateHandoff(handoff.id, {
+        status: 'unknown', error: String(e.message || e).slice(0, 2000)
+      }));
+      return response(202, {
+        decision: core.getDecision(id), handoff: core.getHandoff(handoff.id), queued: true
+      });
+    } catch (e) {
+      // 决策、共识和待发送记录已经原子落盘；只回收尚未创建 Turn 的抢占，
+      // 让用户可以对同一决策重试，而不是重新建卡。
+      core.releaseHandoff(handoff.id);
+      return response(502, {
+        error: '已确认并记录待发送，但启动目标 Session 失败，可重试同一决策',
+        detail: String(e.message || e).slice(0, 2000),
+        decision: core.getDecision(id), handoff: core.getHandoff(handoff.id)
+      });
+    }
+  }
+
+  function sendToSession(session, text) {
+    const sessionId = session.id;
+    if (core.openTurn(sessionId)) {
+      throw new HttpError(409, '这个会话还有一轮没结束');
+    }
+    if (autopilot?.busy(session.task_id)) throw new HttpError(409, '请等待当前自动接力完成，或先停止');
+    let started;
+    try {
+      if (!runner) throw new HttpError(400, 'Agent 未启用');
+      started = runner.start({ sessionId, text });
+    } catch (e) {
+      // 检查与插入之间有窗口：startTurn 的部分唯一索引才是最后一道闸，
+      // 这里把数据库错误翻成 409，别让前端看到「UNIQUE constraint」。
+      if (/还有一轮|工作区已有一轮/.test(String(e.message || ''))) throw new HttpError(409, e.message);
+      throw e;
+    }
+    started.done.catch((e) => {
+      console.warn('[task-inbox] Agent Turn 收尾失败：' + e.message);
+    });
+    return started.turn;
+  }
+
+  return { replyToTask, resolveDecision, sendToSession };
+}
+
 export function createHandler(core, opts = {}) {
   const webDir = opts.webDir || HERE;
   const queue = opts.queue || null;
@@ -600,6 +822,8 @@ export function createHandler(core, opts = {}) {
   const summarizer = opts.summarizer || null;
   const runner = opts.runner || null;
   const autopilot = opts.autopilot || null;
+  const services = opts.services || createTaskServices(core, opts);
+  const feishuBridge = opts.feishuBridge;
   const authToken = opts.authToken || '';
   let listenPort = Number(opts.port) || 0;
   const BROWSER_COOKIE = 'cabinet_sid';
@@ -812,13 +1036,49 @@ export function createHandler(core, opts = {}) {
         });
       }
       if (p === '/api/settings' && req.method === 'GET') {
-        return json(res, 200, core.loadSettings());
+        const settings = core.loadSettings();
+        return json(res, 200, { ...settings, feishu: publicFeishuSettings(settings.feishu) });
       }
       if (p === '/api/settings' && (req.method === 'POST' || req.method === 'PUT')) {
         const b = await readBody(req);
         const next = core.saveSettings(b);
         if (queue) queue.resetClassifier();     // 立刻生效，不用重启
-        return json(res, 200, next);
+        if (Object.hasOwn(b, 'feishu')) feishuBridge?.reload();
+        return json(res, 200, { ...next, feishu: publicFeishuSettings(next.feishu) });
+      }
+      if (p === '/api/feishu/status' && req.method === 'GET') {
+        return json(res, 200, feishuBridge?.status() || {
+          state: 'disabled', bindings: core.listFeishuBindings().filter(binding => binding.chat_mode !== 'p2p'),
+          ...publicFeishuSettings(core.loadSettings().feishu)
+        });
+      }
+      if (p === '/api/feishu/test' && req.method === 'POST' && feishuBridge) {
+        return json(res, 200, { bot: await feishuBridge.testConnection(await readBody(req)) });
+      }
+      if (p === '/api/feishu/chats' && req.method === 'GET' && feishuBridge) {
+        return json(res, 200, { chats: await feishuBridge.listChats() });
+      }
+      const feishuBinding = p.match(/^\/api\/feishu\/bindings\/([^/]+)$/);
+      if (feishuBinding) {
+        const chatId = decodeURIComponent(feishuBinding[1]);
+        if (core.getFeishuBinding(chatId)?.role === 'personal') {
+          return json(res, 400, { error: '私聊无需绑定' });
+        }
+        if (req.method === 'PUT') {
+          const body = await readBody(req);
+          if (!['project', 'admin', 'ignored'].includes(body.role)) {
+            return json(res, 400, { error: '未知群角色' });
+          }
+          try {
+            return json(res, 200, { binding: core.saveFeishuBinding(chatId, body) });
+          } catch (e) {
+            if (e.code === 'ECONFLICT') return json(res, 409, { error: e.message });
+            throw e;
+          }
+        }
+        if (req.method === 'DELETE') {
+          return json(res, 200, { removed: core.removeFeishuBinding(chatId) });
+        }
       }
       // 可用模型清单：按通道探测并缓存 5 分钟，?refresh=1 强制重探
       if (p === '/api/models' && req.method === 'GET') {
@@ -1175,23 +1435,7 @@ export function createHandler(core, opts = {}) {
           const b = await readBody(req);
           const text = String(b.text || '').trim();
           if (!text) return json(res, 400, { error: '说点什么再发送' });
-          if (core.openTurn(sessionId)) {
-            throw new HttpError(409, '这个会话还有一轮没结束');
-          }
-          if (autopilot?.busy(session.task_id)) throw new HttpError(409, '请等待当前自动接力完成，或先停止');
-          let started;
-          try {
-            started = needRunner().start({ sessionId, text });
-          } catch (e) {
-            // 检查与插入之间有窗口：startTurn 的部分唯一索引才是最后一道闸，
-            // 这里把数据库错误翻成 409，别让前端看到「UNIQUE constraint」。
-            if (/还有一轮|工作区已有一轮/.test(String(e.message || ''))) throw new HttpError(409, e.message);
-            throw e;
-          }
-          started.done.catch((e) => {
-            console.warn('[task-inbox] Agent Turn 收尾失败：' + e.message);
-          });
-          return json(res, 202, { turn: started.turn });
+          return json(res, 202, { turn: services.sendToSession(session, text) });
         }
       }
 
@@ -1503,88 +1747,8 @@ export function createHandler(core, opts = {}) {
           }
           if (action === 'resolve' && req.method === 'POST') {
             const b = await readBody(req);
-            const task = core.getTask(d.task_id);
-            if (!task) return json(res, 404, { error: '任务不存在' });
-            const project = task.project_id ? core.getProject(task.project_id) : core.findProject(task.project);
-            const currentHash = project ? requirementHash(task, project, {
-              filesDir: core.filesDir, imagesDir: core.imagesDir
-            }) : '';
-            let result;
-            try {
-              result = core.confirmDecision(id, {
-                optionId: b.optionId, note: b.note || '',
-                requirementHash: currentHash,
-                targetSessionId: b.targetSessionId
-              });
-            } catch (e) {
-              if (e.code === 'ECONFLICT') {
-                const cur = core.getDecision(id);
-                if (cur && !['resolved', 'superseded', 'cancelled'].includes(cur.status)) {
-                  try { core.transitionDecision(id, 'supersede', e.message); } catch { /* 已结束 */ }
-                }
-                return json(res, 409, { error: e.message, decision: core.getDecision(id) });
-              }
-              if (e.code === 'EUNCERTAIN') {
-                return json(res, 409, {
-                  error: e.message, decision: d, handoff: e.handoff || null
-                });
-              }
-              return json(res, 400, { error: e.message, decision: core.getDecision(id) });
-            }
-            let handoff = result.handoff;
-            if (handoff && handoff.status === 'delivered') {
-              return json(res, 200, { decision: result.decision, handoff, queued: false });
-            }
-            if (handoff && ['sending', 'unknown'].includes(handoff.status)) {
-              return json(res, 409, {
-                error: '续办投递状态不确定，不能重复发送；请人工核对目标 Session',
-                decision: result.decision, handoff
-              });
-            }
-            if (!handoff) {
-              return json(res, 200, { decision: result.decision, handoff: null, queued: false });
-            }
-            if (!core.claimHandoff(handoff.id)) {
-              return json(res, 409, {
-                error: '续办正在发送或状态不确定，不能重复发送',
-                decision: result.decision, handoff: core.getHandoff(handoff.id)
-              });
-            }
-            const target = core.getSession(String(result.decision.target_session_id || ''));
-            if (!target) {
-              core.releaseHandoff(handoff.id);
-              return json(res, 409, {
-                error: '决策创建时的目标 Session 已不存在，待发送记录已保留',
-                decision: result.decision, handoff: core.getHandoff(handoff.id)
-              });
-            }
-            try {
-              const started = runner.start({ sessionId: target.id, text: handoff.body, raw: true });
-              core.updateHandoff(handoff.id, { turnId: started.turn.id });
-              Promise.resolve(started.done).then((turn) => {
-                const delivery = handoffDelivery(turn);
-                core.updateHandoff(handoff.id, {
-                  status: delivery.status,
-                  externalRef: turn && turn.external_ref || null,
-                  receipt: delivery.receipt,
-                  deliveredAt: delivery.status === 'delivered' ? new Date().toISOString() : null
-                });
-              }).catch((e) => core.updateHandoff(handoff.id, {
-                status: 'unknown', error: String(e.message || e).slice(0, 2000)
-              }));
-              return json(res, 202, {
-                decision: core.getDecision(id), handoff: core.getHandoff(handoff.id), queued: true
-              });
-            } catch (e) {
-              // 决策、共识和待发送记录已经原子落盘；只回收尚未创建 Turn 的抢占，
-              // 让用户可以对同一决策重试，而不是重新建卡。
-              core.releaseHandoff(handoff.id);
-              return json(res, 502, {
-                error: '已确认并记录待发送，但启动目标 Session 失败，可重试同一决策',
-                detail: String(e.message || e).slice(0, 2000),
-                decision: core.getDecision(id), handoff: core.getHandoff(handoff.id)
-              });
-            }
+            const result = services.resolveDecision(id, b);
+            return json(res, result.status, result.body);
           }
         }
       }
@@ -1983,88 +2147,8 @@ export function createHandler(core, opts = {}) {
       if (p === '/api/chat' && req.method === 'POST') {
         if (!queue) return json(res, 400, { error: '模型未启用' });
         const b = await readBody(req);
-        const t = core.getTask(b.taskId);
-        if (!t) return json(res, 404, { error: '任务不存在' });
-
-        const userText = String(b.text || '').trim();
-        // 附件形状跟 /api/tasks 一致（上传完的 {path,url,name} / {path,name,original,size}）
-        const images = Array.isArray(b.images) ? b.images.filter(Boolean) : [];
-        const files = Array.isArray(b.files) ? b.files.filter(Boolean) : [];
-        // 纯文件、纯图片没有文字也要能发。三者全空才算「什么都没说」。
-        if (!userText && !images.length && !files.length) {
-          return json(res, 400, { error: '说点什么，或者贴张图/加个文件' });
-        }
-
-        // 先取旧对话当上下文（不含这条新消息，和改造前一致），再写库
-        const thread = core.listMessages(t.id);
-
-        // 先把用户这句存进去，再调模型
-        core.pushMessage(t.id, {
-          role: 'user',
-          text: userText,
-          attachments: { images, files }
-        });
-
-        const chat = createChat({
-          ...opts,
-          imagesDir: core.imagesDir,
-          filesDir: core.filesDir,
-          mode: core.loadSettings().backend,
-          model: core.loadSettings().model
-        });
-
-        let result;
-        try {
-          result = await chat.reply({
-            task: t,
-            thread,
-            userText,
-            images,
-            files,
-            projects: core.listProjects(),
-            verification: currentVerification(t).valid || null
-          });
-        } catch (e) {
-          // CLI 通道不支持图片时 backend 直接抛错 —— 原样显示给用户，
-          // 不要在这里吞掉改写成「调用失败」，否则用户不知道该换通道。
-          const msg = core.pushMessage(t.id, {
-            role: 'assistant',
-            text: '模型调用失败：' + String(e.message || e).slice(0, 200)
-          });
-          return json(res, 200, { reply: msg.text, patch: {}, failed: true });
-        }
-
-        // 应用补丁（模型说要改的字段）
-        let updated = t;
-        if (result.patch && Object.keys(result.patch).length) {
-          const patch = { ...result.patch };
-          // 项目名要对回 id
-          if (patch.project) {
-            const hit = core.findProject(patch.project);
-            if (hit) { patch.project_id = hit.id; patch.project = hit.name; }
-          }
-          patch.needs_project = false;
-          try { updated = core.patch(t.id, patch); } catch { /* 字段非法就跳过 */ }
-        }
-        // 模型判断哪些澄清点已经消除：只更新缺口，不替用户放行 dev_ready。
-        if (Array.isArray(result.gaps)) {
-          try { updated = core.patch(t.id, { dev_gaps: result.gaps }); } catch { /* 跳过 */ }
-        }
-
-        const msg = core.pushMessage(t.id, {
-          role: 'assistant',
-          text: result.reply,
-          patch: result.patch
-        });
-
-        return json(res, 200, {
-          reply: result.reply,
-          patch: result.patch,
-          clarify_points: result.clarify || [],
-          dev_gaps: core.getTask(t.id).dev_gaps,
-          message: msg,
-          task: core.getTask(t.id)
-        });
+        const result = await services.replyToTask(b);
+        return json(res, result.status, result.body);
       }
 
       if (p === '/api/chat/clear' && req.method === 'POST') {
@@ -2268,22 +2352,29 @@ export function start(core, opts = {}) {
     try { offAutoReview(); } catch { /* 已解绑 */ }
     return autopilot.close();
   };
-  const handler = createHandler(core, { ...opts, queue, runner, verifyQueue, summarizer, autopilot });
+  const services = createTaskServices(core, { ...opts, queue, runner, autopilot });
+  const feishuBridge = createFeishuBridge({ core, queue, autopilot, services,
+    transportFactory: opts.transportFactory, transport: opts.transport, log: opts.log });
+  const handler = createHandler(core, { ...opts, queue, runner, verifyQueue, summarizer, autopilot, services, feishuBridge });
   const portQueue = opts.ports || [preferred, ...FALLBACK_PORTS.filter((x) => x !== preferred)];
 
   return new Promise((resolve) => {
     const tryNext = (i) => {
-      if (i >= portQueue.length) return resolve(null);
+      if (i >= portQueue.length) { feishuBridge.stop(); return resolve(null); }
       const p = portQueue[i];
       const s = http.createServer((req, res) => { handler(req, res).catch(() => {}); });
       s.once('error', (e) => {
         if (e && e.code === 'EADDRINUSE') return tryNext(i + 1);
+        feishuBridge.stop();
         resolve(null);
       });
       s.listen(p, '127.0.0.1', () => {
-        handler.setPort(p);
+        const port = s.address().port;
+        handler.setPort(port);
+        s.once('close', () => { feishuBridge.stop(); });
+        feishuBridge.reload();
         resolve({
-          server: s, port: p, queue, verifyQueue, runner, summarizer, stopSummary,
+          server: s, port, queue, verifyQueue, runner, summarizer, stopSummary, feishuBridge,
           recoveredTurns, recoveredVerifications, recoveredHandoffs
         });
       });

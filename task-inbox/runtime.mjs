@@ -65,6 +65,7 @@ export async function openRuntime(opts = {}) {
     if (closed) return;
     closed = true;
     try { started?.server.close(); } catch {}
+    try { await started?.feishuBridge?.stop(); } catch {}
     try { started?.stopSummary?.(); } catch {}
     // 先让查证队列停止接新活、取消在途并等事件落盘，再关 Agent/DB。
     // 顺序反了会出现：OpenCode 收尾时写已关闭的库，或者留下孤儿子进程。

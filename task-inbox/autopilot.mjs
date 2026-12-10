@@ -125,6 +125,9 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     if (previous?.stage === stage && previous.text === text && previous.files.join('\0') === files.join('\0')) return;
     live.set(id, { stage, text, files, updated_at: new Date().toISOString() });
     revision++;
+    if (stage !== 'blocked' && previous?.stage !== stage) {
+      core.emitTaskActivity({ type: 'progress', taskId: id, text });
+    }
   }
 
   function clearLive(id) { if (live.delete(id)) revision++; }
@@ -152,7 +155,11 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     const job = { controller, turnId: null, turnIds: new Set(), chain: false, stage: '', label: '' };
     jobs.set(id, job);
     job.done = Promise.resolve().then(() => work(job)).catch(err => {
-      if (!closed && !job.controller.signal.aborted) setLive(id, 'blocked', message(err));
+      if (!closed && !job.controller.signal.aborted) {
+        const text = message(err);
+        setLive(id, 'blocked', text);
+        core.emitTaskActivity({ type: 'blocked', taskId: id, text });
+      }
     }).finally(() => { jobs.delete(id); });
     return job.done;
   }
@@ -314,9 +321,10 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     const relative = 'artifacts/' + turn.id + '.delivery.json';
     fs.mkdirSync(path.join(core.dataDir, 'artifacts'), { recursive: true });
     fs.writeFileSync(path.join(core.dataDir, relative), JSON.stringify(details), 'utf8');
-    core.addArtifact({ taskId: id, sourceKind: 'turn', sourceId: turn.id, kind: 'delivery',
+    const artifact = core.addArtifact({ taskId: id, sourceKind: 'turn', sourceId: turn.id, kind: 'delivery',
       path: relative, mediaType: 'application/json', meta: details });
     clearLive(id);
+    core.emitTaskActivity({ type: 'deliveryRecorded', taskId: id, artifactId: artifact.id, details });
   }
 
   /**
@@ -514,6 +522,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
   }
 
   function createReviewDecisions(taskId, items, evidence, targetSessionId) {
+    const task = core.getTask(taskId);
     const pending = core.listDecisions(taskId, 100);
     const out = [];
     for (const item of items || []) {
@@ -523,7 +532,8 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
       if (existing) { out.push(existing); continue; }
       out.push(core.createDecision({
         taskId, question, options: ensureDecisionOptions(item.options),
-        evidence, recommendation: item.impact || '', targetSessionId
+        evidence, recommendation: item.impact || '', targetSessionId,
+        requirementHash: hash(task, projectFor(task))
       }));
     }
     return out;
@@ -632,6 +642,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     const jobDone = begin(id, async job => {
       job.chain = true;
       const contextVersion = core.getTaskContext(id)?.version || 0;
+      const requirementVersion = hash(task, project);
       let planTurn = picked.turn;
       let round = 0;
       let reviewer = primary;
@@ -721,7 +732,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
           strong_review: !!input.strongReview, history,
           review: lastReview, heterogeneous_warning: reviewer.warning || '',
           skill_fallback: skillFallback,
-          context_version: contextVersion
+          context_version: contextVersion, requirement_hash: requirementVersion
         };
         const artifact = writePlanReview(id, details);
         if (state === 'needs_decision' && lastReview) {
@@ -731,6 +742,9 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
         }
         if (state === 'blocked') setLive(id, 'blocked', note || '方案审阅已停下，待人工裁决');
         else clearLive(id);
+        if (state === 'ready' || state === 'blocked') {
+          core.emitTaskActivity({ type: 'planReviewed', taskId: id, artifactId: artifact.id, details });
+        }
       }
     });
     setLive(id, 'reviewing', '方案审阅准备中');
@@ -891,6 +905,10 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     if (session.role === 'plan' && jobs.has(task.id)) return;
     if (turn.status !== 'completed' || session.role === 'plan' || task.autopilot === false) {
       clearLive(task.id);
+      if (['failed', 'unknown'].includes(turn.status) && task.runtime_state === 'active') {
+        core.emitTaskActivity({ type: 'blocked', taskId: task.id,
+          text: turn.error || (turn.status === 'unknown' ? 'Agent 执行结果待核对' : 'Agent 执行失败') });
+      }
       return;
     }
     if (jobs.has(task.id) || ['paused', 'taken_over'].includes(task.runtime_state)
@@ -1110,7 +1128,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     return { queued: true, done };
   }
 
-  function signOff(id, acknowledgedDeliveryId) {
+  function signOff(id, acknowledgedDeliveryId, note) {
     const task = checkTask(id);
     const sheet = latestDelivery(id, task);
     if (jobs.has(id) || ['developing', 'testing', 'reviewing'].includes(live.get(id)?.stage)
@@ -1129,7 +1147,8 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     if (command && core.getArtifact(sheet.test_id)?.meta?.command !== command) {
       throw new Error('项目测试命令已更新，请重新核对交付');
     }
-    return signOffDelivery(core, sheet.review_id, hasFindings ? '已知悉审阅意见并确认交付单及验收标准' : undefined);
+    const reason = hasFindings ? '已知悉审阅意见并确认交付单及验收标准' : '已确认交付单及验收标准';
+    return signOffDelivery(core, sheet.review_id, note ? reason + ' · ' + note : reason);
   }
 
   function agentProgress({ session, event, files }) {
