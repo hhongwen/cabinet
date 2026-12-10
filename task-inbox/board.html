@@ -77,6 +77,8 @@
   /* 待判断 / 进行中文字。原值 #b06a1f 在白底 4.26、页底 3.83、
      自己的 14% 浅底上 3.59，三处都不过 AA。压到 #96551A 后 5.82/5.22/4.80。 */
   --warn-text:#96551A;
+  /* 会话徽标「执行中」的字色：--doing 是点缀色，压在徽标底上只有 2.83。 */
+  --busy-text:#96551A;
   --danger-text:#a32d2d;    /* 报错文字 */
   --danger-edge:#e0b6aa;    /* 危险按钮描边 */
   --danger-edge-hi:#d99e8b;
@@ -244,7 +246,7 @@ input,select,textarea{font:inherit}
     --hair:#48565F; --line:#71828C; --line-strong:#8799A3; --rail-line:#71828C;
     --accent-text:#FFB099; --accent-text-hi:#FFC0AB; --danger-text:#FFAFA7;
     --orange-soft:#492E28; --orange-soft-hi:#53352C; --orange-soft-edge:#815548; --orange-soft-edge-hi:#AD7361;
-    --ok-text:#98DEC9; --warn-text:#F9CF91; --danger-edge:#815548; --danger-edge-hi:#BC7C71;
+    --ok-text:#98DEC9; --warn-text:#F9CF91; --busy-text:#F9CF91; --danger-edge:#815548; --danger-edge-hi:#BC7C71;
     --banner-bad-bg:#492E28; --banner-bad-ink:#FFC0AB; --banner-bad-edge:#815548;
     --banner-warn-bg:#40351F; --banner-warn-ink:#F9CF91; --banner-warn-edge:#816A3F;
     --draft-ink:#DED2F5; --draft-bg:#3E354B; --draft-edge:#736386;
@@ -592,7 +594,7 @@ h1{
    组件里只写宽高、内边距和字号。新增输入框时直接沿用选择器列表。
    ========================================================================== */
 .dock textarea, .dr-foot textarea,
-.dlg select, .dlg input[type=number], .dlg input[type=text], .dlg input:not([type]), .dlg textarea,
+.dlg select, .dlg input[type=number], .dlg input[type=text], .dlg input[type=password], .dlg input:not([type]), .dlg textarea,
 .rel-dlg input, .rel-dlg select,
 .pick-bar input, .dir-row input, .dr-title-in, .sect-edit, .picker-in, .rel-split,
 .tbl-in {
@@ -614,7 +616,7 @@ h1{
   box-shadow:var(--ctl-inset-shadow),var(--ctl-focus-ring);
 }
 .dock textarea::placeholder, .dr-foot textarea::placeholder,
-.dlg input::placeholder, .rel-dlg input::placeholder {color:var(--text-4)}
+.dlg input::placeholder, .rel-dlg input::placeholder, .combo input::placeholder {color:var(--text-4)}
 
 /* ---------- 筛选条：一个整体工具条，每段都是自定义下拉 ---------- */
 .filters{
@@ -834,18 +836,19 @@ select.sel-fallback{max-width:100%;min-height:36px;color:var(--ink);background:v
   max-height:190px;overflow:auto;padding:3px 0;
 }
 .rel-pick{
-  display:flex;align-items:center;gap:7px;cursor:pointer;
+  display:flex;flex:none;align-items:center;gap:7px;cursor:pointer;
   padding:5px 7px;border-radius:var(--radius-sm);border:1px solid transparent;
   font-size:12px;color:var(--text-1);
   white-space:nowrap;overflow:hidden;
   transition:background .16s, border-color .16s;
 }
+.rel-pick[hidden]{display:none}
 .rel-pick:hover{background:var(--table-bg);border-color:var(--ctl-edge)}
 /* 标题是唯一可伸缩的那一段（.sub 靠右固定），别用 :first-of-type —— 加了
    自绘方块之后第一个 span 就是 .box 了，省略号会落到方块上。 */
 .rel-pick .pick-name{overflow:hidden;text-overflow:ellipsis}
 /* 右侧项目名使用说明文字色。 */
-.rel-pick .sub{margin-left:auto;flex:0 0 auto;font:10px var(--font-mono);color:var(--text-3)}
+.rel-pick .sub{margin-left:auto;flex:none;max-width:45%;overflow:hidden;text-overflow:ellipsis;font:10px var(--font-mono);color:var(--text-3)}
 /* 原生控件的隐藏与 .box 的画法在「复选框 / 单选」那一节，和 .chk 共用一套 ——
    这里不再自己写一遍（写两遍必然改一处忘一处）。 */
 /* 拆分输入：内凹材质走「输入框总则」，这里只写尺寸 */
@@ -893,12 +896,12 @@ select.sel-fallback{max-width:100%;min-height:36px;color:var(--ink);background:v
    10px/padding 1px 2px（浏览器默认），一行字挤在 38px 高的框里。
    所以 label 只给字号，控件各自写自己的尺寸。 */
 .agent-form{display:flex;flex-direction:column;gap:9px}
+.agent-form > div{display:grid;gap:4px}
 .agent-form label{display:flex;flex-direction:column;gap:4px;font-size:10.5px;color:var(--text-3);letter-spacing:.3px}
 /* 36px 是「表单字段」那一档（.sel--field 也是 36px）。
    同一个表单里下拉 36、输入框 32 会被看成"两个控件类型"，不是同一行。 */
-.agent-form input{font:12px var(--font-mono);padding:0 10px;height:36px}
 .agent-dir-row{display:flex;gap:6px;align-items:center}
-.agent-dir-row input{flex:1;min-width:0}
+.agent-dir-row input{flex:1;min-width:0;font:12px var(--font-mono);padding:0 10px;height:36px}
 .agent-dir-row .mini-btn{flex:0 0 auto;height:36px;padding:0 12px;font-size:11.5px}
 /* 被合并的卡：头部一行灰字，说清"为什么改不动"。只读闸门在后端，
    这行只是让人别白点 —— 灰字而不是报错色，它不是错误。 */
@@ -1115,7 +1118,7 @@ select.sel-fallback{max-width:100%;min-height:36px;color:var(--ink);background:v
    颜色只表达「这张卡的会话现在什么状态」，不抢优先级和流程标签的注意力。 */
 .tag.agent{color:var(--text-3);background:var(--neutral-bg);box-shadow:inset 0 0 0 1px var(--ctl-edge);gap:4px}
 .tag.agent::before{content:"";width:5px;height:5px;border-radius:50%;background:currentColor;flex:0 0 auto}
-.tag.agent.busy{color:var(--doing)}
+.tag.agent.busy{color:var(--busy-text)}
 .tag.agent.unknown{color:var(--p1)}
 .tag.agent.unavailable{color:var(--text-4)}
 /* 被合并的卡：整体淡下去、不可拖。它是历史记录 ——
@@ -1389,6 +1392,17 @@ dialog::backdrop{background:rgba(16,23,28,.48)}
 .dlg h2{flex:none;font-size:15px;font-weight:800;margin:0;letter-spacing:-.2px}
 .dlg-content{min-width:0;min-height:0;overflow:auto;overscroll-behavior:contain;padding:3px}
 .rel-dlg--wide,#pickDlg{width:min(520px,calc(100vw - 24px))}
+#cfg{width:min(760px,calc(100vw - 24px))}
+#projDlg,#decDlg{width:min(560px,calc(100vw - 24px))}
+#projForm:has(#p-verify:not(:checked)) #p-verify-model-field{display:none}
+.proj-actions{display:flex;flex-wrap:wrap;gap:8px}
+.proj-actions:first-child{margin-right:auto}
+.cfg-tabs{display:flex;flex:none;flex-wrap:wrap;gap:6px}
+#cfg [role=tabpanel]{overflow-wrap:anywhere}
+#cfg h3{margin:0 0 8px;font-size:12.5px}
+.cfg-card{padding:12px;border:1px solid var(--line);border-radius:var(--radius-md);background:var(--table-bg)}
+.cfg-card .row-inline,#cfg-feishu .row-inline{flex-wrap:wrap}
+#c-role-prompt{margin-top:8px;resize:vertical}
 .dlg .field{margin-bottom:12px}
 /* 字段标题。复选框用的 <label class="chk"> 也是 .field 的直接子元素，
    但它自己是一行正文，不能被这条小号大写字母的规则带走。 */
@@ -1403,11 +1417,14 @@ dialog::backdrop{background:rgba(16,23,28,.48)}
 .dlg .field > select.sel-fallback,
 .dlg .field > input[type=text],
 .dlg .field > input[type=number],
+.dlg .field > input[type=password],
 .dlg .field > input:not([type]),
 .dlg .field > textarea{
   width:100%;font-size:12.5px;padding:8px 10px;
 }
 .dlg .hint{font:10px var(--font-mono);color:var(--text-3);margin-top:5px;line-height:1.6}
+#f-chats summary,#f-status,#f-test-result,#p-feishu-binding{overflow-wrap:anywhere}
+#f-chats [hidden]{display:none}
 .dlg-error{margin:0;color:var(--danger-text);font-size:12px;line-height:1.5;overflow-wrap:anywhere}
 .dlg-error:empty{display:none}
 .dlg .dlg-foot{display:flex;flex:none;flex-wrap:wrap;gap:8px;justify-content:flex-end;margin:4px 0 0}
@@ -1699,11 +1716,29 @@ body.col-resizing .drawer{transition:none}
 .cap-list{display:flex;flex-direction:column;gap:5px}.cap-row{font-size:11.5px;line-height:1.55;color:var(--text-2)}
 .cap-sub{font:10.5px var(--font-mono);color:var(--text-3);word-break:break-all}
 .row-inline{display:flex;align-items:center;gap:8px;margin-top:6px}
-.role-defaults{display:flex;flex-direction:column;gap:6px}
-.role-default-row{display:grid;grid-template-columns:62px 104px 1fr;gap:6px;align-items:center}
-.role-default-row > span{font-size:11.5px;color:var(--text-2)}
-.role-default-extra{grid-column:1/-1;display:grid;grid-template-columns:84px 1fr;gap:6px;align-items:center}
-.role-default-extra input{min-width:0}
+.role-default-line{
+  display:grid;grid-template-columns:96px 88px minmax(0,1fr) 88px 156px;
+  gap:8px;align-items:center;padding:8px;
+}
+.role-default-head{background:var(--table-head);border-radius:var(--radius-sm);font-size:11.5px;color:var(--text-2)}
+.role-default-row{border-bottom:1px solid var(--line)}
+.role-default-row > span{font-size:11.5px;color:var(--text-2);white-space:nowrap}
+.role-default-row input,.role-default-row select{width:100%;min-width:0;height:32px;font-size:11.5px}
+.role-default-row input[data-role-skill]{padding:0 8px}
+.role-default-row .sel-btn{width:100%}
+.cfg-label{display:none}
+.cfg-role-more{margin-top:12px}
+.cfg-role-more > summary{margin-bottom:8px}
+@media (width < 640px){
+  .role-default-head{display:none}
+  .role-default-row{
+    grid-template-columns:96px minmax(0,1fr) minmax(0,1.6fr);align-items:end;margin-bottom:8px;
+    border:1px solid var(--line);border-radius:var(--radius-md);
+  }
+  .role-default-row > span{align-self:center}
+  .role-default-row > div:last-child{grid-column:2/-1}
+  .cfg-label{display:block;margin-bottom:4px;font-size:10.5px;color:var(--text-3)}
+}
 .dec-list{display:flex;flex-direction:column;gap:8px}
 .dec-row{padding:8px;border:1px solid var(--line);border-radius:var(--radius-sm);background:var(--silver-00)}
 .dec-q{font-size:12px;line-height:1.55;color:var(--text-1)}
@@ -1738,11 +1773,11 @@ body.col-resizing .drawer{transition:none}
 .dm.me .atts a{color:var(--on-dark);background:rgba(255,255,255,.14);border-color:rgba(255,255,255,.28)}
 #drDelete{color:var(--text-3);font-size:11px;padding:3px 8px}
 #drDelete:hover{color:var(--danger-text);border-color:var(--danger-edge);background:var(--banner-bad-bg)}
-.dr-meta{display:flex;gap:4px;flex-wrap:wrap;margin-top:7px}
+.dr-meta{margin-top:7px}
 .dr-fields{
-  display:flex;gap:6px;flex-wrap:wrap;padding:10px 16px;
-  border-bottom:1px solid rgba(120,136,142,.18);
+  display:flex;gap:6px;flex-wrap:wrap;align-items:center;
 }
+.dr-fields .dr-lock{flex-basis:100%;margin-top:0}
 /* 抽屉里的快捷下拉：走行内档，比弹窗里的更紧凑一点 */
 .dr-fields .sel--inline .sel-btn{height:27px;font-size:11px;border-radius:var(--radius-sm)}
 .dr-fields .sel--inline .sel-btn .lbl{max-width:120px}
@@ -1764,11 +1799,9 @@ body.col-resizing .drawer{transition:none}
   flex:1;min-height:0;overflow:auto;padding:13px 16px;
   display:flex;flex-direction:column;gap:8px;
 }
-/* Agent 页的顶部只是标题 + 「挂一个」，不是折叠区，别给可点的错觉 */
+/* 会话列表的标题栏不折叠。 */
 .dr-agents-top .sect-h{cursor:default}
-.agent-quick{display:grid;grid-template-columns:92px 1fr auto;gap:6px;align-items:center}
-.agent-quick-model{height:32px;font:11.5px var(--font-mono);padding:0 9px;width:100%}
-.agent-quick > .sel-menu{min-width:0}
+.agent-quick{display:grid;grid-template-columns:92px minmax(0,1fr) auto;gap:6px;align-items:center}
 /* 讨论行固定在需求内容与聊天面板之间：聊天展开后仍能点回去收起 */
 .dr-detail{
   flex:1;min-height:0;overflow:auto;
@@ -1782,6 +1815,7 @@ body.col-resizing .drawer{transition:none}
    实测：946px 的需求只剩 281px 可见，剩下的静默消失。 */
 .dr-detail > *{flex:0 0 auto}
 .dr-sections,.dr-overview{display:grid;gap:12px}
+.sect-group-h{margin:4px 0 0;font-size:12px;color:var(--text-3)}
 .drawer [hidden]{display:none!important}
 .dr-overview h3{margin:0;font-size:14.5px}
 .dr-overview p{margin:0;overflow-wrap:anywhere}
@@ -1803,11 +1837,20 @@ body.col-resizing .drawer{transition:none}
 .flow-questions{border:0;margin:0;padding:0;min-width:0}
 .flow-questions legend{padding:0;margin-bottom:5px;font-size:12.5px;color:var(--text-1)}
 .flow-options,.flow-actions{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.flow-adv,.flow-detail > .flow-options{border-top:1px solid var(--hair);padding-top:8px}
+.flow-adv > summary{cursor:pointer;font-size:12.5px;color:var(--text-2)}
+.flow-adv[open] > summary{margin-bottom:8px}
+.flow-adv .flow-options + .flow-options{margin-top:6px}
+.flow-model{display:flex;align-items:center;gap:6px;min-width:0;max-width:100%;font-size:12px;color:var(--text-2)}
+.flow-model label{flex:none}
+.flow-model .sel,.flow-model .sel-btn{min-width:0;flex:0 1 auto}
+.flow-model .sel-btn .lbl{max-width:180px}
+.flow-model .sel-fallback{min-width:0}
 .flow-option{display:inline-flex;gap:5px;align-items:center;border:1px solid var(--hair);
   border-radius:999px;padding:4px 8px;cursor:pointer;font-size:12px}
 .flow-option:has(input:checked){border-color:var(--text-2);background:var(--orange-soft)}
 .flow-option input,.flow-check input{accent-color:var(--orange-cta);margin:0}
-.flow-input,.flow-model{max-width:100%;border:1px solid var(--hair);border-radius:var(--radius-sm);
+.flow-input{max-width:100%;border:1px solid var(--hair);border-radius:var(--radius-sm);
   padding:6px 8px;background:var(--glass-strong-a);color:var(--text-1);font:inherit;font-size:12px}
 .flow-custom{display:block;margin-top:6px;width:100%}
 #fastGo[hidden],#drAutopilotToggle[hidden],#drDocTabs [hidden],.flow-custom[hidden]{display:none}
@@ -2025,14 +2068,16 @@ body.solo #collapseBtn{display:none}
   .dock .go,.sect-toggle,.dr-cta button,.dr-row button,.rail-toggle{
     min-height:44px
   }
-  .icon-btn,.dlg button{min-width:44px}
+  .icon-btn,.dlg button,.rail-toggle{min-width:44px}
+  .agent-form .combo-toggle{min-width:0;min-height:0}
   .chk,.rel-pick{align-items:center}
 }
-/* 系统减少动效设置 */
+/* 系统减少动效设置：位移、缩放和抽屉滑动全部关掉。
+   颜色与阴影的淡入淡出不产生位移，保留。 */
 @media (prefers-reduced-motion: reduce) {
-  .card,.card:hover,.card:active,.rail-toggle,.icon-btn,.filters select,
-  .app,.dock textarea,.sel-menu,.sel-btn .carw,.drawer,.dr-more-menu,
-  .drawer .sect-h .arw,.drawer .doc-tab,.drawer .mini-btn{transition:none!important}
+  .app,.drawer,.dr-grip::before,.dr-split::before,.nav-link::before,
+  .sel-menu,.sel-btn .carw,.combo .combo-toggle svg,.sect-h .arw,.toast,
+  .card,.card:hover,.card:active,.chk .box::after,.rel-pick .box::after{transition:none!important}
   .card:hover{transform:none}
   .sel.open .sel-menu{transform:none}
 }
@@ -2242,78 +2287,169 @@ body.solo #collapseBtn{display:none}
 <dialog id="cfg" aria-labelledby="cfgTitle">
   <form class="dlg" id="cfgForm" method="dialog">
     <h2 id="cfgTitle">设置</h2>
+    <div class="cfg-tabs" role="tablist" aria-label="设置分类">
+      <button type="button" class="doc-tab on" role="tab" data-cfg-tab="general" id="cfg-tab-general" aria-controls="cfg-general" aria-selected="true" autofocus>常规与模型</button>
+      <button type="button" class="doc-tab" role="tab" data-cfg-tab="roles" id="cfg-tab-roles" aria-controls="cfg-roles" aria-selected="false" tabindex="-1">角色与 Prompt</button>
+      <button type="button" class="doc-tab" role="tab" data-cfg-tab="feishu" id="cfg-tab-feishu" aria-controls="cfg-feishu" aria-selected="false" tabindex="-1">飞书接入</button>
+      <button type="button" class="doc-tab" role="tab" data-cfg-tab="projects" id="cfg-tab-projects" aria-controls="cfg-projects" aria-selected="false" tabindex="-1">项目管理</button>
+    </div>
     <div class="dlg-content">
-      <div class="field">
-        <label for="c-backend">模型通道</label>
-        <select id="c-backend" class="sel-native" data-sel="field">
-          <option value="auto">自动（magpie → cli）</option>
-          <option value="magpie">magpie 网关</option>
-          <option value="opencode">opencode CLI</option>
-          <option value="codex">codex CLI</option>
-        </select>
-        <div class="hint" id="backendHint"></div>
-      </div>
-
-      <div class="field">
-        <label for="c-model">模型</label>
-        <div class="combo" id="modelCombo">
-          <input id="c-model" placeholder="auto/deepseek-v4.1-flash" autocomplete="off" spellcheck="false"
-                 role="combobox" aria-expanded="false" aria-controls="modelMenu">
-          <button type="button" class="combo-toggle" id="modelToggle" aria-label="展开模型清单">
-            <svg viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2.6 4.6L6 8l3.4-3.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-          </button>
-          <div class="sel-menu" role="listbox" id="modelMenu"></div>
+      <section id="cfg-general" role="tabpanel" aria-labelledby="cfg-tab-general">
+        <div class="field">
+          <label for="c-backend">模型通道</label>
+          <select id="c-backend" class="sel-native" data-sel="field">
+            <option value="auto">自动（magpie → cli）</option>
+            <option value="magpie">magpie 网关</option>
+            <option value="opencode">opencode CLI</option>
+            <option value="codex">codex CLI</option>
+          </select>
+          <div class="hint" id="backendHint"></div>
         </div>
-        <div class="hint" id="modelHint"></div>
-      </div>
 
-      <div class="field">
-        <label>角色默认模型（新会话没手选时用）</label>
-        <div class="role-defaults" id="roleDefaults"></div>
-        <div class="hint">优先级：本次启动手选 &gt; 项目默认 &gt; 这里 &gt; CLI 默认。留空即不指定。</div>
-      </div>
+        <div class="field">
+          <label for="c-model">模型</label>
+          <div class="combo" id="modelCombo">
+            <input id="c-model" placeholder="auto/deepseek-v4.1-flash" autocomplete="off" spellcheck="false"
+                   role="combobox" aria-expanded="false" aria-controls="modelMenu">
+            <button type="button" class="combo-toggle" id="modelToggle" aria-label="展开模型清单">
+              <svg viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2.6 4.6L6 8l3.4-3.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+            <div class="sel-menu" role="listbox" id="modelMenu"></div>
+          </div>
+          <div class="hint" id="modelHint"></div>
+        </div>
 
-      <div class="field">
-        <label for="c-rework-rounds">自动互搏轮数（0–3）</label>
-        <select id="c-rework-rounds" class="sel-native" data-sel="field">
-          <option value="0">0 · 关闭自动打回</option>
-          <option value="1">1 轮</option>
-          <option value="2">2 轮（默认）</option>
-          <option value="3">3 轮</option>
-        </select>
-        <div class="hint">方案审阅与开发/实现审阅默认最多自动往返 2 轮；0 = 只由人点击退回。</div>
-      </div>
+        <div class="field">
+          <label class="chk">
+            <input type="checkbox" id="c-classify">
+            <span class="box" aria-hidden="true"></span>
+            <span class="chk-text">收下时自动判断类型和优先级</span>
+          </label>
+        </div>
+        <div class="field">
+          <label for="c-rework-rounds">自动互搏轮数（0–3）</label>
+          <select id="c-rework-rounds" class="sel-native" data-sel="field">
+            <option value="0">0 · 关闭自动打回</option>
+            <option value="1">1 轮</option>
+            <option value="2">2 轮（默认）</option>
+            <option value="3">3 轮</option>
+          </select>
+          <div class="hint">方案审阅与开发/实现审阅默认最多自动往返 2 轮；0 = 只由人点击退回。</div>
+        </div>
 
-      <div class="field">
-        <label for="c-role">角色 Prompt（版本化）</label>
-        <select id="c-role" class="sel-native" data-sel="field"></select>
-        <textarea id="c-role-prompt" aria-label="角色职责说明" rows="4" placeholder="角色职责、输入、交付和禁止事项"></textarea>
-        <div class="row-inline"><button type="button" class="mini" id="c-role-save">保存新版本</button>
-          <span class="hint" id="c-role-hint"></span></div>
-      </div>
+        <div class="cfg-card">
+          <h3>Agent 能力登记（只读诊断）</h3>
+          <div id="c-capabilities" class="cap-list"></div>
+        </div>
+      </section>
+      <section id="cfg-roles" role="tabpanel" aria-labelledby="cfg-tab-roles" hidden>
+        <div class="field">
+          <h3>角色默认模型</h3>
+          <p class="hint">优先级：本次启动手选 &gt; 项目默认 &gt; 这里 &gt; CLI 默认。留空即不指定。</p>
+          <div id="roleDefaults">
+            <h3>核心角色</h3>
+            <div id="cfg-role-core"></div>
+            <details class="cfg-role-more">
+              <summary></summary>
+              <div id="cfg-role-advanced"></div>
+            </details>
+          </div>
+        </div>
+        <div class="field cfg-card">
+          <h3>角色 Prompt（版本化）</h3>
+          <p class="hint">独立保存为新版本，无需点击底部保存。</p>
+          <label for="c-role">角色</label>
+          <select id="c-role" class="sel-native" data-sel="field"></select>
+          <textarea id="c-role-prompt" aria-label="角色职责说明" rows="4" placeholder="角色职责、输入、交付和禁止事项"></textarea>
+          <div class="row-inline"><button type="button" class="mini" id="c-role-save">保存新版本</button>
+            <span class="hint" id="c-role-hint"></span></div>
+        </div>
+      </section>
 
-      <div class="field">
-        <label>Agent 能力登记</label>
-        <div id="c-capabilities" class="cap-list"></div>
-      </div>
+      <section id="cfg-feishu" role="tabpanel" aria-labelledby="cfg-tab-feishu" hidden>
+        <div class="field">
+          <label class="chk">
+            <input type="checkbox" id="f-enabled">
+            <span class="box" aria-hidden="true"></span>
+            <span class="chk-text">启用飞书机器人</span>
+          </label>
+          <div class="hint" id="f-status" role="status"></div>
+        </div>
+        <div class="field">
+          <label for="f-app-id">App ID</label>
+          <input id="f-app-id" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="field">
+          <label for="f-app-secret">App Secret</label>
+          <input id="f-app-secret" type="password" autocomplete="new-password">
+        </div>
+        <div class="field">
+          <label for="f-domain">服务域名</label>
+          <select id="f-domain" class="sel-native" data-sel="field">
+            <option value="feishu">飞书</option>
+            <option value="lark">Lark</option>
+          </select>
+          <div class="row-inline">
+            <button type="button" id="f-test">测试连接</button>
+            <span class="hint" id="f-test-result" role="status"></span>
+          </div>
+        </div>
+        <details class="field">
+          <summary>开放平台权限清单</summary>
+          <ol class="hint">
+            <li>创建企业自建应用，启用机器人，复制 App ID 和 App Secret。</li>
+            <li>申请应用权限 <code>im:message</code>、<code>im:message:send_as_bot</code>、
+              <code>im:message.p2p_msg:readonly</code>、<code>im:message.group_at_msg:readonly</code>、
+              <code>im:resource</code>、<code>im:chat:readonly</code>。使用话题内免 @ 或全部消息时，再申请 <code>im:message.group_msg</code>。</li>
+            <li>事件订阅选择长连接，加入 <code>im.message.receive_v1</code>。回调配置也选长连接，加入 <code>card.action.trigger</code>。</li>
+            <li>发布应用版本，把机器人加入要绑定的群。</li>
+          </ol>
+        </details>
+        <div class="field">
+          <label class="chk">
+            <input type="checkbox" id="f-dm">
+            <span class="box" aria-hidden="true"></span>
+            <span class="chk-text">接收私聊消息</span>
+          </label>
+        </div>
+        <div class="field">
+          <label for="f-level">推送级别</label>
+          <select id="f-level" class="sel-native" data-sel="field">
+            <option value="action">仅需人介入</option>
+            <option value="all">全流程</option>
+            <option value="off">关闭</option>
+          </select>
+        </div>
+        <details class="field">
+          <summary>高级选项</summary>
+          <div class="field">
+            <label for="f-owner">默认私聊接收人 open_id</label>
+            <input id="f-owner" autocomplete="off" placeholder="留空时记住首位私聊用户">
+          </div>
+          <div class="field">
+            <label for="f-allowed">可操作的 open_id</label>
+            <input id="f-allowed" autocomplete="off" placeholder="留空放行所有人，多个 ID 用逗号分隔">
+          </div>
+        </details>
+        <div class="field cfg-card">
+          <h3>群绑定</h3>
+          <p class="hint">请先保存上方 App ID / Secret，再刷新群列表；群绑定按行即时保存。</p>
+          <button type="button" id="f-refresh">刷新群列表</button>
+          <p class="hint" id="f-chats-status" role="status"></p>
+          <div id="f-chats"></div>
+        </div>
+      </section>
 
-      <div class="field">
-        <label class="chk">
-          <input type="checkbox" id="c-classify">
-          <span class="box" aria-hidden="true"></span>
-          <span class="chk-text">收下时自动判断类型和优先级</span>
-        </label>
-      </div>
-
-      <div class="field">
-        <label>项目</label>
-        <div class="proj-list" id="projList"></div>
-        <button type="button" class="mini" id="newProjectBtn">+ 新建项目</button>
-      </div>
+      <section id="cfg-projects" role="tabpanel" aria-labelledby="cfg-tab-projects" hidden>
+        <div class="field">
+          <div class="proj-list" id="projList"></div>
+          <button type="button" class="mini" id="newProjectBtn">+ 新建项目</button>
+        </div>
+      </section>
     </div>
     <div class="dlg-foot">
       <button type="button" id="cfgCancel">取消</button>
-      <button type="submit" class="primary">保存</button>
+      <button type="submit" class="primary" id="cfgSave" disabled>保存</button>
     </div>
   </form>
 </dialog>
@@ -2324,7 +2460,7 @@ body.solo #collapseBtn{display:none}
     <div class="dlg-content">
       <div class="field">
         <label for="p-name">名称</label>
-        <input id="p-name" placeholder="诺华-数据分析平台" autocomplete="off" required>
+        <input id="p-name" placeholder="诺华-数据分析平台" autocomplete="off" required autofocus>
       </div>
 
       <div class="field">
@@ -2359,8 +2495,16 @@ body.solo #collapseBtn{display:none}
           <span class="box" aria-hidden="true"></span>
           <span class="chk-text">允许对这个项目的源目录发起只读查证</span>
         </label>
-        <div id="p-verify-modelSlot" style="margin-top:8px"></div>
-        <div class="hint" style="margin-top:6px">范围 = 上面的源目录；开启后自动查证和手动「查仓库」都会核这份授权。</div>
+        <div class="hint">开启后，自动查证和手动「查仓库」可只读分析此项目的源目录。</div>
+      </div>
+
+      <div class="field" id="p-verify-model-field">
+        <label for="p-verify-model">查证模型（选填）</label>
+        <div id="p-verify-modelSlot"></div>
+      </div>
+
+      <div class="field" id="p-feishu" hidden>
+        <div class="hint" id="p-feishu-binding"></div>
       </div>
 
       <div class="field">
@@ -2370,10 +2514,14 @@ body.solo #collapseBtn{display:none}
       </div>
     </div>
     <div class="dlg-foot">
-      <button type="button" id="projArchive" style="display:none">归档项目</button>
-      <button type="button" id="projDelete" class="btn--danger" style="margin-right:auto">删除</button>
-      <button type="button" id="projCancel">取消</button>
-      <button type="submit" class="primary">保存</button>
+      <div class="proj-actions">
+        <button type="button" id="projArchive" style="display:none">归档项目</button>
+        <button type="button" id="projDelete" class="btn--danger">删除</button>
+      </div>
+      <div class="proj-actions">
+        <button type="button" id="projCancel">取消</button>
+        <button type="submit" class="primary">保存</button>
+      </div>
     </div>
   </form>
 </dialog>
@@ -2382,7 +2530,7 @@ body.solo #collapseBtn{display:none}
   <div class="dlg">
     <h2 id="decTitle">全局待决定</h2>
     <div class="dlg-content">
-      <div class="hint" style="margin-bottom:8px">聚合原任务里的 Decision，不复制业务记录；同一问题只显示一条。</div>
+      <div class="hint" style="margin-bottom:8px">汇总所有任务中待确认的决策与审理事项，点击任意一条跳转处理。</div>
       <div id="decInbox" class="dec-inbox"></div>
     </div>
     <div class="dlg-foot"><button type="button" id="decClose">关闭</button></div>
@@ -2414,7 +2562,7 @@ body.solo #collapseBtn{display:none}
     <div class="dr-head">
       <div class="ttl">
         <b id="drTitle" title="点一下改标题"></b>
-        <div class="dr-meta" id="drMeta"></div>
+        <div class="dr-meta" id="drMeta"><div class="dr-fields" id="drFields"></div></div>
         <!-- 被合并的卡在这里说明「为什么改不动」。空的时候不占位 -->
         <div class="dr-lock" id="drLock"></div>
       </div>
@@ -2422,12 +2570,12 @@ body.solo #collapseBtn{display:none}
         <details id="drMore" class="dr-more">
           <summary class="icon-btn" aria-label="更多操作">···</summary>
           <div class="dr-more-menu"><div class="dr-more-options">
-            <button type="button" class="mini-btn" data-dr-go="more">任务属性与关系</button>
+            <button type="button" class="mini-btn" data-dr-go="more">关系与管理</button>
             <button type="button" class="mini-btn" data-dr-go="more" data-dr-section="auto-review">自动送审设置</button>
             <button type="button" class="mini-btn" id="drAutopilotToggle" hidden></button>
             <button type="button" class="mini-btn" data-dr-go="more" data-dr-section="verify-auto">自动查证覆盖</button>
             <button type="button" class="mini-btn" data-dr-go="more" data-dr-section="runtime">运行与接管</button>
-            <button type="button" class="mini-btn" data-dr-go="materials" data-dr-section="materials">角色材料预览</button>
+            <button type="button" class="mini-btn" data-dr-go="more" data-dr-section="materials">角色材料预览</button>
           </div></div>
         </details>
         <button type="button" class="icon-btn" id="drClose" aria-label="关闭任务详情">✕</button>
@@ -2436,19 +2584,15 @@ body.solo #collapseBtn{display:none}
     <nav class="dr-tabs" id="drTabs" aria-label="任务详情视图">
       <button type="button" class="doc-tab on" data-dr-tab="req" aria-pressed="true">概览</button>
       <button type="button" class="doc-tab" data-dr-tab="agents" aria-pressed="false">会话<span class="dr-tab-dot" id="drAgentDot" aria-hidden="true"></span><span class="dr-tab-cnt" id="drAgentsCnt"></span></button>
-      <button type="button" class="doc-tab" data-dr-tab="materials" aria-pressed="false">查证与验收</button>
+      <button type="button" class="doc-tab" data-dr-tab="materials" aria-pressed="false">资料与验收</button>
     </nav>
     <div class="dr-tabbody" id="drTabBody" data-tab="req">
       <button type="button" class="mini-btn dr-back" id="drBack" data-dr-go="req" hidden>← 返回概览</button>
       <div class="dr-detail" id="drDetail" tabindex="-1">
         <div class="dr-overview" id="drOverview"></div>
-        <div id="drManage" hidden>
-          <h3>任务属性</h3>
-          <div class="dr-fields" id="drFields"></div>
-          <div class="dr-fields">
-            <button type="button" class="mini-btn" id="drUnmerge" hidden>撤销合并</button>
-            <button type="button" class="mini-btn" id="drDelete">删除任务</button>
-          </div>
+        <div class="dec-act" id="drManage" hidden>
+          <button type="button" class="mini-btn" id="drUnmerge" hidden>撤销合并</button>
+          <button type="button" class="mini-btn" id="drDelete">删除任务</button>
         </div>
         <div class="dr-sections" id="drSections"></div>
       </div>
@@ -5010,56 +5154,60 @@ function renderCapabilityList(){
   }).join('') || '<div class="hint">没有能力登记</div>';
 }
 
-/* 角色默认模型表：每行「角色 / Agent / 模型」。模型用和设置页同一个
-   可搜索下拉，但候选按该行的 Agent 过滤。 */
 const ROLE_DEFAULT_LABELS = {
-  plan: '规划', plan_peer: '盲写对照', design_review: '方案审阅',
-  design_review_strong: '强模型复核', dev: '开发', review: '审阅（兜底）',
-  impl_review: '实现审阅', test: '测试', verification: '查证'
+  plan: '规划', dev: '开发', design_review: '方案审阅', impl_review: '实现审阅',
+  plan_peer: '盲写对照', design_review_strong: '强模型复核', review: '审阅（兜底）',
+  test: '测试', verification: '查证'
 };
+const CFG_CORE_ROLES = ['plan', 'dev', 'design_review', 'impl_review'];
 let roleDefaultCombos = [];
-let roleDefaultDraft = {};
 
 function renderRoleDefaults(settings){
   const host = $('#roleDefaults');
-  if (!host) return;
-  const rd = (settings && settings.role_defaults) || {};
-  roleDefaultDraft = {};
-  for (const role of Object.keys(ROLE_DEFAULT_LABELS)) {
-    roleDefaultDraft[role] = {
-      agent: String(rd[role]?.agent || ''),
-      model: String(rd[role]?.model || ''),
-      effort: String(rd[role]?.effort || ''),
-      skill: String(rd[role]?.skill || '')
-    };
-  }
-  host.innerHTML = Object.keys(ROLE_DEFAULT_LABELS).map(role => {
-    const v = roleDefaultDraft[role];
+  const rd = settings.role_defaults || {};
+  const roles = Object.keys(ROLE_DEFAULT_LABELS);
+  const advanced = roles.filter(role => !CFG_CORE_ROLES.includes(role));
+  const advancedDetails = host.querySelector('.cfg-role-more');
+  const customized = advanced.filter(role => {
+    const { agent, model, effort, skill } = rd[role] || {};
+    // 设置接口会补齐强模型复核的内置技能。
+    const defaultSkill = role === 'design_review_strong' ? 'design-review' : '';
+    return agent || model || effort || (skill && skill !== defaultSkill);
+  }).length;
+  advancedDetails.querySelector('summary').textContent = `进阶与兜底角色（${advanced.length} 个，已自定义 ${customized} 个）`;
+  if (customized) advancedDetails.open = true;
+
+  const head = '<div class="role-default-line role-default-head" aria-hidden="true"><span>角色</span><span>Agent</span><span>模型</span><span>推理档位</span><span>技能</span></div>';
+  const rowMarkup = role => {
+    const label = ROLE_DEFAULT_LABELS[role];
+    const v = rd[role] || {};
     const agentOpts = '<option value="">默认</option>'
       + '<option value="opencode"' + (v.agent === 'opencode' ? ' selected' : '') + '>OpenCode</option>'
       + '<option value="codex"' + (v.agent === 'codex' ? ' selected' : '') + '>Codex</option>';
     const effortOpts = ['', 'low', 'medium', 'high', 'max', 'xhigh'].map(value =>
       '<option value="' + value + '"' + (v.effort === value ? ' selected' : '') + '>'
       + (value ? value : '默认档位') + '</option>').join('');
-    return '<div class="role-default-row" data-role="' + role + '">'
-      + '<span>' + esc(ROLE_DEFAULT_LABELS[role]) + '</span>'
-      + '<select class="sel-native" data-sel="inline" aria-label="' + esc(ROLE_DEFAULT_LABELS[role]) + ' Agent">'
-      + agentOpts + '</select>'
-      + comboMarkup('c-rd-' + role, '留空 = 不指定')
-      + '<div class="role-default-extra">'
-      + '<select class="sel-native" data-sel="inline" data-role-effort aria-label="'
-      + esc(ROLE_DEFAULT_LABELS[role]) + ' 推理档位">' + effortOpts + '</select>'
-      + '<input data-role-skill aria-label="' + esc(ROLE_DEFAULT_LABELS[role])
-      + ' 技能" placeholder="技能名（留空 = 内置默认）" value="' + esc(v.skill) + '">'
-      + '</div></div>';
-  }).join('');
+    return `<div class="role-default-line role-default-row" data-role="${role}">
+      <span>${esc(label)}</span>
+      <div><span class="cfg-label" aria-hidden="true">Agent</span>
+        <select class="sel-native" data-sel="inline" aria-label="${esc(label)} Agent">${agentOpts}</select></div>
+      <div><label class="cfg-label" for="c-rd-${role}">模型</label>${comboMarkup('c-rd-' + role, '留空 = 不指定')}</div>
+      <div><span class="cfg-label" aria-hidden="true">推理档位</span>
+        <select class="sel-native" data-sel="inline" data-role-effort aria-label="${esc(label)} 推理档位">${effortOpts}</select></div>
+      <div><span class="cfg-label" aria-hidden="true">技能</span>
+        <input data-role-skill aria-label="${esc(label)} 技能" placeholder="留空 = 内置默认" value="${esc(v.skill || '')}"></div>
+    </div>`;
+  };
+  $('#cfg-role-core').innerHTML = head + CFG_CORE_ROLES.map(rowMarkup).join('');
+  $('#cfg-role-advanced').innerHTML = head + advanced.map(rowMarkup).join('');
   buildSels(host);
   selSync();
-  roleDefaultCombos = Object.keys(ROLE_DEFAULT_LABELS).map(role => {
+  roleDefaultCombos = roles.map(role => {
     const row = host.querySelector('.role-default-row[data-role="' + role + '"]');
     const agentSel = row.querySelector('select');
+    row.querySelector('#c-rd-' + role).setAttribute('aria-label', ROLE_DEFAULT_LABELS[role] + ' 模型');
     const combo = comboFrom('c-rd-' + role, () => agentSel.value || 'opencode');
-    combo.setValue(roleDefaultDraft[role].model);
+    combo.setValue(rd[role]?.model);
     combo.refresh();
     agentSel.addEventListener('change', () => {
       // 换了 Agent，旧模型 ID 的形状可能不对；清空让用户重新选，避免静默错配。
@@ -5087,19 +5235,201 @@ function collectRoleDefaults(){
   return out;
 }
 
+function collectFeishuSettings(){
+  return {
+    enabled: $('#f-enabled').checked,
+    app_id: $('#f-app-id').value.trim(),
+    app_secret: $('#f-app-secret').value.trim(),
+    domain: $('#f-domain').value,
+    dm_enabled: $('#f-dm').checked,
+    ...($('#f-owner').value === $('#f-owner').defaultValue ? {} : { owner_open_id: $('#f-owner').value.trim() }),
+    notify_level: $('#f-level').value,
+    allowed_open_ids: $('#f-allowed').value.split(/[\s,，]+/).filter(Boolean)
+  };
+}
+
+function fillFeishuSettings(feishu = {}){
+  $('#f-enabled').checked = !!feishu.enabled;
+  $('#f-app-id').value = feishu.app_id || '';
+  $('#f-app-secret').value = '';
+  $('#f-app-secret').placeholder = feishu.app_secret_set ? '已保存，留空保留原密钥' : '输入 App Secret';
+  $('#f-domain').value = feishu.domain || 'feishu';
+  $('#f-dm').checked = feishu.dm_enabled !== false;
+  $('#f-owner').defaultValue = $('#f-owner').value = feishu.owner_open_id || '';
+  $('#f-level').value = feishu.notify_level || 'action';
+  $('#f-allowed').value = (feishu.allowed_open_ids || []).join(', ');
+  $('#f-test-result').textContent = '';
+  selSync();
+}
+
+let feishuStatusTimer;
+let feishuChats = [];
+
+async function updateFeishuStatus({ loadBindings = false } = {}){
+  try {
+    const data = await api('GET', '/api/feishu/status');
+    const states = { disabled: '未启用', connecting: '连接中', connected: '已连接', error: '连接失败', disconnected: '未连接' };
+    $('#f-status').textContent = [states[data.state], data.bot?.name, data.error].filter(Boolean).join(' · ');
+    if (loadBindings) {
+      feishuChats = data.bindings.map(binding => ({
+        chat_id: binding.chat_id, name: binding.chat_name, chat_mode: binding.chat_mode, binding
+      }));
+      renderFeishuChats();
+    }
+    return data.bindings;
+  } catch (e) {
+    $('#f-status').textContent = '读取飞书状态失败：' + e.message;
+    return null;
+  }
+}
+
+function renderFeishuChats(){
+  const list = $('#f-chats');
+  list.replaceChildren();
+  const options = (items, selected) => items.map(([value, label]) =>
+    `<option value="${esc(value)}"${value === selected ? ' selected' : ''}>${esc(label)}</option>`).join('');
+  const field = (name, label, items, selected) =>
+    `<div class="field"><label for="${name}">${label}</label><select id="${name}" class="sel-native" data-sel="field">${options(items, selected)}</select></div>`;
+  const checkbox = (name, label, checked) =>
+    `<label class="chk"><input id="${name}" type="checkbox"${checked ? ' checked' : ''}><span class="box" aria-hidden="true"></span><span class="chk-text">${label}</span></label>`;
+  feishuChats.forEach((chat, i) => {
+    const group = document.createElement('details');
+    group.className = 'field';
+    const id = 'f-chat-' + i;
+    const binding = chat.binding || {};
+    const selectProject = [['', '选择项目'], ...(store.projects || []).map(project => [project.id, project.name])];
+    group.innerHTML = `<summary>${esc(chat.name || chat.chat_id)} · ${{ project:'项目群', admin:'管理群' }[binding.role] || '忽略'}</summary>
+      ${field(id + '-role', '角色', [['ignored','忽略'],['project','项目群'],['admin','管理群']], binding.role || 'ignored')}
+      ${field(id + '-project', '项目', selectProject, binding.project_id || '')}
+      ${field(id + '-trigger', '触发方式', [['mention','@机器人'],['thread_auto','话题内免 @'],['all','全部消息']], binding.trigger_mode || 'mention')}
+      ${checkbox(id + '-notify', '允许推送', binding.notify_enabled !== false)}
+      ${checkbox(id + '-decisions', '抄送全局待决策', binding.notify_decisions !== false)}
+      <div class="row-inline">
+        <button type="button" class="primary" data-feishu-save>保存绑定</button>
+        <button type="button" data-feishu-remove${chat.binding ? '' : ' hidden'}>移除绑定</button>
+      </div>
+      <p class="hint" role="status" data-feishu-result></p>`;
+    const input = suffix => group.querySelector('#' + id + '-' + suffix);
+    const role = input('role');
+    const syncRole = () => {
+      input('project').parentElement.hidden = role.value !== 'project';
+      input('decisions').parentElement.hidden = role.value !== 'admin';
+    };
+    role.addEventListener('change', syncRole);
+    syncRole();
+    const removeButton = group.querySelector('[data-feishu-remove]');
+    const saveButton = group.querySelector('[data-feishu-save]');
+    async function saveBinding(remove){
+      const feedback = group.querySelector('[data-feishu-result]');
+      const route = '/api/feishu/bindings/' + encodeURIComponent(chat.chat_id);
+      saveButton.disabled = removeButton.disabled = true;
+      try {
+        if (remove) {
+          await api('DELETE', route);
+          chat.binding = null;
+          role.value = 'ignored';
+          syncRole();
+          selSync();
+        } else {
+          const result = await api('PUT', route, {
+            chat_name: chat.name, chat_mode: chat.chat_mode, role: role.value,
+            project_id: role.value === 'project' ? input('project').value : null,
+            trigger_mode: input('trigger').value, notify_enabled: input('notify').checked,
+            notify_decisions: input('decisions').checked
+          });
+          chat.binding = result.binding;
+        }
+        const roleName = role.selectedOptions[0]?.textContent || '忽略';
+        group.querySelector('summary').textContent = (chat.name || chat.chat_id) + ' · ' + roleName;
+        removeButton.hidden = !chat.binding;
+        feedback.textContent = remove ? '已移除绑定。' : '已保存绑定。';
+      } catch (e) {
+        feedback.textContent = '更新失败：' + e.message;
+      } finally {
+        saveButton.disabled = removeButton.disabled = false;
+        if (remove && !chat.binding) saveButton.focus();
+      }
+    }
+    saveButton.addEventListener('click', () => saveBinding(false));
+    removeButton.addEventListener('click', () => saveBinding(true));
+    list.append(group);
+  });
+  buildSels(list);
+  selSync();
+}
+
+$('#f-test').addEventListener('click', async () => {
+  const button = $('#f-test');
+  const result = $('#f-test-result');
+  button.disabled = true;
+  result.textContent = '正在测试…';
+  try {
+    const { bot } = await api('POST', '/api/feishu/test', collectFeishuSettings());
+    result.textContent = `连接成功 · ${bot.name} · ${bot.open_id}`;
+  } catch (e) { result.textContent = '连接失败：' + e.message; }
+  finally { button.disabled = false; }
+});
+
+$('#f-refresh').addEventListener('click', async () => {
+  const button = $('#f-refresh');
+  const feedback = $('#f-chats-status');
+  button.disabled = true;
+  feedback.textContent = '正在拉取群列表…';
+  try {
+    const { chats } = await api('GET', '/api/feishu/chats');
+    feishuChats = chats;
+    renderFeishuChats();
+    feedback.textContent = chats.length ? '修改群角色后，按行保存。' : '机器人当前没有可绑定的群。';
+  } catch (e) { feedback.textContent = '刷新失败：' + e.message; }
+  finally { button.disabled = false; }
+});
+
+const cfgTabs = [...document.querySelectorAll('[data-cfg-tab]')];
+let settingsLoaded = false;
+function showCfgTab(tab){
+  for (const button of cfgTabs) {
+    const selected = button === tab;
+    button.classList.toggle('on', selected);
+    button.setAttribute('aria-selected', String(selected));
+    button.tabIndex = selected ? 0 : -1;
+    document.getElementById(button.getAttribute('aria-controls')).hidden = !selected;
+  }
+  $('#cfg .dlg-content').scrollTop = 0;
+  clearInterval(feishuStatusTimer);
+  if (tab.dataset.cfgTab === 'feishu') {
+    void updateFeishuStatus({ loadBindings: true });
+    feishuStatusTimer = setInterval(updateFeishuStatus, 3000);
+  }
+}
+cfgTabs.forEach((tab, index) => {
+  tab.addEventListener('click', () => {
+    if (tab.getAttribute('aria-selected') !== 'true') showCfgTab(tab);
+  });
+  tab.addEventListener('keydown', e => {
+    const next = {
+      ArrowLeft: (index + cfgTabs.length - 1) % cfgTabs.length,
+      ArrowRight: (index + 1) % cfgTabs.length,
+      Home: 0,
+      End: cfgTabs.length - 1
+    }[e.key];
+    if (next === undefined) return;
+    e.preventDefault();
+    cfgTabs[next].focus();
+  });
+});
+$('#cfg').addEventListener('close', () => clearInterval(feishuStatusTimer));
+
 async function openSettings(){
-  dialogError($('#cfgForm'));
+  const dialog = $('#cfg');
+  if (dialog.open) return;
+  settingsLoaded = false;
+  $('#cfgSave').disabled = true;
   let cfg = null;
+  let loadError = '';
   try {
     cfg = await api('GET', '/api/settings');
-    appRoleDefaults = cfg.role_defaults || {};
-    $('#c-backend').value = cfg.backend || 'auto';
-    selSync();                       // 直接改 value 不会触发 change，得手动同步自定义下拉的显示
-    $('#c-model').value = cfg.model || '';
-    $('#c-classify').checked = cfg.classify !== false;
-    $('#c-rework-rounds').value = String(cfg.auto_rework_rounds ?? 2);
   } catch (e) {
-    toast('读设置失败：' + e.message);
+    loadError = '读取设置失败，请关闭后重试：' + e.message;
   }
 
   // 通道可用性
@@ -5130,7 +5460,6 @@ async function openSettings(){
     modelCatalogue.codex = [];
     $('#modelHint').textContent = '没有拉到模型清单，可以直接手填';
   }
-  renderRoleDefaults(cfg || {});
   closeModelMenu();
   const choices = $('#modelChoices');
   if (choices) choices.replaceChildren(...modelItems.map(model => new Option(model.name || model.id, model.id)));
@@ -5148,8 +5477,22 @@ async function openSettings(){
   } catch { $('#c-capabilities').textContent = '能力探测失败'; }
 
   await loadArchivedProjects();
+  if (dialog.open) return;
+  if (cfg) {
+    appRoleDefaults = cfg.role_defaults || {};
+    $('#c-backend').value = cfg.backend || 'auto';
+    $('#c-model').value = cfg.model || '';
+    $('#c-classify').checked = cfg.classify !== false;
+    $('#c-rework-rounds').value = String(cfg.auto_rework_rounds ?? 2);
+    fillFeishuSettings(cfg.feishu);
+  }
+  renderRoleDefaults(cfg || {});
   renderProjList();
-  $('#cfg').showModal();
+  settingsLoaded = !!cfg;
+  $('#cfgSave').disabled = !settingsLoaded;
+  dialogError($('#cfgForm'), loadError);
+  showCfgTab(cfgTabs[0]);
+  dialog.showModal();
 }
 
 /* ---------------- 卡片抽屉 ---------------- */
@@ -5185,6 +5528,7 @@ let drFlowAnswers = new Map();
 let drFlowNote = '';
 let drFlowAi = false;
 let drFlowModels = { dev: '', plan: '' };
+let drOverviewHtml = '';
 
 async function drRefreshFlow(){
   if (!drTask || !drTaskId || drBusy) return;
@@ -5234,9 +5578,9 @@ function drOpen(id, { section, record, opener } = {}){
   const drInput = $('#drInput');
   drInput.value = '';
   $('#drTitle').textContent = '正在加载任务…';
-  $('#drMeta').textContent = '';
+  $('#drFields').textContent = '';
   $('#drLock').textContent = '';
-  $('#drOverview').innerHTML = '';
+  drSetOverview('');
   $('#drSections').innerHTML = '';
   $('#agentList').innerHTML = '';
   $('#drDetail').scrollTop = 0;
@@ -5249,6 +5593,9 @@ function drOpen(id, { section, record, opener } = {}){
   drSyncTabs();
   $('#drClose').focus({ preventScroll: true });
   drLoad();
+  modelCatalogueLoading?.then(() => {
+    if (drTaskId === id && drTask) drRenderOverview(drTask);
+  });
 }
 
 /* 上次拖出来的宽度要留着 —— 每次打开都退回 480px，等于让用户重调一遍。 */
@@ -5369,7 +5716,7 @@ async function drLoad(){
   } catch (e) {
     if (drTaskId !== id) return;
     drTab = 'req';
-    $('#drOverview').innerHTML = '<div class="dr-empty">读不到任务：' + esc(e.message) + '</div>';
+    drSetOverview('<div class="dr-empty">读不到任务：' + esc(e.message) + '</div>');
     drSyncTabs();
     toast('读不到任务：' + e.message);
   }
@@ -5673,7 +6020,7 @@ function mdToHtml(src){
 }
 
 function buildSections(t){
-  const secs = [];
+  const secs = [{ heading: '需求与资料' }];
 
   // 1. 原始描述
   const raw = [];
@@ -5721,6 +6068,7 @@ function buildSections(t){
       : '<span style="color:var(--text-3)">还没有整理。点右上角生成一份能直接派给 agent 的需求说明。</span>'
   });
 
+  secs.push({ heading: '查证与产出' });
   // 5. 仓库查证：放在需求后面、关系前面。它回答「现在是什么」，
   //    关系回答「和别的卡怎么组织」，先事实后结构。
   const verify = verificationSection(t);
@@ -5729,9 +6077,11 @@ function buildSections(t){
   secs.push(contextSection(t));
   const arts = artifactsSection(t);
   if (arts) secs.push(arts);
-  secs.push(materialsSection(t));
   const timeline = timelineSection();
   if (timeline) secs.push(timeline);
+  secs.push(materialsSection(t));
+
+  secs.push({ heading: '决策与审理' });
   const decisions = decisionsSection(t);
   if (decisions) secs.push(decisions);
   secs.push(reviewSection(t));
@@ -6014,7 +6364,7 @@ function materialsSection(t){
       key: 'materials', title: '角色材料预览', action,
       body: '<div class="mat-wrap"><label class="mat-role-row"><span>接收角色</span>'
         + '<select class="mat-role sel-native" data-sel="field">' + opts + '</select></label>'
-        + '<div class="ver-status">按角色生成目标、当前共识、当前查证和证据材料；1B-2 只预览，不发送。</div></div>'
+        + '<div class="ver-status">按角色汇总目标、共识、查证与证据材料；仅生成预览，不会发送给 Agent。</div></div>'
     };
   }
   return {
@@ -6103,13 +6453,15 @@ function drFlowQuestions(t){
 function drFlowModel(role){
   const agent = agentForTaskRole(role);
   const defaultModel = modelForTaskRole(role, agent);
+  const id = 'dr-flow-model-' + role;
+  const label = role === 'plan' ? '规划模型' : '开发模型';
   const choices = catalogueForAgent(agent).map(model => model.id);
   if (drFlowModels[role] && !choices.includes(drFlowModels[role])) choices.unshift(drFlowModels[role]);
   const options = choices.map(model => '<option value="' + esc(model) + '"'
     + (drFlowModels[role] === model ? ' selected' : '') + '>' + esc(model) + '</option>').join('');
-  return '<select class="flow-model" data-flow-model="' + role + '" aria-label="'
-    + (role === 'plan' ? '规划模型' : '开发模型') + '"><option value="">'
-    + esc(defaultModel || (role === 'plan' ? '默认规划模型' : '默认开发模型')) + '</option>' + options + '</select>';
+  return '<div class="flow-model"><label for="' + id + '">' + label + '</label>'
+    + '<select id="' + id + '" class="sel-native" data-sel="inline" data-flow-model="' + role + '">'
+    + '<option value="">' + esc(defaultModel || '默认' + label) + '</option>' + options + '</select></div>';
 }
 
 function drClarifyBlock(t){
@@ -6134,15 +6486,17 @@ function drClarifyBlock(t){
   const waiting = t.classify_state === 'pending' || ['pending', 'running'].includes(t.verification?.state);
   const actions = projectReady ? '<div class="flow-actions">'
     + '<button type="button" class="mini-btn primary" data-flow-dispatch="dev"'
-    + (waiting || t.blocked ? ' disabled' : '') + '>确认并交办开发</button>' + drFlowModel('dev')
+    + (waiting || t.blocked ? ' disabled' : '') + '>确认并交办开发</button>'
     + '<button type="button" class="mini-btn" data-flow-dispatch="plan"'
-    + (waiting || t.blocked ? ' disabled' : '') + '>先出方案</button>' + drFlowModel('plan')
+    + (waiting || t.blocked ? ' disabled' : '') + '>先出方案</button>'
+    + '<button type="button" class="mini-btn" data-flow-dispatch="fast"'
+    + (t.blocked ? ' disabled' : '') + '>直通开发</button></div>'
+    + '<details class="flow-adv"><summary>高级派工与模型覆盖</summary><div class="flow-options">'
     + '<button type="button" class="mini-btn" data-flow-blind-plan="1"'
     + (waiting || t.blocked ? ' disabled' : '') + '>双模型盲写</button>'
     + '<label class="chk"><input type="checkbox" id="drStrongSynth">'
-    + '<span class="box" aria-hidden="true"></span><span class="chk-text">强模型交叉合成</span></label>'
-    + '<button type="button" class="mini-btn" data-flow-dispatch="fast"'
-    + (t.blocked ? ' disabled' : '') + '>直通开发</button></div>'
+    + '<span class="box" aria-hidden="true"></span><span class="chk-text">强模型交叉合成</span></label></div>'
+    + '<div class="flow-options">' + drFlowModel('dev') + drFlowModel('plan') + '</div></details>'
     : '<div class="rel-act">' + (t.dev_ready === false
       ? '<button type="button" class="mini-btn" data-consensus-build="1">整理需求共识</button>' : '') + '</div>';
   return '<section class="dr-clarify-wrap"><h3>' + (groups ? '快捷澄清' : '交办') + '</h3>'
@@ -6274,13 +6628,14 @@ function drFlowPlan(session, t){
     + originals + reviewHtml + '<div class="flow-actions">'
     + (hideReview ? '' : '<button type="button" class="mini-btn'
       + (adoptPrimary ? '' : ' primary') + '" data-flow-review-plan="' + esc(planTurnId) + '">'
-      + (retryReview ? '重新送审' : '送方案审阅') + '</button>'
-      + '<label class="chk"><input type="checkbox" id="drStrongReview">'
-      + '<span class="box" aria-hidden="true"></span><span class="chk-text">复杂需求·追加强模型复核</span></label>')
+      + (retryReview ? '重新送审' : '送方案审阅') + '</button>')
     + '<button type="button" class="mini-btn' + (adoptPrimary ? ' primary' : '')
     + '" data-flow-plan="' + esc(planTurnId) + '">' + (adoptPrimary ? '拍板并开始开发' : '直接拍板并开发')
-    + '</button>' + drFlowModel('dev')
-    + drViewButton('查看规划会话', 'agents', '', session.id) + '</div></section>';
+    + '</button>' + drViewButton('查看规划会话', 'agents', '', session.id) + '</div>'
+    + '<div class="flow-options">'
+    + (hideReview ? '' : '<label class="chk"><input type="checkbox" id="drStrongReview">'
+      + '<span class="box" aria-hidden="true"></span><span class="chk-text">复杂需求·追加强模型复核</span></label>')
+    + drFlowModel('dev') + '</div></section>';
 }
 
 async function drFlowAction(btn){
@@ -6308,7 +6663,7 @@ async function drFlowAction(btn){
       await api('PATCH', base, { autopilot: drTask.autopilot === false });
       $('#drMore').open = false;
     } else if (reviewPlanTurnId) {
-      const strongReview = !!btn.closest('.flow-actions')?.querySelector('#drStrongReview')?.checked;
+      const strongReview = !!btn.closest('section')?.querySelector('#drStrongReview')?.checked;
       await api('POST', base + '/review-plan', { planTurnId: reviewPlanTurnId, strongReview });
     } else if (blindPlan || dispatch || planTurnId) {
       const fastTrack = dispatch === 'fast';
@@ -6324,7 +6679,7 @@ async function drFlowAction(btn){
         if (answer) answers.push({ question: group.dataset.flowQuestion, answer });
       }
       if (blindPlan) {
-        const strongSynthesizer = !!btn.closest('.flow-actions')?.querySelector('#drStrongSynth')?.checked;
+        const strongSynthesizer = !!btn.closest('.flow-adv')?.querySelector('#drStrongSynth')?.checked;
         await api('POST', base + '/blind-plan', {
           answers, note: drFlowNote, strongSynthesizer,
           ...(drFlowModels.plan ? { model: drFlowModels.plan } : {})
@@ -6393,8 +6748,40 @@ function extractAcceptanceItems(text){
   return out.slice(0, 20);
 }
 
-function drRenderOverview(t){
+function drSetOverview(html){
+  // 下拉套壳会改写 DOM，比较原始 HTML 避免刷新时重建控件。
+  if (drOverviewHtml === html) return;
+  drOverviewHtml = html;
   const host = $('#drOverview');
+  const focused = host.contains(document.activeElement) ? document.activeElement : null;
+  const buttonLabel = btn => btn.getAttribute('aria-label') || btn.textContent;
+  const label = focused?.tagName === 'BUTTON' ? buttonLabel(focused) : '';
+  const expanded = [...host.querySelectorAll('details[open] > summary')].map(node => node.textContent);
+  const options = [...host.querySelectorAll('#drStrongSynth, #drStrongReview')];
+  for (let i = selList.length - 1; i >= 0; i--) {
+    if (host.contains(selList[i].wrap)) selList.splice(i, 1);
+  }
+  host.innerHTML = html;
+  host.querySelectorAll('details > summary').forEach(node => {
+    if (expanded.includes(node.textContent)) node.parentElement.open = true;
+    if (focused?.tagName === 'SUMMARY' && focused.textContent === node.textContent) {
+      node.focus({ preventScroll:true });
+    }
+  });
+  for (const input of options) {
+    const replacement = host.querySelector('#' + input.id);
+    if (!replacement) continue;
+    replacement.checked = input.checked;
+    if (focused === input) replacement.focus({ preventScroll:true });
+  }
+  if (host.querySelector('.sel-native')) {
+    buildSels(host);
+    selSync();
+  }
+  if (label) [...host.querySelectorAll('button')].find(btn => buttonLabel(btn) === label)?.focus({ preventScroll:true });
+}
+
+function drRenderOverview(t){
   const sessions = drSessions.sessions || [];
   const busy = sessions.find(agentSessionBusy);
   const plan = sessions.filter(s => s.role === 'plan' && s.slot !== 'plan_peer'
@@ -6407,18 +6794,7 @@ function drRenderOverview(t){
     ? t.plan_synthesis.synthesis_turn_id : plan?.last_turn?.id;
   const canAdopt = t.status !== 'done' && t.runtime_state === 'active' && !t.archived_at && !t.merged_into
     && plan && String(effectivePlanTurn) !== String(adopted) && !busy && !t.delivery;
-  const overview = content => {
-    const html = drStageBar(t) + content;
-    if (host.innerHTML === html) return;
-    const focused = host.contains(document.activeElement) ? document.activeElement : null;
-    const label = focused?.tagName === 'BUTTON' ? focused.textContent : '';
-    const expanded = [...host.querySelectorAll('details[open] summary')].map(node => node.textContent);
-    host.innerHTML = html;
-    host.querySelectorAll('summary').forEach(node => {
-      if (expanded.includes(node.textContent)) node.parentElement.open = true;
-    });
-    if (label) [...host.querySelectorAll('button')].find(btn => btn.textContent === label)?.focus({ preventScroll:true });
-  };
+  const overview = content => drSetOverview(drStageBar(t) + content);
   const flowBusy = busy && ['dev', 'plan', 'review'].includes(busy.role);
   if ((t.live_state && t.live_state.stage !== 'blocked') || flowBusy) {
     const progress = t.live_state || { stage: busy.role === 'dev' ? 'developing' : busy.role === 'plan' ? 'planning' : 'reviewing',
@@ -6712,10 +7088,12 @@ function reviewSection(t){
     ? '<button type="button" class="mini-btn" data-waive-review>人工结案</button>' : '';
   if (!r) {
     return {
-      key: 'review', title: '受控审理', action: editable
-        ? policyBtn + reviewTestButton() + '<button class="mini-btn" data-review-start="1">开始审理</button>' + waive : '',
-      body: '<div class="ver-status">还没有审理案例。需要先创建一份授权（验收标准、轮数、是否自动结案），'
+      key: 'review', title: '受控审理',
+      body: '<div class="review-box"><div class="ver-status">还没有审理案例。需要先创建一份授权（验收标准、轮数、是否自动结案），'
         + 'Cabinet 会先跑确定性规则，不通过只呈交人工，不自动推进。</div>'
+        + (editable ? '<div class="dec-act">' + policyBtn + reviewTestButton()
+          + '<button class="mini-btn" data-review-start="1">开始审理</button>' + waive + '</div>' : '')
+        + '</div>'
     };
   }
   const next = open ? reviewStep(r) : {
@@ -6907,7 +7285,8 @@ function drRenderAgents() {
   const n = (drSessions.sessions || []).length;
   list.innerHTML = '<div class="sect dr-agents-top"><div class="sect-h">'
     + '<span>Agent 会话' + (n ? ' ' + n : '') + '</span><span class="spacer"></span>'
-    + (drTask.merged_into ? '' : '<button type="button" class="mini-btn" data-agent-new="1">新建会话</button>')
+    + (drTask.merged_into ? '' : '<button type="button" class="mini-btn" data-agent-new="1" '
+      + 'title="自定义 Agent、角色与工作目录">自定义新建…</button>')
     + '</div></div>'
     + '<div id="agentBody">' + agentSectionHTML(drTask) + '</div>';
   initAgentQuick();
@@ -6936,9 +7315,9 @@ function initAgentQuick(){
     + roles.map(r => '<option value="' + r + '"' + (r === 'dev' ? ' selected' : '') + '>'
       + esc(AGENT_ROLE_LABEL[r] || r) + '</option>').join('')
     + '</select>'
-    + '<input id="agentQuickModel" class="agent-quick-model" autocomplete="off" placeholder="角色默认模型">'
-    + '<div class="sel-menu" role="listbox" id="agentQuickModelMenu"></div>'
+    + comboMarkup('agentQuickModel', '角色默认模型')
     + '<button type="button" class="mini-btn primary" id="agentQuickGo">启动 / 打开会话</button>';
+  host.querySelector('#agentQuickModel').setAttribute('aria-label', '会话模型');
   buildSels(host);
   selSync();
   const roleSel = host.querySelector('.agent-quick-role');
@@ -7013,7 +7392,8 @@ function drSyncTabs() {
   $('#drFoot').hidden = !(agents || (drTab === 'req' && drFlowAi)) || !!drTask?.merged_into;
   $('#drBack').hidden = !['action', 'more'].includes(drTab);
   for (const section of $('#drSections').children) {
-    section.hidden = drTab === 'action' ? section.dataset.k !== drTarget?.section : section.dataset.view !== drTab;
+    section.hidden = drTab === 'action' ? section.dataset.k !== drTarget?.section
+      : !section.dataset.view.split(' ').includes(drTab);
   }
   drRenderTabs();
   drFootSync();
@@ -7268,14 +7648,14 @@ async function drStartAgent(t, preselectRole = 'dev') {
       + '<input class="agent-dir" value="' + esc((primary && primary.path) || '') + '" placeholder="D:\\WorkFiles\\code\\...">'
       + '<button type="button" class="mini-btn" data-pick-dir="1">选目录</button>'
       + '</div></label>'
-      + '<label><span>模型</span><input id="agent-model" class="agent-model" autocomplete="off" '
-      + 'placeholder="留空 = 用 Agent 默认模型"><div class="sel-menu" role="listbox" id="agent-modelMenu"></div></label>'
+      + '<div><label for="agent-model">模型</label>'
+      + comboMarkup('agent-model', '留空 = 用 Agent 默认模型') + '</div>'
       + '</div>',
     onSubmit: async () => {
       const role = dlg.querySelector('.agent-role').value;
       const agent = dlg.querySelector('.agent-agent').value;
       const dir = dlg.querySelector('.agent-dir').value.trim();
-      const model = dlg.querySelector('.agent-model').value.trim();
+      const model = dlg.querySelector('#agent-model').value.trim();
       if (!dir) throw new Error('工作目录不能为空');
       const r = await api('POST', '/api/tasks/' + encodeURIComponent(t.id) + '/sessions', {
         role, agent, working_directory: dir, model: model || undefined
@@ -7347,8 +7727,9 @@ function drRenderDetail(t){
   }
 
   host.innerHTML = secs.map(sec => {
+    if (sec.heading) return '<h3 class="sect-group-h" data-view="materials">' + esc(sec.heading) + '</h3>';
     const open = opened.has(sec.key) || sec.key === drTarget?.section;
-    const view = sec.key === 'gaps' ? 'req'
+    const view = sec.key === 'gaps' ? 'req' : sec.key === 'materials' ? 'more materials'
       : ['runtime', 'rel', 'auto-review', 'verify-auto'].includes(sec.key) ? 'more' : 'materials';
     return '<section class="sect' + (open ? ' open' : '') + '" data-k="' + sec.key + '" data-view="' + view + '">'
       + '<div class="sect-h"><button type="button" class="sect-toggle" aria-expanded="' + open + '" aria-controls="dr-sec-' + sec.key + '">'
@@ -7827,27 +8208,6 @@ function drRenderHead(t){
     if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); drEditTitle(t); }
   };
 
-  const tags = [];
-  // 抽屉头部的同一枚标签：和卡片共用 PRI_INK / PRI_SOFT，别在这里另拼一次色
-  tags.push('<span class="tag pri" style="color:' + (PRI_INK[t.priority] || 'var(--text-3)')
-    + ';background:' + (PRI_SOFT[t.priority] || 'var(--p3-soft)') + '">'
-    + (PRI_LABEL[t.priority] || '普通') + '</span>');
-  // 项目标签：『默认』要显式写成「未分配」，别让人以为有个叫默认的项目
-  if (t.project) {
-    tags.push('<span class="tag">'
-      + esc(isInbox(t.project) ? '未分配' : t.project) + '</span>');
-  }
-  // 分类失败 / 卡住时给一个重判入口。以前这里什么都没有，
-  // 判失败就只能删了重记 —— 而卡片上的「未判断」徽章又不可点。
-  if (t.classify_state === 'failed' || t.classify_state === 'pending') {
-    // 只挂 tag-retry，不挂 .tag —— .tag 是纯展示用的，混进按钮会让
-    // 「按钮材质总则」那个检查把 .tag 也当成按钮
-    tags.push('<button type="button" class="tag-retry" data-reclassify="1"'
-      + ' title="' + esc(t.classify_reason || '') + '">'
-      + (t.classify_state === 'pending' ? '判断中…' : '未判断 · 重试') + '</button>');
-  }
-  $('#drMeta').innerHTML = tags.join('');
-
   // 被合并的卡：一行灰字说明归属。这里用「已被合并进「xxx」，只读」这个说法 ——
   // 用户在卡片上看到的是【合】，点进来得能对上那句话。
   const lockEl = $('#drLock');
@@ -7874,7 +8234,11 @@ function drRenderHead(t){
     return '<option value="' + esc(p.name) + '"' + (p.name === t.project ? ' selected' : '') + '>'
       + esc(label) + '</option>';
   }).join('');
-  $('#drFields').innerHTML =
+  const fields = $('#drFields');
+  const focused = document.activeElement;
+  const focusedSelect = fields.contains(focused)
+    ? focused.closest('.sel')?.nextElementSibling || focused : null;
+  fields.innerHTML =
     '<select id="drPri" class="sel-native" aria-label="优先级" data-sel="inline"' + (locked ? ' disabled' : '') + '>'
       + ['p0','p1','p2','p3','p4'].map(k =>
           '<option value="' + k + '"' + (k === t.priority ? ' selected' : '') + '>'
@@ -7888,7 +8252,10 @@ function drRenderHead(t){
       + ((locked || t.has_children) ? ' disabled' : '') + '>'
       + [['todo','未开始'],['doing','进行中'],['done','已完成']].map(([k,l]) =>
           '<option value="' + k + '"' + (k === t.status ? ' selected' : '') + '>' + l + '</option>').join('')
-    + '</select>';
+    + '</select>'
+    + (t.classify_state === 'failed' || t.classify_state === 'pending'
+      ? '<button type="button" class="tag-retry" data-reclassify="1" title="' + esc(t.classify_reason || '') + '">'
+        + (t.classify_state === 'pending' ? '判断中…' : '未判断 · 重试') + '</button>' : '');
 
   // 派生的状态要说明为什么点不动，否则就是个"坏掉的下拉"
   if (t.has_children) {
@@ -7896,14 +8263,18 @@ function drRenderHead(t){
     note.className = 'dr-lock';
     const st = t.subtree || { total: 0, done: 0 };
     note.textContent = '状态由 ' + (t.child_count || 0) + ' 个子项决定（' + st.done + '/' + st.total + ' 已完成）';
-    $('#drFields').appendChild(note);
+    fields.appendChild(note);
   }
 
   // 这三个是动态插进来的，得再包一次自定义下拉（buildSels 幂等，不会重复包）
-  buildSels();
+  buildSels(fields);
   // buildSels 只负责"套壳"，不回填显示值 —— 不调 selSync 三个下拉就都是空白，
   // 得等用户随便碰一个下拉（pickSel → selSync）才一起亮起来。
   selSync();
+  if (focusedSelect?.matches('select')) {
+    const select = document.getElementById(focusedSelect.id);
+    (select.previousElementSibling?.querySelector('.sel-btn') || select).focus({ preventScroll: true });
+  }
 
   $('#drPri').onchange = () => drQuick({ priority: $('#drPri').value });
   // 换项目要**名字和 id 一起发**。只发名字时后端得自己按名字找项目，
@@ -8257,26 +8628,53 @@ function relDialog({ title, hint, submitLabel, bodyHTML, onSubmit, wide }){
   return wrap;
 }
 
-/* 合并：从「最近 20 张」里勾选要被合并掉的卡 —— 不让人手敲 id。
-   当前这张卡自己不出现在候选里（自己不能和自己合并）。 */
+function relPickDialog({ pool, single = false, ...options }){
+  const inputAttrs = single ? 'type="radio" name="parentpick"' : 'type="checkbox"';
+  const rows = pool.map(t =>
+    '<label class="rel-pick"><input ' + inputAttrs + ' value="' + esc(t.id) + '">'
+    + '<span class="box" aria-hidden="true"></span>'
+    + '<span class="pick-name">' + esc(t.title) + '</span>'
+    + '<span class="sub">' + esc(t.project || '') + '</span></label>').join('');
+  const dlg = relDialog({
+    ...options,
+    bodyHTML: '<div class="field"><label for="rel-filter">按标题或项目名筛选</label>'
+      + '<input type="text" id="rel-filter" autocomplete="off"></div>'
+      + '<div class="rel-picks">' + rows + '</div>'
+      + '<div class="rel-empty" role="status" hidden>没有匹配的任务</div>'
+  });
+  const filter = dlg.querySelector('#rel-filter');
+  const list = dlg.querySelector('.rel-picks');
+  const empty = dlg.querySelector('[role=status]');
+  filter.addEventListener('input', () => {
+    const query = filter.value.trim().toLowerCase();
+    let hasMatch = false;
+    // 隐藏行时保留原生控件，跨多次筛选勾选的任务仍可一起提交。
+    pool.forEach((task, i) => {
+      const matches = task.title.toLowerCase().includes(query)
+        || (task.project || '').toLowerCase().includes(query);
+      list.children[i].hidden = !matches;
+      hasMatch ||= matches;
+    });
+    list.scrollTop = 0;
+    empty.hidden = hasMatch;
+  });
+  filter.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && !e.isComposing) e.preventDefault();
+  });
+}
+
+/* 合并：当前这张卡自己不出现在候选里。 */
 async function drStartMerge(t){
   if (!t) return;
   const pool = (store.tasks || [])
-    .filter(x => x.id !== t.id && !x.merged_into && !x.archived_at)
-    .slice(0, 20);
+    .filter(x => x.id !== t.id && !x.merged_into && !x.archived_at);
   if (!pool.length) { toast('没有可以合并的卡'); return; }
 
-  const rows = pool.map(x =>
-    '<label class="rel-pick"><input type="checkbox" value="' + esc(x.id) + '">'
-    + '<span class="box" aria-hidden="true"></span>'
-    + '<span class="pick-name">' + esc(x.title) + '</span>'
-    + '<span class="sub">' + esc(x.project || '') + '</span></label>').join('');
-
-  relDialog({
+  relPickDialog({
+    pool,
     title: '合并成一张新卡',
     hint: '勾选要和「' + t.title + '」合并的卡（至少 1 张）。会新建一张卡，原卡全部保留并标为只读。',
     submitLabel: '合并',
-    bodyHTML: '<div class="rel-picks">' + rows + '</div>',
     onSubmit: async () => {
       const picked = [...relEl.querySelectorAll('input[type=checkbox]:checked')].map(el => el.value);
       if (!picked.length) throw new Error('至少要选一张');
@@ -8380,8 +8778,7 @@ async function blockedPicker(taskId, anchor){
     ? Math.max(8, r.top - wrap.offsetHeight - 6) : below) + 'px';
 }
 
-/* 加前置：从「最近 20 张未完成」里勾选。
-   已经等着的、自己、已归档、被合并的都不进候选 —— 列出来只会让人选错。 */
+/* 加前置：已完成、已有前置、自己、已归档、被合并的卡都不进候选。 */
 async function drAddDep(t){
   if (!t) return;
   const already = new Set([
@@ -8389,21 +8786,14 @@ async function drAddDep(t){
   ]);
   const pool = (store.tasks || [])
     .filter(x => x.id !== t.id && !x.merged_into && !x.archived_at
-      && x.status !== 'done' && !already.has(x.id))
-    .slice(0, 20);
+      && x.status !== 'done' && !already.has(x.id));
   if (!pool.length) { toast('没有可以当前置的卡'); return; }
 
-  const rows = pool.map(x =>
-    '<label class="rel-pick"><input type="checkbox" value="' + esc(x.id) + '">'
-    + '<span class="box" aria-hidden="true"></span>'
-    + '<span class="pick-name">' + esc(x.title) + '</span>'
-    + '<span class="sub">' + esc(x.project || '') + '</span></label>').join('');
-
-  relDialog({
+  relPickDialog({
+    pool,
     title: '加前置',
     hint: '勾选「必须先把它们做完」的卡。它们没完成时，这张拖不进「进行中」。',
     submitLabel: '加上',
-    bodyHTML: '<div class="rel-picks">' + rows + '</div>',
     onSubmit: async () => {
       const picked = [...relEl.querySelectorAll('input[type=checkbox]:checked')].map(el => el.value);
       if (!picked.length) throw new Error('至少要选一张');
@@ -8433,21 +8823,15 @@ async function drSetParent(t){
     }
   }
   const pool = (store.tasks || [])
-    .filter(x => !ban.has(x.id) && !x.merged_into && !x.archived_at && !x.parent_id)
-    .slice(0, 20);
+    .filter(x => !ban.has(x.id) && !x.merged_into && !x.archived_at && !x.parent_id);
   if (!pool.length) { toast('没有可以当父卡的卡'); return; }
 
-  const rows = pool.map(x =>
-    '<label class="rel-pick"><input type="radio" name="parentpick" value="' + esc(x.id) + '">'
-    + '<span class="box" aria-hidden="true"></span>'
-    + '<span class="pick-name">' + esc(x.title) + '</span>'
-    + '<span class="sub">' + esc(x.project || '') + '</span></label>').join('');
-
-  relDialog({
+  relPickDialog({
+    pool,
+    single: true,
     title: '挂到父卡下',
     hint: '选一张卡当上级。层级最多 5 层，超过就该拆项目。挂上之后这张的状态由兄弟项一起决定。',
     submitLabel: '挂上',
-    bodyHTML: '<div class="rel-picks">' + rows + '</div>',
     onSubmit: async () => {
       const picked = relEl.querySelector('input[name=parentpick]:checked');
       if (!picked) throw new Error('选一张父卡');
@@ -8799,7 +9183,7 @@ $('#pickOk')?.addEventListener('click', () => {
 
 /* ---------------- 项目管理 ---------------- */
 
-let editingProjectId = null;
+let projectEditor = null;
 
 function renderProjList(){
   const host = $('#projList');
@@ -8948,6 +9332,10 @@ function dirRow(d = {}){
   wrap.querySelector('.pick').addEventListener('click', async () => {
     const input = wrap.querySelector('.dp');
     const current = input.value.trim();
+    const setPath = (path) => {
+      input.value = path;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    };
 
     // 先试系统原生对话框 —— 一次点完，不用逐层走
     const btn = wrap.querySelector('.pick');
@@ -8956,7 +9344,7 @@ function dirRow(d = {}){
     btn.classList.add('busy');
     try {
       const r = await pickDirectory(current);
-      if (r.path) { input.value = r.path; return; }
+      if (r.path) setPath(r.path);
       return;                       // 用户取消了，什么都不做
     } catch (e) {
       // 系统对话框不可用（非 Windows / 缺脚本），退到页面浏览
@@ -8967,7 +9355,7 @@ function dirRow(d = {}){
       btn.innerHTML = ico;
     }
 
-    openPicker(current, (chosen) => { input.value = chosen; });
+    openPicker(current, setPath);
   });
   return wrap;
 }
@@ -9003,7 +9391,12 @@ function mountProjectCombos(){
 
 function openProjectEditor(id){
   dialogError($('#projForm'));
-  editingProjectId = id || null;
+  const cfg = $('#cfg');
+  const editor = {
+    id,
+    settingsOpener: cfg.open ? $(id ? '#cfg-tab-projects' : '#newProjectBtn') : null
+  };
+  projectEditor = editor;
   // 归档项目不在 store.projects 里，但设置里点它也要能打开编辑器
   const p = id
     ? (store.projects || []).find(x => x.id === id)
@@ -9013,6 +9406,16 @@ function openProjectEditor(id){
   mountProjectCombos();
   $('#projTitle').textContent = p ? '编辑项目' : '新建项目';
   $('#p-name').value = p?.name || '';
+  $('#p-feishu').hidden = !p;
+  if (p) {
+    $('#p-feishu-binding').textContent = '正在读取飞书绑定…';
+    void updateFeishuStatus().then(bindings => {
+      if (projectEditor !== editor || !$('#projDlg').open) return;
+      const binding = bindings?.find(item => item.role === 'project' && item.project_id === p.id);
+      $('#p-feishu-binding').textContent = binding ? '绑定飞书群 · ' + (binding.chat_name || binding.chat_id)
+        : bindings ? '未绑定飞书群' : '飞书绑定读取失败';
+    });
+  }
   $('#p-aliases').value = (p?.aliases || []).join(', ');
   $('#p-agent').value = p?.default_agent || '';
   projModelCombo.setValue(p?.default_model || '');
@@ -9037,12 +9440,19 @@ function openProjectEditor(id){
   buildSels($('#projForm'));
   selSync();
 
-  // 设置面板和项目编辑器都是 modal；从设置里点项目时先收起设置，
-  // 否则第二个 showModal 会被浏览器挡掉，看起来像「点项目没反应」。
-  try { $('#cfg').close(); } catch { /* 没开着 */ }
+  if (editor.settingsOpener) cfg.close();
   $('#projDlg').showModal();
-  setTimeout(() => $('#p-name').focus(), 40);
 }
+
+$('#projDlg').addEventListener('close', () => {
+  if ($('#projDlg').open) return;
+  const opener = projectEditor?.settingsOpener;
+  projectEditor = null;
+  if (!opener) return;
+  showCfgTab($('#cfg-tab-projects'));
+  $('#cfg').showModal();
+  opener.focus();
+});
 
 $('#newProjectBtn')?.addEventListener('click', () => openProjectEditor(null));
 // 侧栏项目区标题旁的「+」：同一个函数，不新开流程
@@ -9051,18 +9461,31 @@ $('#sideNewProj')?.addEventListener('click', () => openProjectEditor(null));
 $('#addDir')?.addEventListener('click', () => {
   $('#dirList').appendChild(dirRow({}));
   // 新建项目一旦添加源目录，默认勾上「允许只读查证」；老项目不自动改。
-  if (!editingProjectId && $('#p-verify')) $('#p-verify').checked = true;
+  if (!projectEditor?.id) $('#p-verify').checked = true;
 });
 // 新建项目里直接手填默认那行目录，也算「添加了源目录」。
 $('#dirList')?.addEventListener('input', (e) => {
-  if (editingProjectId) return;
+  if (projectEditor?.id) return;
   if (!e.target.classList.contains('dp')) return;
-  if (e.target.value.trim() && $('#p-verify')) $('#p-verify').checked = true;
+  if (e.target.value.trim()) $('#p-verify').checked = true;
 });
 $('#projCancel')?.addEventListener('click', () => $('#projDlg').close());
 
+async function finishProjectEdit(editor, message){
+  try {
+    await refresh();
+    await loadArchivedProjects();
+    renderProjList();
+  } catch (err) {
+    message += '，刷新项目列表失败：' + err.message;
+  }
+  if (projectEditor === editor) $('#projDlg').close();
+  toast(message);
+}
+
 $('#projForm')?.addEventListener('submit', async e => {
   e.preventDefault();
+  const editor = projectEditor;
   dialogError(e.currentTarget);
   const name = $('#p-name').value.trim();
   if (!name) { dialogError(e.currentTarget, '项目名不能为空'); return; }
@@ -9086,8 +9509,8 @@ $('#projForm')?.addEventListener('submit', async e => {
   };
 
   try {
-    if (editingProjectId) {
-      await api('PATCH', '/api/projects/' + encodeURIComponent(editingProjectId), {
+    if (editor.id) {
+      await api('PATCH', '/api/projects/' + encodeURIComponent(editor.id), {
         name, aliases, dirs, default_agent: defaultAgent, default_model: defaultModel, test_command: testCommand,
         ...verifyPatch
       });
@@ -9100,27 +9523,20 @@ $('#projForm')?.addEventListener('submit', async e => {
       });
     }
 
-    $('#projDlg').close();
-    await refresh();
-    await loadArchivedProjects();
-    renderProjList();
-    toast('项目已保存');
+    await finishProjectEdit(editor, '项目已保存');
   } catch (err) {
-    if ($('#projDlg').open) dialogError($('#projForm'), '保存失败：' + err.message);
+    if (projectEditor === editor && $('#projDlg').open) dialogError($('#projForm'), '保存失败：' + err.message);
     else toast('保存失败：' + err.message);
   }
 });
 
 $('#projDelete')?.addEventListener('click', async () => {
-  const projectId = editingProjectId;
+  const editor = projectEditor;
+  const projectId = editor.id;
   if (!projectId || !await askConfirm('删除这个项目？', '项目里的任务会移到别的项目。', '删除项目')) return;
   try {
     await api('DELETE', '/api/projects/' + encodeURIComponent(projectId));
-    $('#projDlg').close();
-    await refresh();
-    await loadArchivedProjects();
-    renderProjList();
-    toast('已删除');
+    await finishProjectEdit(editor, '已删除');
   } catch (err) {
     dialogError($('#projForm'), '删除失败：' + err.message);
   }
@@ -9129,7 +9545,8 @@ $('#projDelete')?.addEventListener('click', async () => {
 // 归档 / 恢复：归档不是删除，任务和目录都留着，只是侧栏不再显示。
 // 有活跃任务时后端会拒绝 —— 前端不重复判断，原样把条数提示出来。
 $('#projArchive')?.addEventListener('click', async () => {
-  const projectId = editingProjectId;
+  const editor = projectEditor;
+  const projectId = editor.id;
   if (!projectId) return;
   const p = (store.projects || []).find(x => x.id === projectId)
     || archivedProjects.find(x => x.id === projectId);
@@ -9140,11 +9557,7 @@ $('#projArchive')?.addEventListener('click', async () => {
     await api('PATCH', '/api/projects/' + encodeURIComponent(projectId), {
       archived_at: restoring ? null : new Date().toISOString()
     });
-    $('#projDlg').close();
-    await refresh();
-    await loadArchivedProjects();
-    renderProjList();
-    toast(restoring ? '项目已恢复' : '项目已归档');
+    await finishProjectEdit(editor, restoring ? '项目已恢复' : '项目已归档');
   } catch (err) {
     dialogError($('#projForm'), (restoring ? '恢复' : '归档') + '失败：' + err.message);
   }
@@ -9172,6 +9585,7 @@ $('#cfgCancel').addEventListener('click', () => $('#cfg').close());
 
 $('#cfgForm').addEventListener('submit', async e => {
   e.preventDefault();
+  if (!settingsLoaded) return;
   dialogError(e.currentTarget);
   try {
     const next = await api('POST', '/api/settings', {
@@ -9179,7 +9593,8 @@ $('#cfgForm').addEventListener('submit', async e => {
       model: $('#c-model').value.trim(),
       classify: $('#c-classify').checked,
       auto_rework_rounds: Number($('#c-rework-rounds').value),
-      role_defaults: collectRoleDefaults()
+      role_defaults: collectRoleDefaults(),
+      feishu: collectFeishuSettings()
     });
     appRoleDefaults = next.role_defaults || appRoleDefaults;
     $('#cfg').close();

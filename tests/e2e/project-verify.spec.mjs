@@ -15,13 +15,21 @@ test('项目设置：查证授权显式开启/撤销', async ({ page, request })
 
   await page.goto('/');
   await page.click('#settingsBtn');
-  await page.locator(`#projList .proj-row[data-pid="${project.id}"]`).click();
+  const projectsTab = page.getByRole('tab', { name: '项目管理' });
+  const row = page.locator(`#projList .proj-row[data-pid="${project.id}"]`);
+  const model = page.locator('#p-verify-model');
+  const save = page.locator('#projForm button[type="submit"]');
+  await projectsTab.click();
+  await row.click();
   await expect(page.locator('#p-verify')).not.toBeChecked();
+  await expect(model).toBeHidden();
   const authorization = page.locator('label.chk').filter({ has:page.locator('#p-verify') });
   await authorization.click();
-  await page.locator('#p-verify-model').fill('fake/verify-model');
+  await page.getByLabel('查证模型（选填）', { exact: true }).fill('fake/verify-model');
   await page.locator('#p-test-command').fill('npm test');
-  await page.locator('#projForm button[type="submit"]').click();
+  await save.click();
+  await expect(projectsTab).toBeVisible();
+  await expect(projectsTab).toHaveAttribute('aria-selected', 'true');
 
   const after = await (await request.get('/api/projects')).json();
   const saved = (after.projects || after).find((p) => p.id === project.id);
@@ -30,15 +38,70 @@ test('项目设置：查证授权显式开启/撤销', async ({ page, request })
   expect(saved.verify_model).toBe('fake/verify-model');
   expect(saved.test_command).toBe('npm test');
 
-  await page.click('#settingsBtn');
-  await page.locator(`#projList .proj-row[data-pid="${project.id}"]`).click();
+  await row.click();
   await expect(page.locator('#p-verify')).toBeChecked();
+  await expect(model).toHaveValue('fake/verify-model');
   await expect(page.locator('#p-test-command')).toHaveValue('npm test');
   await authorization.click();
-  await page.locator('#projForm button[type="submit"]').click();
+  await expect(model).toBeHidden();
+  await save.click();
+  await expect(projectsTab).toBeVisible();
+  await expect(projectsTab).toHaveAttribute('aria-selected', 'true');
 
   const revoked = await (await request.get('/api/projects')).json();
   const off = (revoked.projects || revoked).find((p) => p.id === project.id);
   expect(off.verify_enabled).toBe(false);
   expect(off.verify_authorized_at).toBeNull();
+});
+
+test('项目管理：取消、归档和删除后返回项目列表', async ({ page, request }) => {
+  const created = await request.post('/api/projects', { data: { name: title('p-manage') } });
+  expect(created.ok()).toBeTruthy();
+  const project = await created.json();
+  const projectsTab = page.getByRole('tab', { name: '项目管理' });
+  const row = page.locator(`#projList .proj-row[data-pid="${project.id}"]`);
+  const editor = page.locator('#projDlg');
+
+  await page.goto('/');
+  await page.locator('#settingsBtn').click();
+  await projectsTab.click();
+  const newProject = page.locator('#newProjectBtn');
+  await newProject.click();
+  await editor.getByRole('button', { name: '取消' }).click();
+  await expect(newProject).toBeFocused();
+
+  await row.click();
+  await editor.getByRole('button', { name: '归档项目' }).click();
+  await page.getByRole('dialog', { name: '归档这个项目？' })
+    .getByRole('button', { name: '归档项目' }).click();
+  await expect(projectsTab).toBeVisible();
+  await expect(projectsTab).toHaveAttribute('aria-selected', 'true');
+  await expect(row).toHaveCount(0);
+
+  await page.locator('#projShowArchived').check();
+  await row.getByRole('button', { name: '恢复' }).click();
+  await expect(row).not.toHaveAttribute('data-arch', '1');
+  await row.click();
+  await editor.getByRole('button', { name: '删除', exact: true }).click();
+  await page.getByRole('dialog', { name: '删除这个项目？' })
+    .getByRole('button', { name: '删除项目' }).click();
+  await expect(projectsTab).toBeVisible();
+  await expect(projectsTab).toHaveAttribute('aria-selected', 'true');
+  await expect(row).toHaveCount(0);
+});
+
+test('侧栏新建项目：添加目录展开查证模型，取消回到入口', async ({ page }) => {
+  await page.goto('/');
+  const addProject = page.locator('#sideNewProj');
+  await addProject.click();
+  const model = page.locator('#p-verify-model');
+  await expect(model).toBeHidden();
+  await page.locator('#addDir').click();
+  await expect(page.locator('#p-verify')).toBeChecked();
+  await expect(model).toBeVisible();
+  await expect(model).toBeEditable();
+  await page.locator('#projCancel').click();
+  await expect(page.locator('#projDlg')).toBeHidden();
+  await expect(page.locator('#cfg')).toBeHidden();
+  await expect(addProject).toBeFocused();
 });

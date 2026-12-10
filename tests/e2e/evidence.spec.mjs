@@ -39,7 +39,11 @@ test('证据与当前共识：可回查且版本追加', async ({ page, request 
 
   await page.goto('/');
   await page.locator(`.card[data-id="${task.id}"]`).click();
-  await page.locator('[data-dr-tab="materials"]').click();
+  const materialsTab = page.locator('[data-dr-tab="materials"]');
+  await expect(materialsTab).toHaveText('资料与验收');
+  await materialsTab.click();
+  const headings = page.locator('#drSections').getByRole('heading');
+  await expect(headings).toHaveText(['需求与资料', '查证与产出', '决策与审理']);
   const art = page.locator('.sect[data-k="artifacts"]');
   await expect(art).toBeVisible();
   await expect(art).toContainText('evidence-' + RUN);
@@ -54,9 +58,18 @@ test('证据与当前共识：可回查且版本追加', async ({ page, request 
   expect(got.context.version).toBe(1);
   expect(got.context.body).toBe('目标：验证共识保存');
 
-  // 1B-2：角色材料预览只生成固定内容，不发送。
+  // 原页签归在「查证与产出」末尾并默认折叠，「更多操作」可直接展开。
   const mat = page.locator('.sect[data-k="materials"]');
   await expect(mat).toBeVisible();
+  await expect(mat.locator('xpath=following-sibling::*[1]')).toHaveText('决策与审理');
+  await expect(mat.locator('.sect-toggle')).toHaveAttribute('aria-expanded', 'false');
+  await page.getByLabel('更多操作').click();
+  await page.locator('#drMore').getByRole('button', { name: '角色材料预览', exact: true }).click();
+  await expect(page.locator('#drTabBody')).toHaveAttribute('data-tab', 'more');
+  await expect(headings).toHaveCount(0);
+  await expect(mat.locator('.sect-toggle')).toBeFocused();
+  await expect(mat.locator('.sect-b')).toBeVisible();
+  await expect(mat.locator('.ver-status')).toHaveText('按角色汇总目标、共识、查证与证据材料；仅生成预览，不会发送给 Agent。');
   await mat.locator('[data-material-preview]').click();
   await expect(page.locator('.sect[data-k="materials"]')).toContainText('hash');
   await expect(page.locator('.sect[data-k="materials"]')).toContainText('开发职责');

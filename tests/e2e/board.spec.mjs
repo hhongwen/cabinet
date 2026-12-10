@@ -46,6 +46,7 @@ test('抽屉打开与页签切换', async ({ page, request }) => {
   await expect(page.locator('#drOverview')).toContainText('当前状态');
   await page.click('[data-dr-tab="agents"]');
   await expect(page.locator('#drTabBody')).toHaveAttribute('data-tab', 'agents');
+  await expect(page.locator('#drMeta').getByRole('button', { name: /任务状态/ })).toBeVisible();
   await secondCard.click();
   await expect(page.locator('#drTitle')).toHaveText(second.title);
   await page.keyboard.press('Escape');
@@ -65,6 +66,47 @@ test('抽屉打开与页签切换', async ({ page, request }) => {
   await expect(page.locator('[data-doc-open="raw"]')).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(firstCard).toBeFocused();
+});
+
+test('任务抽屉头部直接修改优先级、项目和状态', async ({ page, request }) => {
+  const project = await newProject(request, title('p-fields'));
+  const target = await newProject(request, title('p-fields-target'));
+  const task = await addTask(request, project, { title: title('修改任务属性'), priority: 'p3', status: 'todo' });
+  const taskRoute = `/api/tasks/${task.id}`;
+  const savedTask = async () => (await (await request.get(taskRoute)).json()).task;
+
+  await page.setViewportSize({ width: 360, height: 740 });
+  await page.goto('/');
+  await page.locator(`.card[data-id="${task.id}"]`).click();
+  const meta = page.locator('#drMeta');
+  const fields = meta.locator('#drFields');
+  await expect(fields.locator('.sel-btn')).toHaveCount(3);
+  expect(await fields.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await expect(page.locator('#drManage')).toBeHidden();
+
+  const priority = fields.getByRole('button', { name: /优先级/ });
+  const priorityMenu = await priority.getAttribute('aria-controls');
+  await priority.click();
+  await fields.getByRole('option', { name: 'P1 紧急', exact: true }).click();
+  await expect.poll(async () => (await savedTask()).priority).toBe('p1');
+  await expect(priority).not.toHaveAttribute('aria-controls', priorityMenu);
+
+  const projectField = fields.getByRole('button', { name: /所属项目/ });
+  const projectMenu = await projectField.getAttribute('aria-controls');
+  await projectField.click();
+  await fields.getByRole('option', { name: target }).click();
+  await expect.poll(async () => (await savedTask()).project).toBe(target);
+  await expect(projectField).not.toHaveAttribute('aria-controls', projectMenu);
+
+  const status = fields.getByRole('button', { name: /任务状态/ });
+  const menu = await status.getAttribute('aria-controls');
+  await status.press('ArrowDown');
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await expect.poll(async () => (await savedTask()).status).toBe('doing');
+  await expect(status).not.toHaveAttribute('aria-controls', menu);
+  await expect(status).toHaveText('进行中');
+  await expect(status).toBeFocused();
 });
 
 test('表格视图与行内编辑负责人', async ({ page, request }) => {

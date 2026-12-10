@@ -139,16 +139,37 @@ test('需求共识：只写共识后概览正文与验收标准同步', async ({
 });
 
 test('设置：角色默认模型表可编辑并保存', async ({ page, request }) => {
+  const reset = await request.post('/api/settings', { data: { role_defaults: {} } });
+  expect(reset.ok()).toBeTruthy();
   await page.goto('/');
   await page.click('#settingsBtn');
-  const rows = page.locator('#roleDefaults .role-default-row');
-  await expect(rows).toHaveCount(5);
+  await page.locator('#c-model').fill('auto/deepseek-v4.1-flash');
+  const roles = page.locator('[data-cfg-tab="roles"]');
+  await roles.click();
+  await expect(page.locator('#roleDefaults .role-default-row:visible')).toHaveCount(4);
   const dev = page.locator('#roleDefaults .role-default-row[data-role="dev"]');
-  await dev.locator('select').selectOption('opencode');
+  await dev.getByRole('button', { name: /开发 Agent/ }).click();
+  await dev.getByRole('option', { name: 'OpenCode' }).click();
   await page.locator('#c-rd-dev').fill('magpie/auto/dev-default');
+  const advanced = page.locator('.cfg-role-more');
+  const summary = advanced.locator('summary');
+  await expect(summary).toContainText('5 个，已自定义 0 个');
+  await summary.click();
+  await expect(page.locator('#roleDefaults .role-default-row:visible')).toHaveCount(9);
+  await page.locator('[data-role="verification"] [data-role-skill]').fill('custom-verification');
+  await page.locator('[data-cfg-tab="general"]').click();
   await page.locator('#cfgForm button[type="submit"]').click();
+  await expect(page.locator('#cfg')).toBeHidden();
   await expect.poll(async () => {
     const s = await (await request.get('/api/settings')).json();
-    return s.role_defaults?.dev?.model;
-  }).toBe('magpie/auto/dev-default');
+    return s.role_defaults;
+  }).toMatchObject({
+    dev: { agent: 'opencode', model: 'magpie/auto/dev-default' },
+    verification: { skill: 'custom-verification' }
+  });
+  await page.reload();
+  await page.click('#settingsBtn');
+  await roles.click();
+  await expect(advanced).toHaveAttribute('open', '');
+  await expect(summary).toContainText('5 个，已自定义 1 个');
 });

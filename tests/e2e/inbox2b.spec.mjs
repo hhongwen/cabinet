@@ -33,6 +33,7 @@ test('全局待决定聚合，任务可暂停/恢复', async ({ page, request })
   await page.click('#navDecisions');
   const dlg = page.locator('#decDlg');
   await expect(dlg).toBeVisible();
+  await expect(dlg).toContainText('汇总所有任务中待确认的决策与审理事项，点击任意一条跳转处理。');
   await expect(dlg).toContainText('全局问题：A 还是 B？');
   await dlg.getByRole('button', { name: /全局问题：A 还是 B/ }).click();
   await expect(page.locator('#drawer')).toHaveClass(/on/);

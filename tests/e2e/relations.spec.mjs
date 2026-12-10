@@ -24,13 +24,18 @@ test('合并：产物带【合】，原卡变只读历史', async ({ page, reque
 
   await card.click();
   await page.getByLabel('更多操作').click();
-  await page.getByRole('button', { name: '任务属性与关系' }).click();
+  await page.getByRole('button', { name: '关系与管理' }).click();
   const relations = page.locator('.sect[data-k="rel"]');
   await relations.locator('.sect-toggle').click();
   await relations.locator(`[data-goto="${a.id}"]`).click();
   await expect(page.locator('#drOverview')).toContainText('已合并 · 只读');
+  await expect(page.locator('#drLock')).toContainText('只读');
+  const fields = page.locator('#drMeta #drFields');
+  for (const name of [/优先级/, /所属项目/, /任务状态/]) {
+    await expect(fields.getByRole('button', { name })).toBeDisabled();
+  }
   await page.getByLabel('更多操作').click();
-  await page.getByRole('button', { name: '任务属性与关系' }).click();
+  await page.getByRole('button', { name: '关系与管理' }).click();
   await expect(page.locator('#drDelete')).toBeHidden();
 });
 
@@ -82,4 +87,61 @@ test('依赖：没做完前置时拖不进进行中', async ({ page, request }) 
   const list = await allTasks(request);
   expect(list.find((x) => x.id === waiting.id).status).toBe('todo');
   await expect(page.locator('#toast')).toContainText(first.title);
+});
+
+test('关系弹窗可筛选第 20 条之后的候选，并保留勾选', async ({ page, request }) => {
+  const project = await newProject(request, title('p-rel-search'));
+  const otherProject = await newProject(request, title('p-rel-target'));
+  const source = await addTask(request, project, { title: title('关系来源'), priority: 'p1' });
+  const first = await addTask(request, project, { title: title('目标甲'), priority: 'p4' });
+  const second = await addTask(request, otherProject, { title: title('目标乙'), priority: 'p4' });
+  for (let i = 0; i < 21; i++) {
+    await addTask(request, project, { title: title('其他候选 ' + i), priority: 'p1' });
+  }
+
+  await page.goto('/');
+  await page.locator(`.card[data-id="${source.id}"]`).click();
+  await page.getByLabel('更多操作').click();
+  await page.getByRole('button', { name: '关系与管理' }).click();
+  const relations = page.locator('.sect[data-k="rel"]');
+  await relations.locator('.sect-toggle').click();
+
+  for (const action of ['data-merge', 'data-set-parent', 'data-add-dep']) {
+    const opener = relations.locator(`[${action}]`);
+    await opener.click();
+    const dlg = page.locator('.rel-dlg');
+    const filter = dlg.getByLabel('按标题或项目名筛选');
+    const rows = dlg.locator('.rel-pick');
+    const firstRow = rows.filter({ hasText: first.title });
+    const secondRow = rows.filter({ hasText: second.title });
+
+    await filter.fill(first.title.toUpperCase());
+    await expect(dlg.locator('.rel-pick:not([hidden])')).toHaveCount(1);
+    await firstRow.click();
+    await filter.fill(otherProject);
+    await expect(firstRow).toBeHidden();
+    await expect(firstRow.locator('input')).toBeChecked();
+    await expect(secondRow).toBeVisible();
+    await filter.press('Enter');
+    await expect(dlg).toBeVisible();
+
+    if (action === 'data-add-dep') {
+      await secondRow.click();
+      await dlg.getByRole('button', { name: '加上' }).click();
+      await expect(dlg).toBeHidden();
+      const response = await request.get(`/api/tasks/${source.id}/links`);
+      const { asFrom } = await response.json();
+      expect(asFrom.filter(link => link.kind === 'depends_on').map(link => link.to_id).sort())
+        .toEqual([first.id, second.id].sort());
+    } else {
+      await filter.fill('没有此候选');
+      await expect(dlg.getByRole('status')).toHaveText('没有匹配的任务');
+      await filter.clear();
+      await expect(firstRow).toBeVisible();
+      await expect(firstRow.locator('input')).toBeChecked();
+      await filter.press('Escape');
+      await expect(dlg).toBeHidden();
+      await expect(opener).toBeFocused();
+    }
+  }
 });

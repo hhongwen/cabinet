@@ -139,10 +139,34 @@ test('可自定义澄清、先出方案并采纳后交办开发', async ({ page,
     title: '先出实施方案', project_id: project.id, classify: false, dev_ready: false, dev_gaps: ['保留范围？']
   } });
   const task = await response.json();
+  let releaseModels;
+  const modelsReady = new Promise(resolve => { releaseModels = resolve; });
+  await page.route('**/api/models', async route => {
+    await modelsReady;
+    await route.fulfill({ json: { agents: { opencode: [{ id: 'magpie/e2e-dev' }, { id: 'magpie/e2e-plan' }] } } });
+  });
   await page.goto('/');
   await page.locator('[data-view="clarify"]').click();
   await page.locator(`.card[data-id="${task.id}"]`).click();
   const overview = page.locator('#drOverview');
+  const advanced = overview.locator('.flow-adv');
+  const dispatchActions = overview.locator('.dr-clarify .flow-actions');
+  try {
+    await expect(dispatchActions.getByRole('button')).toHaveText(['确认并交办开发', '先出方案', '直通开发']);
+    await expect(advanced).toHaveJSProperty('open', false);
+    await advanced.getByText('高级派工与模型覆盖').click();
+    await expect(advanced.getByRole('button', { name: '双模型盲写' })).toBeVisible();
+    await advanced.getByText('强模型交叉合成').click();
+  } finally {
+    releaseModels();
+  }
+  await expect(advanced.locator('[data-flow-model="plan"] option')).toHaveCount(3);
+  await expect(advanced).toHaveJSProperty('open', true);
+  await expect(advanced.getByRole('checkbox', { name: '强模型交叉合成' })).toBeChecked();
+  const planModel = advanced.getByRole('button', { name: /^规划模型/ });
+  await planModel.click();
+  await overview.getByRole('listbox', { name: '规划模型' }).getByRole('option', { name: 'magpie/e2e-plan' }).click();
+  await expect(planModel).toBeFocused();
   await expect(overview.getByRole('radio', { name: '按常规默认处理' })).toBeVisible();
   await overview.getByRole('radio', { name: '自定义…' }).check();
   await overview.getByRole('textbox', { name: /保留范围/ }).fill('只保留旧数据');
@@ -152,8 +176,21 @@ test('可自定义澄清、先出方案并采纳后交办开发', async ({ page,
   await expect(overview).toContainText('方案待采纳');
   const before = await (await request.get(`/api/tasks/${task.id}/sessions`)).json();
   expect(before.sessions.map(s => s.role)).toEqual(['plan']);
+  expect(before.sessions[0].model).toBe('magpie/e2e-plan');
+  await expect(overview.locator('.flow-actions').getByRole('button'))
+    .toHaveText(['送方案审阅', '直接拍板并开发', '查看规划会话']);
+  const planOptions = overview.locator('.flow-options');
+  await expect(planOptions.getByRole('checkbox', { name: '复杂需求·追加强模型复核' })).toBeVisible();
+  const devModel = planOptions.getByRole('button', { name: /^开发模型/ });
+  await devModel.press('ArrowDown');
+  await expect(overview.getByRole('listbox', { name: '开发模型' })).toBeVisible();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Enter');
+  await expect(devModel).toHaveAccessibleName('开发模型 · magpie/e2e-dev');
   await overview.getByRole('button', { name: '直接拍板并开发' }).click();
   await expect(overview.getByRole('button', { name: '确认验收完成' })).toBeVisible({ timeout: 15000 });
+  const { sessions } = await (await request.get(`/api/tasks/${task.id}/sessions`)).json();
+  expect(sessions.find(s => s.role === 'dev').model).toBe('magpie/e2e-dev');
   const detail = await (await request.get(`/api/tasks/${task.id}`)).json();
   expect(detail.task.brief).toContain('只保留旧数据');
   expect(detail.task.brief).toContain('已采纳的方案');

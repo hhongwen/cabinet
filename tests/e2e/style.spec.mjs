@@ -44,7 +44,7 @@ async function measure(page) {
       panel: dlg.getBoundingClientRect().toJSON(),
       fields: [
         ...dlg.querySelectorAll('.sel--field > .sel-btn'),
-        ...dlg.querySelectorAll('.agent-form > label > input'),
+        ...dlg.querySelectorAll('.agent-form input'),
       ].map(info),
       footer: [...dlg.querySelectorAll('.rel-act button')].map((b) => ({
         text: b.textContent.trim(),
@@ -71,7 +71,7 @@ test('Agent 会话弹窗：字段与按钮同一套形状', async ({ page, reque
 
   // 1) 字段：下拉和输入框必须是同一档高度、同一种圆角
   //    36px 是「表单字段」那一档（.sel--field 也是 36px）
-  expect(m.fields.length).toBeGreaterThanOrEqual(3);
+  expect(m.fields.length).toBe(4);
   for (const f of m.fields) {
     expect(f.height, `字段高度不一致：${JSON.stringify(m.fields)}`).toBe(36);
     expect(f.radius, `字段圆角不一致：${JSON.stringify(m.fields)}`).toBe('9px');
@@ -126,7 +126,7 @@ test('窄屏深色：设置和待决定的页脚可达，选项跟随全局主�
   await model.fill('test/');
   await cfg.getByRole('option', { name:'test/b' }).click();
   await expect(model).toHaveValue('test/b');
-  const backend = cfg.locator('.field').first().locator('.sel-btn');
+  const backend = cfg.getByRole('button', { name: /模型通道/ });
   await backend.click();
   const selected = cfg.getByRole('option', { selected:true });
   const contrast = await selected.evaluate(el => {
@@ -156,14 +156,63 @@ test('窄屏深色：设置和待决定的页脚可达，选项跟随全局主�
   expect(contrast.option).toBeGreaterThanOrEqual(4.5);
   await page.keyboard.press('Escape');
   await expect(cfg).toBeVisible();
+  await cfg.getByRole('tab', { name: '角色与 Prompt' }).click();
+  const content = cfg.locator('.dlg-content');
+  const dev = cfg.locator('.role-default-row[data-role="dev"]');
+  await expect(dev.getByText('推理档位', { exact: true })).toBeVisible();
+  const columns = () => dev.evaluate(row => getComputedStyle(row).gridTemplateColumns.split(' ').length);
+  expect(await columns()).toBe(3);
+  expect(await content.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  for (const width of [768, 1280]) {
+    await page.setViewportSize({ width, height: 700 });
+    await expect(cfg.locator('#cfg-role-core .role-default-head')).toBeVisible();
+    expect(await columns()).toBe(5);
+    expect(await content.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  }
+  await page.setViewportSize({ width:360, height:480 });
   await cancel.click();
   await page.locator('#navDecisions').click();
   const inbox = page.getByRole('dialog', { name:'全局待决定' });
   await inbox.getByRole('button', { name:'关闭' }).click({ trial:true });
   const box = await inbox.boundingBox();
+  expect(box.width).toBe(336);
   expect(box.x).toBeGreaterThanOrEqual(0);
   expect(box.x + box.width).toBeLessThanOrEqual(360);
   expect(await inbox.locator('.dlg-content').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await page.setViewportSize({ width:1280, height:700 });
+  expect((await inbox.boundingBox()).width).toBe(560);
+});
+
+test('项目编辑弹窗：宽屏分组，窄屏页脚可达', async ({ page, request }) => {
+  const created = await request.post('/api/projects', { data: { name: title('p-editor') } });
+  expect(created.ok()).toBeTruthy();
+  const project = await created.json();
+  await page.goto('/');
+  await page.locator('#settingsBtn').click();
+  const projectsTab = page.getByRole('tab', { name: '项目管理' });
+  await projectsTab.click();
+  await page.locator(`#projList .proj-row[data-pid="${project.id}"]`).click();
+  const editor = page.getByRole('dialog', { name: '编辑项目' });
+  await expect(editor.getByLabel('名称', { exact: true })).toBeFocused();
+  expect((await editor.boundingBox()).width).toBe(560);
+  const remove = editor.getByRole('button', { name: '删除', exact: true });
+  const cancel = editor.getByRole('button', { name: '取消' });
+  const left = await remove.boundingBox();
+  const right = await cancel.boundingBox();
+  expect(right.x - (left.x + left.width)).toBeGreaterThan(8);
+
+  await page.setViewportSize({ width:360, height:480 });
+  const box = await editor.boundingBox();
+  expect(box.width).toBe(336);
+  expect(box.x).toBeGreaterThanOrEqual(0);
+  expect(box.x + box.width).toBeLessThanOrEqual(360);
+  expect(await editor.locator('.dlg-content').evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  for (const name of ['归档项目', '删除', '取消', '保存']) {
+    await editor.getByRole('button', { name, exact: true }).click({ trial:true });
+  }
+  await page.keyboard.press('Escape');
+  await expect(editor).toBeHidden();
+  await expect(projectsTab).toBeFocused();
 });
 
 test('关系弹窗：勾选行不许露出原生 checkbox / radio', async ({ page, request }) => {
@@ -180,7 +229,7 @@ test('关系弹窗：勾选行不许露出原生 checkbox / radio', async ({ pag
   await page.locator('.card').first().click();
   await expect(page.locator('.drawer')).toHaveClass(/on/);
   await page.getByLabel('更多操作').click();
-  await page.getByRole('button', { name: '任务属性与关系' }).click();
+  await page.getByRole('button', { name: '关系与管理' }).click();
   await page.locator('.sect[data-k="rel"] .sect-toggle').click();
   await page.locator('[data-merge]').first().click();
   await expect(page.locator('.rel-dlg')).toBeVisible();

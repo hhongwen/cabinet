@@ -14,13 +14,29 @@ test('挂 Agent：选择角色后弹窗保留并真正提交', async ({ page, re
   expect(res.ok()).toBeTruthy();
   const task = await res.json();
 
+  const models = [{ id: 'test/a' }, { id: 'test/b' }];
+  await page.route('**/api/models', route => route.fulfill({
+    json: { agents: { opencode: models, codex: models } }
+  }));
+  const catalogue = page.waitForResponse('**/api/models');
   await page.goto('/');
   await page.locator(`.card[data-id="${task.id}"]`).click();
   await page.click('[data-dr-tab="agents"]');
-  await page.click('[data-agent-new]');
+  await catalogue;
+  const quick = page.locator('#agentQuick');
+  await quick.locator('.agent-quick-role').selectOption('plan');
+  await quick.getByRole('button', { name: '展开模型清单' }).click();
+  await quick.getByRole('option', { name: 'test/b' }).click();
+  await expect(quick.getByRole('combobox', { name: '会话模型' })).toHaveValue('test/b');
+
+  const custom = page.locator('[data-agent-new="1"]');
+  await expect(custom).toHaveText('自定义新建…');
+  await expect(custom).toHaveAttribute('title', '自定义 Agent、角色与工作目录');
+  await custom.click();
 
   const dlg = page.locator('.rel-dlg');
-  await expect(dlg).toBeVisible();
+  const model = dlg.getByRole('combobox', { name: '模型' });
+  await expect(model).toBeVisible();
 
   // 第一个 .sel 是角色。选「审阅」后，pickSel 会重建菜单节点；
   // 如果事件继续冒泡，document 的「点外面关闭」会把整个弹窗收掉。
@@ -31,9 +47,22 @@ test('挂 Agent：选择角色后弹窗保留并真正提交', async ({ page, re
   await expect(dlg.locator('.agent-form .sel').nth(0).locator('.lbl')).toHaveText('审阅');
   await expect(dlg.locator('.agent-role')).toHaveValue('review');
 
-  // 填一个真实目录并提交，确认角色不是只在 UI 里变了。
+  await dlg.getByRole('button', { name: '展开模型清单' }).click();
+  await expect(dlg.getByRole('option', { name: 'test/b' })).toBeVisible();
+  await model.press('Escape');
+  await expect(dlg).toBeVisible();
+  await expect(model).toHaveAttribute('aria-expanded', 'false');
+  await dlg.getByRole('button', { name: '展开模型清单' }).click();
+  await model.press('ArrowDown');
+  await model.press('Enter');
+  await expect(model).toHaveValue('test/b');
+
   await dlg.locator('.agent-dir').fill(process.cwd());
   await dlg.locator('[data-ok]').click();
   await expect(dlg).toBeHidden();
   await expect(page.locator('#drAgents')).toContainText('审阅');
+  const saved = await request.get(`/api/tasks/${task.id}/sessions`);
+  expect((await saved.json()).sessions).toEqual([
+    expect.objectContaining({ role: 'review', model: 'test/b' })
+  ]);
 });

@@ -22,14 +22,25 @@ test('全局待决定：打开指定审理并仅确认该记录', async ({ page,
   await request.post('/api/tasks/' + task.id + '/review-policies', {
     data: { acceptance: '人工确认即可', autoClose: false, maxRounds: 2, requireDiff: false, requireTest: false }
   });
-  const first = (await (await request.post('/api/tasks/' + task.id + '/review/start', { data: {} })).json()).review;
-  const second = (await (await request.post('/api/tasks/' + task.id + '/review/start', { data: {} })).json()).review;
-
+  const startRoute = '/api/tasks/' + task.id + '/review/start';
   await page.goto('/');
+  await page.locator(`.card[data-id="${task.id}"]`).click();
+  await page.locator('[data-dr-tab="materials"]').click();
+  const sect = page.locator('.sect[data-k="review"]');
+  await expect(sect.locator('.sect-h button')).toHaveCount(1);
+  await sect.locator('.sect-toggle').press('Enter');
+  const actions = sect.locator('.sect-b .dec-act');
+  await expect(actions.getByRole('button')).toHaveText(['更新审理授权', '登记测试结果', '开始审理', '人工结案']);
+  const firstResponse = page.waitForResponse(res => res.url().endsWith(startRoute) && res.request().method() === 'POST');
+  await actions.getByRole('button', { name: '开始审理' }).click();
+  const first = (await (await firstResponse).json()).review;
+  await expect(sect.locator('.sect-toggle')).toContainText('受控审理 ·');
+  await page.locator('#drClose').click();
+  const second = (await (await request.post(startRoute, { data: {} })).json()).review;
+
   await page.click('#navDecisions');
   await expect(page.locator('#decDlg')).toContainText('审理待确认');
   await page.locator(`#decDlg [data-record="${first.id}"]`).click();
-  const sect = page.locator('.sect[data-k="review"]');
   await expect(sect).toBeVisible();
   await sect.getByRole('button', { name: '人工确认', exact: true }).click();
   await expect(sect).toContainText('待验收');
