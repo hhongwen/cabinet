@@ -7,6 +7,7 @@
 //
 // 端口被占时不报错，直接退出（说明已经有一个在跑了）。
 
+import { collaborationReport } from './collaboration-report.mjs';
 import http from 'node:http';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -1417,7 +1418,10 @@ export function createHandler(core, opts = {}) {
           needRunner();
 
           if (req.method === 'GET') {
-            return json(res, 200, { sessions: core.listSessions(taskId) });
+            return json(res, 200, {
+              sessions: core.listSessions(taskId),
+              collaboration: collaborationReport(core.conn(), taskId),
+            });
           }
 
           if (req.method === 'POST') {

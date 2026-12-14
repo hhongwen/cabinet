@@ -497,7 +497,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
         slot: 'plan', plan_turn_id: planTurn.id, review_turn_id: reviewTurnId || null,
         round: round + 1
       },
-      options: { raw: true },
+      options: { raw: true, reworkReason: '方案退回' },
       claimMessage: '方案修订材料已发送，待核对该会话',
       failureMessage: '方案修订未完成'
     });
@@ -515,6 +515,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
         slot: 'dev', source_turn_id: currentTurn.id, round: round + 1,
         stage: payload.type
       },
+      options: { reworkReason: payload.type === 'test' ? '自动测试退回' : '审阅退回' },
       claimMessage: '修复材料已发送，待核对该会话',
       failureMessage: '自动修复未完成'
     });
@@ -1122,7 +1123,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     if (!text) throw new Error('请选择需要修复的测试或审阅意见');
     const done = begin(id, job => {
       checkJob(id, job);
-      return startTurn(job, session, '修复已确认的交付问题：\n\n' + text).turn;
+      return startTurn(job, session, '修复已确认的交付问题：\n\n' + text, { reworkReason: '人工退回' }).turn;
     });
     setLive(id, 'developing', '正在交回原开发会话修复');
     return { queued: true, done };

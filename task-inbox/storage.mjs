@@ -154,7 +154,7 @@ export function openSqlite(file) {
 // ---------- schema ----------
 
 // 版本号存在 meta 里。加字段时：把 SCHEMA_VERSION +1，在 MIGRATIONS 里补一条。
-export const SCHEMA_VERSION = 33;
+export const SCHEMA_VERSION = 34;
 
 const FEISHU_SCHEMA = `
 CREATE TABLE IF NOT EXISTS feishu_bindings (
@@ -371,6 +371,7 @@ CREATE TABLE IF NOT EXISTS session_turns (
   summary_at    TEXT,
   started_at    TEXT,
   ended_at      TEXT,
+  metrics       TEXT,
   created_at    TEXT NOT NULL,
   updated_at    TEXT NOT NULL
 );
@@ -1214,6 +1215,11 @@ CREATE INDEX IF NOT EXISTS idx_review_cases_task ON review_cases(task_id, create
       session_seeded_at = NULL, agents_md_hash = ''
       WHERE session_agent = 'codex' OR role = 'personal'`);
     db.exec("UPDATE feishu_bindings SET trigger_mode = 'mention' WHERE trigger_mode <> 'mention'");
+  },
+  33: db => {
+    if (!db.all('PRAGMA table_info(session_turns)').some(col => col.name === 'metrics')) {
+      db.exec('ALTER TABLE session_turns ADD COLUMN metrics TEXT');
+    }
   }
 };
 

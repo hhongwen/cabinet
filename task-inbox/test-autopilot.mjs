@@ -351,6 +351,9 @@ try {
   await call('POST', planAuto.route + '/review-plan', { strongReview: true });
   const planPassed = await waitFor(planAuto, r => r.plan_review?.state === 'ready');
   assert.equal(planPassed.plan_review.rounds, 1);
+  const planReport = (await call('GET', planAuto.route + '/sessions')).collaboration;
+  assert.equal(planReport.rework_count, 1);
+  assert.ok(planReport.turns.some(t => t.rework_reason === '方案退回'));
   assert.equal(planPassed.plan_review.history[0].fallback, true);
   assert.ok(planPassed.plan_review.history.some(item => item.slot === 'design_review_strong'));
   assert.equal(planPassed.task.live_state, null);
@@ -410,6 +413,9 @@ try {
   await call('POST', devAuto.route + '/dispatch', { role: 'dev' });
   const devReady = await waitFor(devAuto, r => r.delivery?.state === 'ready');
   assert.equal(devReady.delivery.rounds, 2);
+  const devReport = (await call('GET', devAuto.route + '/sessions')).collaboration;
+  assert.equal(devReport.rework_count, 2);
+  assert.deepEqual(devReport.turns.map(t => t.rework_reason).filter(Boolean).sort(), ['自动测试退回','审阅退回'].sort());
   assert.equal(devReady.delivery.review.verdict, 'pass');
   assert.ok(devReady.delivery.history.some(item => item.stage === 'test' && item.state === 'failed'));
   assert.equal(launches.filter(x => x.session.task_id === devAuto.id && x.session.role === 'dev').length, 3);

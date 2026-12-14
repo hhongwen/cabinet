@@ -1,0 +1,188 @@
+{
+  "id": "CAB-EXP-002",
+  "model": "magpie/auto/deepseek-v4.1-flash#max",
+  "initial": [
+    "store",
+    "report",
+    "ui"
+  ],
+  "followups": [
+    "normalize",
+    "polish",
+    "totals",
+    "label",
+    "timing"
+  ],
+  "opencode": {
+    "roles": {
+      "label": {
+        "seconds": 23,
+        "steps": 3,
+        "tools": {
+          "read": 1,
+          "edit": 3
+        },
+        "tokens": {
+          "input": 15590,
+          "output": 677,
+          "reasoning": 734,
+          "cache_read": 26240,
+          "cache_write": 0
+        },
+        "reported_cost": 0
+      },
+      "normalize": {
+        "seconds": 40,
+        "steps": 5,
+        "tools": {
+          "read": 2,
+          "edit": 2
+        },
+        "tokens": {
+          "input": 16286,
+          "output": 936,
+          "reasoning": 1582,
+          "cache_read": 54784,
+          "cache_write": 0
+        },
+        "reported_cost": 0
+      },
+      "polish": {
+        "seconds": 68,
+        "steps": 3,
+        "tools": {
+          "read": 1,
+          "edit": 1
+        },
+        "tokens": {
+          "input": 20163,
+          "output": 2526,
+          "reasoning": 3584,
+          "cache_read": 26240,
+          "cache_write": 0
+        },
+        "reported_cost": 0
+      },
+      "report": {
+        "seconds": 235,
+        "steps": 6,
+        "tools": {
+          "read": 2,
+          "write": 1,
+          "edit": 2
+        },
+        "tokens": {
+          "input": 36376,
+          "output": 2961,
+          "reasoning": 20720,
+          "cache_read": 103808,
+          "cache_write": 0
+        },
+        "reported_cost": 0
+      },
+      "store": {
+        "seconds": 141,
+        "steps": 9,
+        "tools": {
+          "read": 9,
+          "edit": 12
+        },
+        "tokens": {
+          "input": 29701,
+          "output": 3202,
+          "reasoning": 11599,
+          "cache_read": 153984,
+          "cache_write": 0
+        },
+        "reported_cost": 0
+      },
+      "timing": {
+        "seconds": 20,
+        "steps": 3,
+        "tools": {
+          "read": 1,
+          "edit": 1
+        },
+        "tokens": {
+          "input": 12998,
+          "output": 220,
+          "reasoning": 23,
+          "cache_read": 24704,
+          "cache_write": 0
+        },
+        "reported_cost": 0
+      },
+      "totals": {
+        "seconds": 85,
+        "steps": 4,
+        "tools": {
+          "read": 2,
+          "write": 1
+        },
+        "tokens": {
+          "input": 24368,
+          "output": 2227,
+          "reasoning": 6325,
+          "cache_read": 40704,
+          "cache_write": 0
+        },
+        "reported_cost": 0
+      },
+      "ui": {
+        "seconds": 144,
+        "steps": 3,
+        "tools": {
+          "read": 1,
+          "edit": 1
+        },
+        "tokens": {
+          "input": 25446,
+          "output": 1369,
+          "reasoning": 11410,
+          "cache_read": 24960,
+          "cache_write": 0
+        },
+        "reported_cost": 0
+      }
+    },
+    "parallel_seconds": 345
+  },
+  "reported_cost_verified": false,
+  "actual_cost": null,
+  "replay": {
+    "turn_count": 8,
+    "measured_count": 8,
+    "timed_count": 8,
+    "elapsed_ms": 331000,
+    "cumulative_ms": 756000,
+    "parallel_ms": 234000,
+    "rework_count": 0,
+    "totals": {
+      "input_tokens": 636352,
+      "output_tokens": 14118,
+      "reasoning_tokens": 55977,
+      "cache_read_tokens": 455424,
+      "cache_write_tokens": 0,
+      "total_tokens": 706447,
+      "cost": null
+    }
+  },
+  "replay_scope": "Sanitized step_finish records through fake CLI and real adapter. External followups have no Cabinet rework tags.",
+  "codex_before_and_acceptance": {
+    "account_5h": [
+      16,
+      32
+    ],
+    "account_week": [
+      2,
+      5
+    ],
+    "token_count_events": 42,
+    "uncached_input": 39162
+  },
+  "checks": {
+    "npm": true,
+    "playwright_passed": 68,
+    "style": true
+  }
+}

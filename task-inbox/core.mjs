@@ -3149,21 +3149,67 @@ export function createCore(dataDir) {
     return { removed: s, removedTurnFiles, removedArtifacts };
   }
 
-  function startTurn(sessionId, userText) {
+  const USAGE_KEYS = ['input_tokens', 'output_tokens', 'reasoning_tokens',
+    'cache_read_tokens', 'cache_write_tokens', 'total_tokens', 'cost'];
+  const REWORK_REASONS = [
+    [/方案/, '方案退回'],
+    [/自动测试|测试/, '自动测试退回'],
+    [/审阅|评审/, '审阅退回'],
+    [/人工/, '人工退回']
+  ];
+  function normalizeReworkReason(value) {
+    const text = value == null ? '' : String(value).trim();
+    if (!text) return null;
+    const hit = REWORK_REASONS.find(([pattern]) => pattern.test(text));
+    return hit ? hit[1] : null;
+  }
+  function safeUsage(value, agent) {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+    const source = agent == null ? '' : String(agent).trim().toLowerCase();
+    const isCodex = source === 'codex';
+    const usage = {};
+    let reported = false;
+    for (const key of USAGE_KEYS) {
+      const n = value[key];
+      const ok = typeof n === 'number' && Number.isFinite(n)
+        && (key === 'cost' ? n > 0 : n >= 0);
+      let normalized = ok ? n : null;
+      // Codex 适配器用 0 表示未知，不能用它冒充真实值。
+      if (isCodex && (key === 'reasoning_tokens'
+        || key === 'cache_write_tokens' || key === 'cost')) {
+        normalized = null;
+      }
+      // 没有 metrics 就不知道轮次由谁产生，费用不可信。
+      if (!source && key === 'cost') normalized = null;
+      usage[key] = normalized;
+      if (normalized !== null) reported = true;
+    }
+    return reported ? usage : null;
+  }
+
+  function startTurn(sessionId, userText, { reworkReason = null } = {}) {
     const d = conn();
-    requireSession(sessionId);
+    const session = requireSession(sessionId);
     const text = String(userText || '').trim();
     if (!text) throw new Error('说点什么再发送');
 
     const now = nowIso();
     const id = newTurnId();
+    const metrics = JSON.stringify({
+      agent: session.agent || null,
+      model: session.model || null,
+      role: session.role || null,
+      effort: session.effort || null,
+      rework_reason: normalizeReworkReason(reworkReason),
+      usage: null
+    });
     try {
       d.run(
         `INSERT INTO session_turns
            (id, session_id, status, user_text, result_text, error, events_file, external_ref,
-            exit_code, started_at, ended_at, created_at, updated_at)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-        [id, sessionId, 'queued', text, '', '', null, null, null, null, null, now, now]
+            exit_code, started_at, ended_at, created_at, updated_at, metrics)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        [id, sessionId, 'queued', text, '', '', null, null, null, null, null, now, now, metrics]
       );
     } catch (e) {
       // 部分唯一索引负责并发拦截。把数据库错误翻成人话，别让前端看到
@@ -3216,15 +3262,38 @@ export function createCore(dataDir) {
     }
 
     const now = nowIso();
+    const row = d.get('SELECT metrics FROM session_turns WHERE id = ?', [turnId]);
+    let metrics = {};
+    try {
+      metrics = row && row.metrics ? JSON.parse(row.metrics) : {};
+    } catch (e) {
+      metrics = {};
+    }
+    if (!metrics || typeof metrics !== 'object' || Array.isArray(metrics)) metrics = {};
+
+    const usage = safeUsage(result && result.usage, metrics.agent);
+    let usageSet = '';
+    let usageValues = [];
+    if (usage) {
+      usageSet = ', metrics = ?';
+      usageValues = [JSON.stringify({
+        agent: metrics.agent == null ? null : metrics.agent,
+        model: metrics.model == null ? null : metrics.model,
+        role: metrics.role == null ? null : metrics.role,
+        effort: metrics.effort == null ? null : metrics.effort,
+        rework_reason: metrics.rework_reason == null ? null : metrics.rework_reason,
+        usage
+      })];
+    }
     d.tx(() => {
       d.run(
         `UPDATE session_turns
             SET status = ?, result_text = ?, error = ?, exit_code = ?,
-                ended_at = ?, updated_at = ?
+                ended_at = ?, updated_at = ?${usageSet}
           WHERE id = ?`,
         [status, text, String(result.error || '').slice(0, 4000),
           result.exitCode === undefined || result.exitCode === null ? null : Number(result.exitCode),
-          now, now, turnId]
+          now, now, ...usageValues, turnId]
       );
       // 一轮结束后会话本身是可用的；只有「不知道这一轮到底跑完没有」才留 unknown。
       d.run('UPDATE agent_sessions SET status = ?, updated_at = ? WHERE id = ?',

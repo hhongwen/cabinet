@@ -96,6 +96,9 @@ test('直通开发的审阅意见可选中退回原会话', async ({ page, reque
   const dev = sessions.filter(session => session.role === 'dev');
   expect(dev).toHaveLength(1);
   expect(dev[0].turn_count).toBe(2);
+  const { collaboration } = await (await request.get('/api/tasks/'+task.id+'/sessions')).json();
+  expect(collaboration.rework_count).toBe(1);
+  expect(collaboration.turns.some(t=>t.rework_reason==='人工退回')).toBeTruthy();
   expect(dev[0].last_turn.user_text).toContain('请处理边界情况');
 });
 

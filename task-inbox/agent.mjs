@@ -314,7 +314,7 @@ export function createAgentRunner(opts = {}) {
     }
   }
 
-  function start({ sessionId, text, raw = false, readOnly = false, outputSchemaPath = '' }) {
+  function start({ sessionId, text, raw = false, readOnly = false, outputSchemaPath = '', reworkReason = null }) {
     if (closing) throw new Error('运行器正在退出');
     const session = core.getSession(sessionId);
     if (!session) throw new Error('会话不存在: ' + sessionId);
@@ -364,7 +364,7 @@ export function createAgentRunner(opts = {}) {
     if (writer === sessionId) throw new Error('这个会话还有一轮在执行');
     if (writer) throw new Error('这个 Git 工作区已有一轮在执行，请等待或停止该轮');
 
-    const turn = core.startTurn(sessionId, clean);
+    const turn = core.startTurn(sessionId, clean, { reworkReason });
     // 事件文件路径是**存进数据库**的，必须用 POSIX 分隔符：
     // Windows 的 path.join 会写成 sessions\turn.jsonl，把库换到 macOS 后
     // path.resolve 会把反斜杠当成文件名字符，清理就找不到它了。
@@ -597,7 +597,8 @@ export function createAgentRunner(opts = {}) {
           status,
           resultText: result ? result.resultText : '',
           error,
-          exitCode: result ? result.exitCode : null
+          exitCode: result ? result.exitCode : null,
+          usage: result ? result.usage : null
         });
       } finally {
         try { snapshots?.close(); } catch { /* 临时 Git 数据清理失败不改终态 */ }
