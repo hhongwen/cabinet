@@ -10,6 +10,7 @@
 // 形状变了，只需要改这一个文件。
 
 import fs from 'node:fs';
+import path from 'node:path';
 import { spawn, spawnSync, execFile } from 'node:child_process';
 
 import { resolveCliBin } from './backend.mjs';
@@ -31,7 +32,11 @@ export function parseEventLine(line) {
     messageID: part.messageID || e.messageID || null,
     text: typeof part.text === 'string' ? part.text
       : (typeof e.text === 'string' ? e.text : ''),
-    finishReason: e.type === 'step_finish' ? (part.reason || e.reason || null) : null
+    finishReason: e.type === 'step_finish' ? (part.reason || e.reason || null) : null,
+    tokens: e.type === 'step_finish' ? part.tokens ?? null : null,
+    cost: e.type === 'step_finish' ? part.cost ?? 0 : 0,
+    error: e.type === 'error' ? [e.error?.message, e.error?.data?.message, e.error, e.message]
+      .find(message => typeof message === 'string' && message.trim()) || '' : ''
   };
 }
 
@@ -210,6 +215,26 @@ export function createOpenCodeAdapter(opts = {}) {
     return { externalSessionId: newExternalSessionId(), created: true };
   }
 
+  function sessionEnv(session, configPath) {
+    const runEnv = {
+      ...env,
+      PWD: session.working_directory,
+      ...(session.read_only && configPath ? { OPENCODE_CONFIG: configPath } : {})
+    };
+    if (session.read_only || session.isolated_feishu === true) delete runEnv.OPENCODE_CONFIG_CONTENT;
+    if (session.isolated_feishu === true) {
+      if (!session.isolated_xdg_config || !configPath) throw new Error('飞书会话缺少 OpenCode 隔离配置');
+      // OPENCODE_CONFIG 会合并全局文件，单独设置 mcp: {} 不会清掉已有 MCP。
+      runEnv.XDG_CONFIG_HOME = session.isolated_xdg_config;
+      runEnv.OPENCODE_CONFIG_DIR = path.dirname(configPath);
+      runEnv.OPENCODE_CONFIG = configPath;
+      runEnv.OPENCODE_DISABLE_PROJECT_CONFIG = '1';
+      runEnv.OPENCODE_DISABLE_CLAUDE_CODE = '1';
+      delete runEnv.OPENCODE_CLI_CONFIG_CONTENT;
+    }
+    return runEnv;
+  }
+
   async function runTurn({ session, text, onEvent, signal }) {
     if (!session || !session.external_session_id) {
       throw new Error('会话还没绑定外部 Session ID');
@@ -228,16 +253,9 @@ export function createOpenCodeAdapter(opts = {}) {
     // 会被创建到 Cabinet 项目下，哪怕工作目录写的是 novartis（已实测）。
     // 所以所有 Session 都必须把 PWD 指到它自己的工作目录；只读模式再加
     // 专用权限配置。
-    const runEnv = {
-      ...env,
-      PWD: session.working_directory,
-      ...(session.read_only ? { OPENCODE_CONFIG: configPath } : {})
-    };
-    if (session.read_only) delete runEnv.OPENCODE_CONFIG_CONTENT;
-
     const child = spawn(base.command, args, {
       cwd: session.working_directory,
-      env: runEnv,
+      env: sessionEnv(session, configPath),
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe']
     });
@@ -247,6 +265,11 @@ export function createOpenCodeAdapter(opts = {}) {
     let stdinError = null;
     let lastMessageID = null;
     let finalReason = null;
+    let sawError = false;
+    let errorMessage = '';
+    let usage = null;
+    let cost = 0;
+    const count = value => Number.isFinite(value) ? Math.max(0, value) : 0;
     const steps = [];
     let current = [];
 
@@ -274,6 +297,27 @@ export function createOpenCodeAdapter(opts = {}) {
         current.push(parsed.text);
       } else if (parsed.type === 'step_finish') {
         finalReason = parsed.finishReason;
+        cost += count(parsed.cost);
+        const tokens = parsed.tokens;
+        const read = tokens?.cache?.read;
+        const write = tokens?.cache?.write;
+        if ([tokens?.input, tokens?.output, tokens?.reasoning, tokens?.total, read, write].some(Number.isFinite)) {
+          usage ??= { input_tokens: 0, output_tokens: 0, reasoning_tokens: 0, cache_read_tokens: 0,
+            cache_write_tokens: 0, total_tokens: 0, cost: 0 };
+          // OpenCode reports uncached input separately from cache reads and writes.
+          const input = count(tokens.input) + count(read) + count(write);
+          const output = count(tokens.output);
+          const reasoning = count(tokens.reasoning);
+          usage.input_tokens += input;
+          usage.output_tokens += output;
+          usage.reasoning_tokens += reasoning;
+          usage.cache_read_tokens += count(read);
+          usage.cache_write_tokens += count(write);
+          usage.total_tokens += count(tokens.total) || (input + output + reasoning);
+        }
+      } else if (parsed.type === 'error') {
+        sawError = true;
+        if (parsed.error) errorMessage = parsed.error;
       }
     };
 
@@ -311,13 +355,16 @@ export function createOpenCodeAdapter(opts = {}) {
       child.on('close', (code) => {
         if (stdoutBuf.trim()) flushLine(stdoutBuf);
         if (current.length) steps.push(current);
+        if (usage) usage.cost = cost;
         resolve({
           externalRef: lastMessageID,
           resultText: steps.length
             ? steps[steps.length - 1].join('\n')
             : steps.join('\n'),
           exitCode: code === null ? null : Number(code),
-          finalReason,
+          finalReason: finalReason || (sawError ? 'error' : null),
+          error: errorMessage,
+          usage,
           stderr,
           stdinError: stdinError ? stdinError.message : null,
           aborted
@@ -339,18 +386,12 @@ export function createOpenCodeAdapter(opts = {}) {
     if (!session || !session.external_session_id) {
       throw new Error('会话还没绑定外部 Session ID');
     }
-    const args = [...base.args, 'session', 'export', session.external_session_id];
-    if (session.read_only) args.unshift('--standalone');
+    const args = [...base.args, ...(session.read_only ? ['--standalone'] : []), 'session', 'export', session.external_session_id];
     const configPath = session.readonly_config || opts.readOnlyConfig || '';
-    const runEnv = {
-      ...env,
-      PWD: session.working_directory,
-      ...(session.read_only && configPath ? { OPENCODE_CONFIG: configPath } : {})
-    };
     const out = await new Promise((resolve, reject) => {
       execFile(base.command, args, {
         cwd: session.working_directory,
-        env: runEnv,
+        env: sessionEnv(session, configPath),
         windowsHide: true,
         maxBuffer: 32 * 1024 * 1024,
         timeout: exportTimeoutMs,

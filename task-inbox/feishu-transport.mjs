@@ -34,7 +34,7 @@ export async function createFeishuTransport(settings) {
   };
   // SDK 的默认 token cache 按 App ID 共享。独立 cache 确保测试新密钥会实际换 token。
   const client = new Client({ ...config, cache: new DefaultCache() });
-  const { chat, message, messageResource } = client.im.v1;
+  const { chat, chatMembers, message, messageResource, messageReaction } = client.im.v1;
   let ws;
 
   async function api(call) {
@@ -105,6 +105,28 @@ export async function createFeishuTransport(settings) {
     return groups;
   }
 
+  async function listChatMembers({ chatId }) {
+    const items = [];
+    let pageToken;
+    try {
+      for (let page = 0; page < 5; page++) {
+        const { data } = await api(() => chatMembers.get({
+          path: { chat_id: chatId },
+          params: { member_id_type: 'open_id', page_size: 100, page_token: pageToken }
+        }));
+        for (const { member_id, name } of data?.items || []) {
+          if (member_id && name) items.push({ open_id: member_id, name });
+        }
+        const next = data?.has_more ? data.page_token : undefined;
+        if (!next || next === pageToken) break;
+        pageToken = next;
+      }
+      return { ok: true, items };
+    } catch (e) {
+      return { ok: false, reason: e?.response?.data?.msg || e?.message || '无法读取群成员' };
+    }
+  }
+
   async function sendMessage({ receiveIdType, receiveId, msgType, content, uuid = randomUUID() }) {
     const result = await api(() => message.create({
       params: { receive_id_type: receiveIdType },
@@ -113,12 +135,45 @@ export async function createFeishuTransport(settings) {
     return result.data;
   }
 
-  async function replyMessage({ messageId, msgType, content, replyInThread = true, uuid = randomUUID() }) {
+  async function replyMessage({ messageId, msgType, content, replyInThread = false, uuid = randomUUID() }) {
     const result = await api(() => message.reply({
       path: { message_id: messageId },
       data: { msg_type: msgType, content: JSON.stringify(content), reply_in_thread: replyInThread, uuid }
     }));
     return result.data;
+  }
+
+  async function listMessages({ chatId, threadId, startTimeSec, endTimeSec, pageSize = 25 }) {
+    try {
+      const { data } = await api(() => message.list({ params: {
+        container_id_type: threadId ? 'thread' : 'chat', container_id: threadId || chatId,
+        start_time: threadId || startTimeSec == null ? undefined : String(startTimeSec),
+        end_time: threadId || endTimeSec == null ? undefined : String(endTimeSec),
+        sort_type: 'ByCreateTimeDesc', page_size: pageSize, with_sender_name: true
+      } }));
+      const items = (data?.items || []).sort((a, b) => Number(a.create_time) - Number(b.create_time));
+      return { ok: true, items, hasMore: !!data?.has_more };
+    } catch (e) {
+      return { ok: false, reason: e.response?.data?.msg || e.message };
+    }
+  }
+
+  async function getMessage({ messageId }) {
+    const { data } = await api(() => message.get({
+      path: { message_id: messageId }, params: { with_sender_name: true }
+    }));
+    return data?.items?.find(item => item.message_id === messageId) || null;
+  }
+
+  async function addReaction({ messageId, emojiType = 'EYES' }) {
+    const { data } = await api(() => messageReaction.create({
+      path: { message_id: messageId }, data: { reaction_type: { emoji_type: emojiType } }
+    }));
+    return data?.reaction_id;
+  }
+
+  async function deleteReaction({ messageId, reactionId }) {
+    await api(() => messageReaction.delete({ path: { message_id: messageId, reaction_id: reactionId } }));
   }
 
   async function patchCard({ messageId, card }) {
@@ -153,5 +208,6 @@ export async function createFeishuTransport(settings) {
     });
   }
 
-  return { start, stop, testConnection, listChats, sendMessage, replyMessage, patchCard, updateCardByToken, downloadMessageResource };
+  return { start, stop, testConnection, listChats, sendMessage, replyMessage, patchCard, updateCardByToken,
+    listChatMembers, listMessages, getMessage, addReaction, deleteReaction, downloadMessageResource };
 }

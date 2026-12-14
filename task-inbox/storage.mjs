@@ -154,7 +154,7 @@ export function openSqlite(file) {
 // ---------- schema ----------
 
 // 版本号存在 meta 里。加字段时：把 SCHEMA_VERSION +1，在 MIGRATIONS 里补一条。
-export const SCHEMA_VERSION = 28;
+export const SCHEMA_VERSION = 33;
 
 const FEISHU_SCHEMA = `
 CREATE TABLE IF NOT EXISTS feishu_bindings (
@@ -166,6 +166,8 @@ CREATE TABLE IF NOT EXISTS feishu_bindings (
   trigger_mode TEXT NOT NULL DEFAULT 'mention',
   notify_enabled INTEGER NOT NULL DEFAULT 1,
   notify_decisions INTEGER NOT NULL DEFAULT 1,
+  allow_web_search INTEGER NOT NULL DEFAULT 0,
+  dm_open_id TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -192,6 +194,30 @@ CREATE TABLE IF NOT EXISTS feishu_events (
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_feishu_events_age ON feishu_events(created_at);
+`;
+
+const FEISHU_USAGE_SCHEMA = `
+CREATE TABLE IF NOT EXISTS feishu_usage (
+  id TEXT PRIMARY KEY,
+  chat_id TEXT NOT NULL,
+  chat_name TEXT NOT NULL DEFAULT '',
+  role TEXT NOT NULL DEFAULT '',
+  sender_open_id TEXT NOT NULL DEFAULT '',
+  sender_name TEXT NOT NULL DEFAULT '',
+  agent TEXT NOT NULL DEFAULT '',
+  model TEXT NOT NULL DEFAULT '',
+  input_tokens INTEGER NOT NULL DEFAULT 0,
+  output_tokens INTEGER NOT NULL DEFAULT 0,
+  reasoning_tokens INTEGER NOT NULL DEFAULT 0,
+  cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+  cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+  total_tokens INTEGER NOT NULL DEFAULT 0,
+  cost REAL NOT NULL DEFAULT 0,
+  duration_ms INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_feishu_usage_created ON feishu_usage(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_feishu_usage_chat ON feishu_usage(chat_id, created_at DESC);
 `;
 
 const SCHEMA = `
@@ -1144,7 +1170,51 @@ CREATE INDEX IF NOT EXISTS idx_review_cases_task ON review_cases(task_id, create
       }
     }
   },
-  27: db => db.exec(FEISHU_SCHEMA)
+  27: db => db.exec(FEISHU_SCHEMA),
+  28: db => {
+    const bindingColumns = db.all('PRAGMA table_info(feishu_bindings)').map(col => col.name);
+    for (const [name, ddl] of [
+      ...['chat_agent', 'chat_model', 'chat_effort', 'external_session_id', 'session_agent']
+        .map(name => [name, "TEXT NOT NULL DEFAULT ''"]),
+      ['session_seeded_at', 'TEXT'],
+      ['last_cursor_ms', 'INTEGER NOT NULL DEFAULT 0']
+    ]) {
+      if (!bindingColumns.includes(name)) db.exec('ALTER TABLE feishu_bindings ADD COLUMN ' + name + ' ' + ddl);
+    }
+    if (!db.all('PRAGMA table_info(feishu_threads)').some(col => col.name === 'card_message_id')) {
+      db.exec("ALTER TABLE feishu_threads ADD COLUMN card_message_id TEXT NOT NULL DEFAULT ''");
+    }
+  },
+  29: db => {
+    const columns = new Set(db.all('PRAGMA table_info(feishu_bindings)').map(col => col.name));
+    for (const [name, ddl, backfill] of [
+      ['allow_repo_read', 'INTEGER NOT NULL DEFAULT 1', "allow_repo_read = 0 WHERE role <> 'project'"],
+      ['restrict_to_allowlist', 'INTEGER NOT NULL DEFAULT 0', "restrict_to_allowlist = 1 WHERE role = 'admin'"],
+      ['allow_member_admin_actions', 'INTEGER NOT NULL DEFAULT 0'],
+      ['agents_md_hash', "TEXT NOT NULL DEFAULT ''", "external_session_id = '', session_agent = '', session_seeded_at = NULL"]
+    ]) {
+      if (columns.has(name)) continue;
+      db.exec('ALTER TABLE feishu_bindings ADD COLUMN ' + name + ' ' + ddl);
+      // 旧 Agent 会话可能已经读过未隔离的工作目录，不能继续复用。
+      if (backfill) db.exec('UPDATE feishu_bindings SET ' + backfill);
+    }
+  },
+  30: db => db.exec(FEISHU_USAGE_SCHEMA),
+  31: db => {
+    if (!db.all('PRAGMA table_info(feishu_bindings)').some(col => col.name === 'allow_web_search')) {
+      db.exec('ALTER TABLE feishu_bindings ADD COLUMN allow_web_search INTEGER NOT NULL DEFAULT 0');
+    }
+  },
+  32: db => {
+    if (!db.all('PRAGMA table_info(feishu_bindings)').some(col => col.name === 'dm_open_id')) {
+      db.exec("ALTER TABLE feishu_bindings ADD COLUMN dm_open_id TEXT NOT NULL DEFAULT ''");
+    }
+    // 旧 Codex 使用共享状态目录，旧私聊未校验身份。
+    db.exec(`UPDATE feishu_bindings SET external_session_id = '', session_agent = '',
+      session_seeded_at = NULL, agents_md_hash = ''
+      WHERE session_agent = 'codex' OR role = 'personal'`);
+    db.exec("UPDATE feishu_bindings SET trigger_mode = 'mention' WHERE trigger_mode <> 'mention'");
+  }
 };
 
 export function applySchema(db) {
@@ -1162,6 +1232,9 @@ export function applySchema(db) {
 
   if (fromVersion === null) {
     db.exec(FEISHU_SCHEMA);
+    MIGRATIONS[28](db);
+    MIGRATIONS[29](db);
+    MIGRATIONS[30](db);
     // 新库：SCHEMA 已经建全，只差那条不能写进 SCHEMA 的索引（见上面注释）
     db.exec('CREATE INDEX IF NOT EXISTS idx_tasks_parent ON tasks(parent_id)');
     db.run('INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)', ['schema_version', String(SCHEMA_VERSION)]);

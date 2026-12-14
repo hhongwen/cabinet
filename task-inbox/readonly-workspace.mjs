@@ -90,8 +90,7 @@ export function isSensitivePath(rel) {
   const parts = p.split('/').filter(Boolean);
   const base = parts[parts.length - 1] || '';
 
-  if (parts.some((x) => SKIP_SEGMENTS.has(x))) return true;
-  if (parts.some((x) => SENSITIVE_SEGMENTS.has(x))) return true;
+  if (parts.some((x) => SKIP_SEGMENTS.has(x.toLowerCase()) || SENSITIVE_SEGMENTS.has(x.toLowerCase()))) return true;
 
   // .env / .env.local / config.env 都挡；只放行示例文件。
   if (/^\.env(\..*)?$/i.test(base) && !ALLOWED_DOTENV.has(base.toLowerCase())) return true;
@@ -186,9 +185,16 @@ export function hashDirsManifest(manifest) {
   return crypto.createHash('sha256').update(JSON.stringify(sorted)).digest('hex').slice(0, 32);
 }
 
-function copyOne({ src, destRoot, rel, maxFileBytes, state }) {
-  if (isSensitivePath(rel) || isBinaryPath(rel)) {
-    state.skip(rel, isSensitivePath(rel) ? 'sensitive' : 'binary');
+function snapshotSensitive(rel, opts) {
+  return isSensitivePath(rel) || (opts.feishu && rel.split('/').some(part =>
+    /^\.env/i.test(part) || ['.agents', '.codex', '.claude', 'feishu-sessions', 'feishu-agent-state', 'feishu-tmp'].includes(part.toLowerCase())));
+}
+
+function copyOne({ src, destRoot, rel, opts, state }) {
+  const sensitive = snapshotSensitive(rel, opts) ||
+    (opts.excludeDir && (src === opts.excludeDir || src.startsWith(opts.excludeDir + path.sep)));
+  if (sensitive || isBinaryPath(rel)) {
+    state.skip(rel, sensitive ? 'sensitive' : 'binary');
     return false;
   }
   let st;
@@ -196,26 +202,33 @@ function copyOne({ src, destRoot, rel, maxFileBytes, state }) {
   // 不跟随符号链接：链接可能指向仓库外，甚至 /etc。
   if (st.isSymbolicLink()) { state.skip(rel, 'symlink'); return false; }
   if (!st.isFile()) { state.skip(rel, 'not-file'); return false; }
-  if (st.size > maxFileBytes) { state.skip(rel, 'too-large'); return false; }
+  if (st.size > opts.maxFileBytes) { state.skip(rel, 'too-large'); return false; }
+  // Git 索引里的旧路径也可能穿过工作区里新换上的目录符号链接。
+  if (opts.feishu && fs.realpathSync(src) !== src) { state.skip(rel, 'symlink'); return false; }
+  if (opts.feishu) {
+    state.add(relPath(opts.sourceRoot, src), st.size, st.mtimeMs, st.ctimeMs);
+    if (!destRoot) return true;
+  }
   if (looksBinary(src)) { state.skip(rel, 'binary'); return false; }
 
-  const dest = path.join(destRoot, ...rel.split('/'));
-  ensureInside(destRoot, dest);
-  safeMkdir(path.dirname(dest));
-  fs.copyFileSync(src, dest);
-  try { fs.chmodSync(dest, 0o444); } catch { /* Windows 上可能不生效 */ }
-  state.add(rel, st.size, hashFile(dest));
+  const file = path.join(destRoot, ...rel.split('/'));
+  ensureInside(destRoot, file);
+  safeMkdir(path.dirname(file));
+  fs.copyFileSync(src, file);
+  try { fs.chmodSync(file, 0o444); }
+  catch (e) { if (opts.feishu) throw e; }
+  if (!opts.feishu) state.add(rel, st.size, hashFile(file));
   return true;
 }
 
 function snapshotGitRepo(repo, destRoot, opts, state) {
-  const meta = readRepoMeta(repo);
+  const meta = opts.feishu ? {} : readRepoMeta(repo);
   const files = listTracked(repo);
   for (const rel of files) {
     if (state.files >= opts.maxFiles) { state.truncated = true; break; }
     copyOne({
       src: path.join(repo, ...rel.split('/')),
-      destRoot, rel, maxFileBytes: opts.maxFileBytes, state
+      destRoot, rel, opts, state
     });
   }
   return { ...meta, file_count: files.length };
@@ -231,15 +244,15 @@ function snapshotPlainDir(dir, destRoot, opts, state, depth = 0) {
     if (state.files >= opts.maxFiles) { state.truncated = true; break; }
     const abs = path.join(dir, ent.name);
     const rel = relPath(opts.sourceRoot || dir, abs);
-    if (isSensitivePath(rel)) { state.skip(rel, 'sensitive'); continue; }
+    if (snapshotSensitive(rel, opts) || abs === opts.excludeDir) { state.skip(rel, 'sensitive'); continue; }
     if (ent.isSymbolicLink()) { state.skip(rel, 'symlink'); continue; }
 
     if (ent.isDirectory()) {
       // 工作区根下的直接子仓库单独快照；其他普通目录只递归一层，
       // 避免把整个工作区（可能含大数据目录）搬进来。
       if (isGitRepo(abs)) {
-        const sub = path.join(destRoot, ...rel.split('/'));
-        safeMkdir(sub);
+        const sub = destRoot && path.join(destRoot, ...rel.split('/'));
+        if (sub) safeMkdir(sub);
         repos.push({ name: rel, ...snapshotGitRepo(abs, sub, opts, state) });
       } else if (depth < (opts.maxDepth == null ? 4 : opts.maxDepth)) {
         // 非 Git 目录也要能读到 src/a/b 这类嵌套代码；限定层数避免把
@@ -255,7 +268,7 @@ function snapshotPlainDir(dir, destRoot, opts, state, depth = 0) {
 
     if (!ent.isFile()) continue;
     copyOne({
-      src: abs, destRoot, rel, maxFileBytes: opts.maxFileBytes, state
+      src: abs, destRoot, rel, opts, state
     });
   }
   return repos;
@@ -263,18 +276,111 @@ function snapshotPlainDir(dir, destRoot, opts, state, depth = 0) {
 
 function makeWritable(dir) {
   let entries = [];
-  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+  try {
+    if (!fs.lstatSync(dir).isDirectory()) return;
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch { return; }
   for (const ent of entries) {
     const p = path.join(dir, ent.name);
     try {
       if (ent.isDirectory()) {
         makeWritable(p);
-      } else {
+      } else if (!ent.isSymbolicLink()) {
         fs.chmodSync(p, 0o644);
       }
     } catch { /* 忽略：删除时再试 */ }
   }
   try { fs.chmodSync(dir, 0o755); } catch { /* 忽略 */ }
+}
+
+function removeMirrorPath(file) {
+  makeWritable(file);
+  fs.rmSync(file, { recursive: true, force: true });
+}
+
+function clearMirrorStaging(dir) {
+  let entries;
+  try { entries = fs.readdirSync(dir); }
+  catch (e) { if (e.code === 'ENOENT') return; throw e; }
+  for (const entry of entries) {
+    if (/^\.repo-[a-zA-Z0-9]{6}(?:-previous|-meta)?$/.test(entry)) removeMirrorPath(path.join(dir, entry));
+  }
+}
+
+function mirrorMetadataPath(sessionDir) {
+  return path.join(path.dirname(sessionDir), path.basename(sessionDir) + '.repo-sync.json');
+}
+
+export function clearReadOnlyMirror(targetDir) {
+  const sessionDir = path.dirname(targetDir);
+  clearMirrorStaging(sessionDir);
+  removeMirrorPath(targetDir);
+  fs.rmSync(path.join(sessionDir, '.repo-sync.json'), { force: true });
+  fs.rmSync(mirrorMetadataPath(sessionDir), { force: true });
+}
+
+function lockSnapshotDirs(dir) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isDirectory()) lockSnapshotDirs(path.join(dir, entry.name));
+  }
+  fs.chmodSync(dir, 0o555);
+}
+
+function snapshotMirror(source, dest, excludeDir) {
+  const opts = { feishu: true, maxFiles: MAX_FILES, maxFileBytes: MAX_FILE_BYTES, sourceRoot: source, excludeDir };
+  const state = {
+    files: 0, manifest: [],
+    add(rel, size, modified, changed) {
+      this.files++;
+      this.manifest.push({ path: rel, bytes: size, modified, changed });
+    },
+    skip() {}
+  };
+  if (isGitRepo(source)) snapshotGitRepo(source, dest, opts, state);
+  else snapshotPlainDir(source, dest, opts, state);
+  return hashDirsManifest(state.manifest);
+}
+
+export function syncReadOnlyMirror({ sourceDir, targetDir, excludeDir }) {
+  const source = fs.realpathSync(sourceDir);
+  const excluded = excludeDir && fs.realpathSync(excludeDir);
+  if (source === excluded) throw new Error('项目源码目录不能是 Cabinet 数据目录');
+  const sessionDir = path.dirname(targetDir);
+  const metaFile = mirrorMetadataPath(sessionDir);
+  const sourceHash = crypto.createHash('sha256').update(source).digest('hex');
+  clearMirrorStaging(sessionDir);
+  fs.rmSync(path.join(sessionDir, '.repo-sync.json'), { force: true });
+  const version = sourceVersionHash([source], { feishu: true, excludeDir: excluded });
+  try {
+    if (fs.lstatSync(targetDir).isDirectory() && fs.lstatSync(metaFile).isFile()) {
+      const meta = JSON.parse(fs.readFileSync(metaFile, 'utf8'));
+      if (meta.sourceHash === sourceHash && meta.sourceVersionHash === version) return;
+    }
+  } catch (e) {
+    if (e.code !== 'ENOENT' && !(e instanceof SyntaxError)) throw e;
+  }
+
+  const next = fs.mkdtempSync(path.join(sessionDir, '.repo-'));
+  const previous = next + '-previous';
+  const nextMeta = next + '-meta';
+  try {
+    const copiedVersion = snapshotMirror(source, next, excluded);
+    // Windows chmod 只修改只读属性，目录隔离由 Agent 权限控制。
+    if (process.platform !== 'win32') lockSnapshotDirs(next);
+    fs.writeFileSync(nextMeta, JSON.stringify({ sourceHash, sourceVersionHash: copiedVersion }), { mode: 0o600 });
+    try { fs.renameSync(targetDir, previous); }
+    catch (e) { if (e.code !== 'ENOENT') throw e; }
+    try { fs.renameSync(next, targetDir); }
+    catch (e) {
+      if (fs.existsSync(previous)) fs.renameSync(previous, targetDir);
+      throw e;
+    }
+    fs.renameSync(nextMeta, metaFile);
+  } finally {
+    removeMirrorPath(next);
+    removeMirrorPath(previous);
+    fs.rmSync(nextMeta, { force: true });
+  }
 }
 
 export function removeReadOnlyWorkspace(dir) {
@@ -434,10 +540,12 @@ export function prepareReadOnlyWorkspace(opts = {}) {
 
 /**
  * 轻量的「来源版本」指纹：用于异步查证返回时判断工作区是否已经变了。
- * Git 仓库用 HEAD + `git diff HEAD --binary`；非 Git 目录用顶层文件 stat。
+ * 查证用 Git HEAD 加工作区差异，或目录文件 stat。飞书使用镜像候选文件
+ * 的 stat 清单，复用镜像时不读取或拷贝源码内容。
  * 它不等于快照 hash，但足以让 dirty 修改、提交/分支变化使旧结果失效。
  */
-export function sourceVersionHash(dirs) {
+export function sourceVersionHash(dirs, { feishu = false, excludeDir } = {}) {
+  if (feishu) return snapshotMirror(dirs[0], null, excludeDir);
   const parts = [];
   for (const dir of dirs || []) {
     const abs = path.resolve(dir);

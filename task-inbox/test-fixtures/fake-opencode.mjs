@@ -49,9 +49,9 @@ process.stdin.on('end', () => {
     type: 'text', sessionID: 'ses_fixture',
     part: { type: 'text', text: t }
   });
-  const finish = (reason) => emit({
+  const finish = (reason, usage) => emit({
     type: 'step_finish', sessionID: 'ses_fixture',
-    part: { type: 'step-finish', reason }
+    part: { type: 'step-finish', reason, ...usage }
   });
 
   if (mode === 'ok') {
@@ -60,8 +60,12 @@ process.stdin.on('end', () => {
   }
 
   if (mode === 'multi') {
-    start('msg_1'); text('先查一下'); finish('tool-calls');
-    start('msg_2'); text('收到'); finish('stop');
+    start('msg_1'); text('先查一下'); finish('tool-calls', {
+      tokens: { input: 869, output: 91, reasoning: 177, cache: { read: 16128, write: 0 } }, cost: 0.125
+    });
+    start('msg_2'); text('收到'); finish('stop', {
+      tokens: { total: 43, input: 10, output: 8, reasoning: 3, cache: { read: 15, write: 5 } }, cost: 0.25
+    });
     process.exit(0);
   }
 

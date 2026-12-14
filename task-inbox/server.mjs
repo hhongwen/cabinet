@@ -20,7 +20,7 @@ import { spawn } from 'node:child_process';
 const RELOAD_TAG = new URL(import.meta.url).search || '';
 const loadLocal = (rel) => import(pathToFileURL(path.join(path.dirname(fileURLToPath(import.meta.url)), rel)).href + RELOAD_TAG);
 
-const { createCore, AGENT_ROLES, publicFeishuSettings } = await loadLocal('core.mjs');
+const { createCore, AGENT_ROLES, FEISHU_DM_DEFAULT, publicFeishuSettings } = await loadLocal('core.mjs');
 const { createAgentRunner } = await loadLocal('agent.mjs');
 const { createClassifier } = await loadLocal('classify.mjs');
 const { listRoots, listDir } = await loadLocal('browse.mjs');
@@ -313,7 +313,7 @@ export function createClassifyQueue(core, opts = {}) {
 
   function resetClassifier() { classifier = null; classifierKey = ''; }
 
-  async function runOne(id, { keepProject = false } = {}) {
+  async function runOne(id, { keepProject = false, keepPriority = false } = {}) {
     const t = core.getTask(id);
     if (!t) return null;
 
@@ -337,7 +337,7 @@ export function createClassifyQueue(core, opts = {}) {
       }
 
       const patch = {
-        priority: r.priority,
+        ...(keepPriority ? {} : { priority: r.priority }),
         kind: r.kind,
         title: r.title || t.title,
         category: t.category || r.category,
@@ -1048,9 +1048,12 @@ export function createHandler(core, opts = {}) {
       }
       if (p === '/api/feishu/status' && req.method === 'GET') {
         return json(res, 200, feishuBridge?.status() || {
-          state: 'disabled', bindings: core.listFeishuBindings().filter(binding => binding.chat_mode !== 'p2p'),
+          state: 'disabled', bindings: core.listFeishuChatBindings(),
           ...publicFeishuSettings(core.loadSettings().feishu)
         });
+      }
+      if (p === '/api/feishu/usage' && req.method === 'GET') {
+        return json(res, 200, core.summarizeFeishuUsage());
       }
       if (p === '/api/feishu/test' && req.method === 'POST' && feishuBridge) {
         return json(res, 200, { bot: await feishuBridge.testConnection(await readBody(req)) });
@@ -1058,15 +1061,49 @@ export function createHandler(core, opts = {}) {
       if (p === '/api/feishu/chats' && req.method === 'GET' && feishuBridge) {
         return json(res, 200, { chats: await feishuBridge.listChats() });
       }
-      const feishuBinding = p.match(/^\/api\/feishu\/bindings\/([^/]+)$/);
+      const feishuBinding = p.match(/^\/api\/feishu\/bindings\/([^/]+)(\/reset-session|\/agents-md|\/style)?$/);
       if (feishuBinding) {
-        const chatId = decodeURIComponent(feishuBinding[1]);
-        if (core.getFeishuBinding(chatId)?.role === 'personal') {
-          return json(res, 400, { error: '私聊无需绑定' });
+        let chatId = decodeURIComponent(feishuBinding[1]);
+        if (feishuBinding[2] === '/agents-md') {
+          let agents;
+          if (req.method === 'GET') agents = core.getFeishuAgentsMd(chatId);
+          else if (req.method === 'PUT') agents = core.saveFeishuAgentsMd(chatId, (await readBody(req)).content);
+          else return json(res, 405, { error: '请使用 GET 或 PUT 编辑 AGENTS.md' });
+          return agents ? json(res, 200, agents) : json(res, 404, { error: '会话绑定不存在' });
+        }
+        if (feishuBinding[2] === '/style') {
+          let style;
+          if (req.method === 'GET') style = core.getFeishuStyle(chatId);
+          else if (req.method === 'PUT') {
+            const body = await readBody(req);
+            style = core.saveFeishuStyle(chatId, body.content ?? body.rules);
+          } else return json(res, 405, { error: '请使用 GET 或 PUT 编辑 STYLE.md' });
+          return style ? json(res, 200, style) : json(res, 404, { error: '会话绑定不存在' });
+        }
+        if (chatId === FEISHU_DM_DEFAULT) {
+          const personalChats = core.listFeishuChatBindings().filter(binding => binding.role === 'personal');
+          if (personalChats.length === 1) chatId = personalChats[0].chat_id;
+          else return json(res, 409, { error: '已有多个私聊，请刷新后选择对应会话' });
+        }
+        const current = core.getFeishuBinding(chatId);
+        const personal = chatId === FEISHU_DM_DEFAULT || current?.role === 'personal';
+        if (feishuBinding[2]) {
+          if (req.method === 'POST') {
+            const binding = core.resetFeishuSession(chatId)
+              || (chatId === FEISHU_DM_DEFAULT && core.listFeishuChatBindings().find(row => row.chat_id === chatId));
+            return binding ? json(res, 200, { binding }) : json(res, 404, { error: '会话绑定不存在' });
+          }
+          return json(res, 405, { error: '请使用 POST 重置会话' });
         }
         if (req.method === 'PUT') {
           const body = await readBody(req);
-          if (!['project', 'admin', 'ignored'].includes(body.role)) {
+          if (personal) {
+            const { chat_agent, chat_model, chat_effort, allow_web_search } = { ...current, ...body };
+            return json(res, 200, { binding: core.saveFeishuBinding(chatId, {
+              chat_agent, chat_model, chat_effort, allow_web_search, role: 'personal', chat_mode: 'p2p'
+            }) });
+          }
+          if (!['project', 'admin', 'ignored'].includes(body.role ?? current?.role)) {
             return json(res, 400, { error: '未知群角色' });
           }
           try {
@@ -1077,6 +1114,7 @@ export function createHandler(core, opts = {}) {
           }
         }
         if (req.method === 'DELETE') {
+          if (personal) return json(res, 400, { error: '私聊会话可重置' });
           return json(res, 200, { removed: core.removeFeishuBinding(chatId) });
         }
       }
@@ -2353,7 +2391,7 @@ export function start(core, opts = {}) {
     return autopilot.close();
   };
   const services = createTaskServices(core, { ...opts, queue, runner, autopilot });
-  const feishuBridge = createFeishuBridge({ core, queue, autopilot, services,
+  const feishuBridge = createFeishuBridge({ core, queue, autopilot, services, runner,
     transportFactory: opts.transportFactory, transport: opts.transport, log: opts.log });
   const handler = createHandler(core, { ...opts, queue, runner, verifyQueue, summarizer, autopilot, services, feishuBridge });
   const portQueue = opts.ports || [preferred, ...FALLBACK_PORTS.filter((x) => x !== preferred)];

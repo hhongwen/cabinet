@@ -63,6 +63,9 @@ function fakeAdapter(mode = 'ok', summary = null) {
         onEvent({ type: 'stderr', text: 'boom' });
         return { externalRef: null, resultText: '', exitCode: 1, finalReason: null, timedOut: false };
       }
+      if (mode === 'provider-error') {
+        return { exitCode: 0, finalReason: 'tool-calls', stderr: 'stderr fallback', error: 'Model unavailable' };
+      }
       if (mode === 'hang') {
         return new Promise((resolve) => {
           signal.addEventListener('abort', () => resolve({
@@ -88,6 +91,14 @@ eq('text 取正文',
   parseEventLine('{"type":"text","text":"收到","part":{}}').text, '收到');
 eq('step_finish 取 reason',
   parseEventLine('{"type":"step_finish","part":{"reason":"stop"}}').finishReason, 'stop');
+for (const [fields, message] of [
+  [{ error: { message: 'provider error', data: { message: 'fallback' } } }, 'provider error'],
+  [{ error: { data: { message: 'nested error' } } }, 'nested error'],
+  [{ error: 'string error' }, 'string error'],
+  [{ error: {}, message: 'event error' }, 'event error']
+]) {
+  eq('error 提取 ' + message, parseEventLine(JSON.stringify({ type: 'error', ...fields })).error, message);
+}
 eq('坏 JSON 返回 null', parseEventLine('not json'), null);
 eq('空行返回 null', parseEventLine('   '), null);
 
@@ -168,6 +179,17 @@ console.log('\n=== 5. 运行器：非零退出 → failed ===');
   ok('错误带退出码', /1/.test(core.getTurn(turn.id).error), core.getTurn(turn.id).error);
   ok('错误带 stderr 尾部', /boom/.test(core.getTurn(turn.id).error), core.getTurn(turn.id).error);
   eq('失败后会话仍可用', core.getSession(sess.id).status, 'idle');
+  runner.close();
+}
+
+console.log('\n=== 5b. 运行器：JSONL error 优先于退出码、stderr 和已有 step reason ===');
+{
+  const sess = newSession('test');
+  const runner = createAgentRunner({ core, adapters: [fakeAdapter('provider-error')], timeoutMs: 2000 });
+  const { turn, done } = runner.start({ sessionId: sess.id, text: '模型不可用' });
+  await done;
+  eq('退出 0 的 provider error 落 failed', core.getTurn(turn.id).status, 'failed');
+  eq('任务保留真实 provider 错误', core.getTurn(turn.id).error, 'Model unavailable');
   runner.close();
 }
 
@@ -260,6 +282,11 @@ console.log('\n=== 10. OpenCode Adapter：真实 spawn 假 CLI ===');
   eq('外部 ref 是最后一个 messageID', r.externalRef, 'msg_2');
   eq('事件里有两个 step_start', events.filter((e) => e.type === 'step_start').length, 2);
   eq('工具调用的 step_finish 也保留', events.filter((e) => e.type === 'step_finish').length, 2);
+  eq('多步用量合并，OpenCode 输入含缓存读写', r.usage, {
+    input_tokens: 17027, output_tokens: 99, reasoning_tokens: 180, cache_read_tokens: 16143,
+    cache_write_tokens: 5, total_tokens: 17308, cost: 0.375
+  });
+  ok('缓存读量占输入不超过 100%', r.usage?.cache_read_tokens <= r.usage?.input_tokens);
 
   // OpenCode 用 PWD 判定项目目录；spawn 的 cwd 不一定会改 PWD。
   // 回归：普通 Session 也必须把 PWD 指到自己的工作目录。
@@ -275,6 +302,7 @@ console.log('\n=== 10. OpenCode Adapter：真实 spawn 假 CLI ===');
     signal: new AbortController().signal
   });
   eq('普通 Session 的 PWD 指向工作目录', pwdRun.resultText, 'PWD=' + tmp);
+  eq('完成事件缺少 token 字段返回 null', pwdRun.usage, null);
 
   const exportAdapter = createOpenCodeAdapter({
     command: process.execPath,

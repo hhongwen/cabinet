@@ -31,6 +31,17 @@ console.log('\n=== 1. JSONL 解析 ===');
   eq('完成状态', s.status, 'completed');
   eq('取 thread ID', s.externalSessionId, 't1');
   eq('取最后正文', s.resultText, 'OK');
+  eq('完成事件没有用量时返回 null', s.usage, null);
+  const completed = [
+    { input_tokens: 100, cached_input_tokens: 90, output_tokens: 20 },
+    { input_tokens: 20, cached_input_tokens: 40, output_tokens: 5 }
+  ].map(usage => parseCodexEventLine(JSON.stringify({ type: 'turn.completed', usage })));
+  eq('只合并完成事件，避免重复计入缓存和推理', summarizeCodex([
+    { type: 'item.completed', usage: { input_tokens: 500 } }, ...completed
+  ], 0).usage, {
+    input_tokens: 120, output_tokens: 25, reasoning_tokens: 0, cache_read_tokens: 110,
+    cache_write_tokens: 0, total_tokens: 145, cost: 0
+  });
   const u = summarizeCodex([{ type: 'thread.started', threadId: 't1' }], 0);
   eq('缺终态 unknown', u.status, 'unknown');
 }
@@ -53,6 +64,10 @@ console.log('\n=== 2. 新会话与 resume ===');
   });
   eq('新会话完成', first.status, 'completed');
   eq('返回 thread ID', first.externalSessionId, 'thread_fake_001');
+  eq('runTurn 返回归一化用量', first.usage, {
+    input_tokens: 1, output_tokens: 1, reasoning_tokens: 0, cache_read_tokens: 0,
+    cache_write_tokens: 0, total_tokens: 2, cost: 0
+  });
   ok('只读参数进入命令行', first.resultText.includes('-s read-only'));
   ok('自动只读不允许升级权限', first.resultText.includes('approval_policy="never"'));
   ok('推理档位进入命令行', first.resultText.includes('-c model_reasoning_effort=high'));

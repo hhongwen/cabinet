@@ -8,6 +8,7 @@
 // 不能确认的能力（导出、按 external messageID 核对）标 unknown，不假装支持。
 
 import fs from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
@@ -38,9 +39,24 @@ export function summarizeCodex(events, exitCode) {
   let finalReason = null;
   let resultText = '';
   let failed = false;
+  let usage = null;
+  const count = value => Number.isFinite(value) ? Math.max(0, value) : 0;
   for (const e of events || []) {
     if (e.type === 'thread.started' && e.threadId) externalSessionId = e.threadId;
-    if (e.type === 'turn.completed') finalReason = 'completed';
+    if (e.type === 'turn.completed') {
+      finalReason = 'completed';
+      const { input_tokens, output_tokens, cached_input_tokens } = e.usage ?? {};
+      if ([input_tokens, output_tokens, cached_input_tokens].some(Number.isFinite)) {
+        usage ??= { input_tokens: 0, output_tokens: 0, reasoning_tokens: 0, cache_read_tokens: 0,
+          cache_write_tokens: 0, total_tokens: 0, cost: 0 };
+        const input = count(input_tokens);
+        const output = count(output_tokens);
+        usage.input_tokens += input;
+        usage.output_tokens += output;
+        usage.cache_read_tokens += Math.min(count(cached_input_tokens), input);
+        usage.total_tokens += input + output;
+      }
+    }
     if (e.type === 'turn.failed' || e.type === 'error') { failed = true; finalReason = 'failed'; }
     if (e.type === 'item.completed' && e.item?.type === 'agent_message'
       && typeof e.item.text === 'string') resultText = e.item.text;
@@ -48,7 +64,7 @@ export function summarizeCodex(events, exitCode) {
   let status = 'unknown';
   if (failed || (exitCode !== null && exitCode !== 0)) status = 'failed';
   else if (finalReason === 'completed') status = 'completed';
-  return { externalSessionId, finalReason, resultText, status };
+  return { externalSessionId, finalReason, resultText, status, usage };
 }
 
 function killTree(child) {
@@ -67,6 +83,7 @@ function killTree(child) {
 
 export function createCodexAdapter(opts = {}) {
   const command = opts.command || (process.platform === 'win32' ? 'codex.cmd' : 'codex');
+  const useShell = process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(command);
   const baseArgs = opts.args || [];
   const env = opts.env || process.env;
   const exitGraceMs = opts.exitGraceMs ?? 5000;
@@ -74,7 +91,7 @@ export function createCodexAdapter(opts = {}) {
   async function available() {
     try {
       const r = spawnSync(command, ['--version'], {
-        timeout: 5000, windowsHide: true, shell: process.platform === 'win32'
+        timeout: 5000, windowsHide: true, shell: useShell
       });
       return !r.error && r.status === 0;
     } catch { return false; }
@@ -85,7 +102,7 @@ export function createCodexAdapter(opts = {}) {
     let version = '';
     try {
       const r = spawnSync(command, ['--version'], {
-        timeout: 5000, windowsHide: true, shell: process.platform === 'win32'
+        timeout: 5000, windowsHide: true, shell: useShell
       });
       if (!r.error && r.status === 0) version = String(r.stdout || '').trim().split('\n')[0].slice(0, 80);
     } catch { /* unknown */ }
@@ -119,23 +136,68 @@ export function createCodexAdapter(opts = {}) {
     };
   }
 
+  function isolatedCodexHome(session) {
+    const stateDir = session.isolated_agent_state_dir;
+    if (!stateDir) throw new Error('飞书 Codex 缺少隔离状态目录');
+    const codexHome = path.join(stateDir, 'codex');
+    for (const dir of [stateDir, codexHome]) {
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      if (!fs.lstatSync(dir).isDirectory()) throw new Error('飞书 Codex 状态目录无效');
+      fs.chmodSync(dir, 0o700);
+    }
+    const readable = [session.working_directory, session.isolated_attachment_dir]
+      .filter(Boolean).map(dir => fs.realpathSync(dir));
+    const policy = [
+      'default_permissions = "cabinet_feishu"',
+      'approval_policy = "never"',
+      'web_search = "disabled"',
+      'project_doc_max_bytes = 0',
+      'project_root_markers = []',
+      ...(session.model ? ['model = ' + JSON.stringify(session.model)] : []),
+      ...(session.effort ? ['model_reasoning_effort = ' + JSON.stringify(codexReasoningEffort(session.effort))] : []),
+      '[permissions.cabinet_feishu.filesystem]',
+      '":minimal" = "read"',
+      ...[...new Set(readable)].map(dir => JSON.stringify(dir) + ' = "read"'),
+      '[permissions.cabinet_feishu.network]',
+      'enabled = false',
+      ''
+    ].join('\n');
+    fs.writeFileSync(path.join(codexHome, 'config.toml'), policy, { mode: 0o600 });
+    // 只从用户配置目录继承登录凭据。
+    const auth = path.resolve(env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'auth.json');
+    const isolatedAuth = path.join(codexHome, 'auth.json');
+    if (auth !== isolatedAuth && fs.existsSync(auth) && !fs.lstatSync(isolatedAuth, { throwIfNoEntry: false })) {
+      try { fs.symlinkSync(auth, isolatedAuth, 'file'); }
+      catch (e) {
+        if (!['EACCES', 'EPERM', 'ENOSYS', 'EEXIST'].includes(e.code)) throw e;
+        if (e.code !== 'EEXIST') {
+          fs.copyFileSync(auth, isolatedAuth, fs.constants.COPYFILE_EXCL);
+          fs.chmodSync(isolatedAuth, 0o600);
+        }
+      }
+    }
+    return codexHome;
+  }
+
   async function runTurn({ session, text, onEvent, signal, outputSchemaPath = '' }) {
     if (!session || !session.working_directory) throw new Error('会话没有工作目录');
-    const readOnly = session.read_only === true || session.role === 'review';
-    const lastFile = path.join(os.tmpdir(), 'codex-last-' + process.pid + '-' + Date.now() + '.txt');
+    const isolated = session.isolated_feishu === true;
+    const readOnly = isolated || session.read_only === true || session.role === 'review';
+    const lastFile = isolated ? '' : path.join(os.tmpdir(), 'codex-last-' + randomUUID() + '.txt');
     const args = [
       ...baseArgs,
       'exec', '--json',
-      '-s', readOnly ? 'read-only' : 'workspace-write',
-      ...(session.read_only ? ['-c', 'approval_policy="never"'] : []),
-      '-C', session.working_directory,
       '--skip-git-repo-check',
-      '-o', lastFile
+      ...(isolated ? ['--ignore-rules', '--strict-config'] : [
+        '-s', readOnly ? 'read-only' : 'workspace-write',
+        ...(session.read_only ? ['-c', 'approval_policy="never"'] : []),
+        '-C', session.working_directory, '-o', lastFile
+      ])
     ];
     const effort = codexReasoningEffort(session.effort);
-    if (effort) args.push('-c', 'model_reasoning_effort=' + effort);
+    if (!isolated && effort) args.push('-c', 'model_reasoning_effort=' + effort);
     if (outputSchemaPath) args.push('--output-schema', outputSchemaPath);
-    if (session.model) args.push('-m', session.model);
+    if (!isolated && session.model) args.push('-m', session.model);
     if (session.external_session_id) {
       args.push('resume', session.external_session_id);
     }
@@ -143,10 +205,11 @@ export function createCodexAdapter(opts = {}) {
 
     const child = spawn(command, args, {
       cwd: session.working_directory,
-      env: { ...env, PWD: session.working_directory },
+      env: { ...env, PWD: session.working_directory,
+        ...(isolated ? { CODEX_HOME: isolatedCodexHome(session) } : {}) },
       detached: process.platform !== 'win32',
       windowsHide: true,
-      shell: process.platform === 'win32',
+      shell: useShell,
       stdio: ['pipe', 'pipe', 'pipe']
     });
 
@@ -199,10 +262,12 @@ export function createCodexAdapter(opts = {}) {
     clearTimeout(exitTimer);
     if (signal) signal.removeEventListener('abort', onAbort);
     let last = '';
-    try { last = fs.readFileSync(lastFile, 'utf8').trim(); } catch { /* no output file */ }
+    if (lastFile) {
+      try { last = fs.readFileSync(lastFile, 'utf8').trim(); } catch { /* no output file */ }
+      try { fs.unlinkSync(lastFile); } catch { /* temp */ }
+    }
     const sum = summarizeCodex(events, completedBeforeCleanup ? null : code);
     if (!sum.resultText && last) sum.resultText = last;
-    try { fs.unlinkSync(lastFile); } catch { /* temp */ }
     return {
       externalSessionId: sum.externalSessionId,
       resultText: sum.resultText,
@@ -210,6 +275,7 @@ export function createCodexAdapter(opts = {}) {
       finalReason: sum.finalReason,
       completedBeforeCleanup: completedBeforeCleanup && sum.status === 'completed',
       status: sum.status,
+      usage: sum.usage,
       stderr: err,
       aborted
     };
