@@ -23,7 +23,7 @@ test('全局待决定：打开指定审理并仅确认该记录', async ({ page,
     data: { acceptance: '人工确认即可', autoClose: false, maxRounds: 2, requireDiff: false, requireTest: false }
   });
   const startRoute = '/api/tasks/' + task.id + '/review/start';
-  await page.goto('/');
+  await page.goto('/#board');
   await page.locator(`.card[data-id="${task.id}"]`).click();
   await page.locator('[data-dr-tab="materials"]').click();
   const sect = page.locator('.sect[data-k="review"]');
@@ -101,7 +101,7 @@ test('受控审理：缺证、失败、旧 Diff 和人工通过都有可操作�
   const review = (await (await request.post('/api/tasks/' + task.id + '/review/start', { data: {} })).json()).review;
   await request.post('/api/reviews/' + review.id + '/acceptance', { data: { itemId: 'a1', mode: 'manual' } });
 
-  await page.goto('/');
+  await page.goto('/#board');
   await page.locator(`.card[data-id="${task.id}"]`).click();
   const overview = page.locator('#drOverview .dr-next');
   await expect(overview).toContainText('待补证');
@@ -177,7 +177,7 @@ test('固定自动送审：从桌面选择 review Session', async ({ page, reque
     data: { role: 'review', agent: 'codex', working_directory: process.cwd() }
   })).json()).session;
 
-  await page.goto('/');
+  await page.goto('/#board');
   await page.locator(`.card[data-id="${task.id}"]`).click();
   await page.getByLabel('更多操作').click();
   await page.getByRole('button', { name: '自动送审设置' }).click();

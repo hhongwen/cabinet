@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>任务看板</title>
+<title>Cabinet 工作台</title>
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1024 1024'%3E%3Crect x='28' y='28' width='968' height='968' rx='150' fill='%23D9DEE5'/%3E%3Cg fill='%23111A24'%3E%3Crect x='270' y='154' width='580' height='86'/%3E%3Crect x='142' y='262' width='126' height='518'/%3E%3Crect x='206' y='218' width='64' height='44'/%3E%3Crect x='270' y='196' width='66' height='44'/%3E%3Crect x='268' y='240' width='64' height='72'/%3E%3Crect x='270' y='782' width='550' height='86'/%3E%3Crect x='206' y='738' width='64' height='44'/%3E%3Crect x='270' y='694' width='66' height='44'/%3E%3C/g%3E%3Cg fill='%238E99A8'%3E%3Crect x='460' y='350' width='390' height='72'/%3E%3Crect x='460' y='524' width='390' height='72'/%3E%3Crect x='458' y='702' width='254' height='72'/%3E%3C/g%3E%3Crect x='760' y='690' width='162' height='162' fill='%23FF5A14'/%3E%3C/svg%3E">
 <style>
 :root{
@@ -307,7 +307,7 @@ input,select,textarea{font:inherit}
 .nav-link{
   background:transparent;font-family:var(--font-ui);text-align:left;display:flex; align-items:center; gap:9px; justify-content:space-between;
   border:1px solid transparent; padding:8px 10px; border-radius:var(--radius-sm);
-  font-size:12px; color:var(--text-2); cursor:pointer;
+  font-size:13px; color:var(--text-2); cursor:pointer;
   transition:background .16s, border-color .16s, color .16s;
   position:relative;
 }
@@ -476,16 +476,10 @@ input,select,textarea{font:inherit}
   background:var(--solid-topbar);
   box-shadow:var(--raise-hi), 0 1px 0 rgba(120,136,142,.06), 0 6px 18px -12px rgba(40,58,66,.3);
 }
-.breadcrumb{display:flex;gap:9px;align-items:center;font:10.5px var(--font-mono);letter-spacing:.6px;color:var(--text-3)}
+.breadcrumb{display:flex;gap:9px;align-items:center;font:13px var(--font-ui);letter-spacing:.2px;color:var(--text-3)}
 .breadcrumb b{color:var(--text-1)}
 .top-actions{display:flex;gap:11px;align-items:center;margin-left:auto}
-.signal{font:10.5px var(--font-mono);color:var(--text-2);display:flex;align-items:center;gap:7px}
-.signal-lamp{width:6px;height:6px;border-radius:50%;background:var(--ok);box-shadow:var(--shadow-halo)}
-.avatar{
-  width:29px;height:29px;border:1px solid var(--line);border-radius:var(--radius-sm);
-  display:grid;place-items:center;background:var(--silver-200);font:10.5px var(--font-mono);font-weight:700;
-}
-
+.signal{font:12px var(--font-ui);color:var(--text-2);display:flex;align-items:center;gap:7px}
 /* ---------- 看板头部 ---------- */
 header.top{
   flex:0 0 auto; position:relative;
@@ -503,7 +497,7 @@ header.top{
   .top-line .filters{flex:1 0 100%;margin-top:8px}
 }
 h1{
-  font-size:21px; margin:0; font-weight:800; letter-spacing:-.5px;
+  font-size:24px; margin:0; font-weight:800; letter-spacing:-.5px;
 }
 /* 顶栏这枚计数其实压在银灰（--silver-50）上，不是白底：
    --text-4 在那里 4.14，差一点点。用 --text-3（5.31）。 */
@@ -524,7 +518,7 @@ h1{
 .icon-btn, .rail-toggle, .side-add,
 .mini, .mini-btn, .flt-reset, .dir-row .pick,
 .dlg button, .dr-row button, .pick-bar button, .dock .go, .doc-tab,
-.dr-cta button, .card-act,
+.dr-cta button, .card-act, .ws-row,
 /* 浮层/抽屉里的对话框页脚。这两个上下文以前**不在**池里：
    "挂一个 Agent 会话"的「挂上」只从主按钮那条规则拿到橙色渐变，
    形状（圆角/内边距/边框宽度）全落回浏览器默认 —— 实测圆角 0px、
@@ -561,7 +555,8 @@ h1{
 .agent-act button:focus-visible {
   outline:2px solid var(--focus);outline-offset:1px;box-shadow:var(--ctl-focus-ring);
 }
-.icon-btn:disabled, .dlg button:disabled, .dr-row button:disabled,
+.icon-btn:disabled, .mini-btn:disabled, .mini:disabled,
+.dlg button:disabled, .dr-row button:disabled,
 .rel-dlg button:disabled, .agent-act button:disabled {
   opacity:.45; cursor:default; transform:none; box-shadow:none;
 }
@@ -971,9 +966,11 @@ select.sel-fallback{max-width:100%;min-height:36px;color:var(--ink);background:v
 .chk input:focus-visible + .box, .rel-pick input:focus-visible + .box{outline:2px solid var(--focus);outline-offset:1px;box-shadow:var(--ctl-focus-ring)}
 .chk:hover .box, .rel-pick:hover .box{border-color:rgba(120,136,142,.6)}
 .chk .chk-text{line-height:1.5}
-/* 单选（挂到父卡下）：同一套方块，只是圆的和一个实心点，不用勾 */
-.rel-pick input[type=radio] + .box{border-radius:50%}
-.rel-pick input[type=radio] + .box::after{
+/* 单选：同一套方块，只是圆的和一个实心点，不用勾 */
+.rel-pick input[type=radio] + .box,
+.chk input[type=radio] + .box{border-radius:50%}
+.rel-pick input[type=radio] + .box::after,
+.chk input[type=radio] + .box::after{
   width:8px;height:8px;border-radius:50%;
   background:var(--orange-cta);            /* 压在深橙底上，不是白勾 */
 }
@@ -1005,7 +1002,7 @@ select.sel-fallback{max-width:100%;min-height:36px;color:var(--ink);background:v
   position:relative; overflow:hidden; display:flex; flex-direction:column; min-height:96px;
   border:1px solid rgba(120,136,142,.30); border-radius:var(--radius-lg);
   background:var(--solid-col);
-  box-shadow:var(--raise-hi),var(--shadow-1);
+  box-shadow:var(--shadow-0);
 }
 .col-head{
   position:relative;z-index:1;
@@ -1013,7 +1010,7 @@ select.sel-fallback{max-width:100%;min-height:36px;color:var(--ink);background:v
   border-bottom:1px solid rgba(120,136,142,.20);
 }
 .col .dot{width:6px;height:6px;border-radius:50%}
-.col-title{font-size:11.5px;font-weight:750;letter-spacing:.2px}
+.col-title{font-size:13px;font-weight:750;letter-spacing:.2px}
 .col-num{
   margin-left:auto;
   font:500 10px/16px var(--font-mono);color:var(--text-3);
@@ -1044,18 +1041,18 @@ select.sel-fallback{max-width:100%;min-height:36px;color:var(--ink);background:v
 }
 .card:active{cursor:grabbing;transform:none;box-shadow:inset 0 1px 3px rgba(120,136,142,.14)}
 .card:before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--bar,var(--p3))}
-.card .t{font-size:12.5px;line-height:1.5;word-break:break-word;color:var(--text-1)}
+.card .t{font-size:14px;line-height:1.5;word-break:break-word;color:var(--text-1)}
 .card.done .t{color:var(--text-3);text-decoration:line-through;text-decoration-color:rgba(139,149,153,.6)}
 /* meta 行固定高度：有没有标签、标签几个，卡片高度都只由标题行数决定 */
 .meta{display:flex;align-items:center;gap:4px;margin-top:7px;flex-wrap:nowrap;overflow:hidden;height:18px}
 .meta > *{flex:0 0 auto;min-width:0}
 .meta .tag:last-of-type{flex:0 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .tag{
-  font:10px/16px var(--font-mono); padding:0 6px; border-radius:999px; height:16px;
+  font:11px/16px var(--font-ui); padding:0 5px; border-radius:var(--radius-4); height:16px;
   background:rgba(139,149,155,.14); color:var(--text-2); letter-spacing:.2px;
   display:inline-flex;align-items:center;white-space:nowrap;
 }
-.tag.cat{color:var(--text-2);background:rgba(74,101,114,.13)}
+.tag.cat{color:var(--text-3);background:transparent}
 /* 优先级标签：字色 + 浅底都由 JS 写成 token（PRI_INK / PRI_SOFT）。
    这里**不再**给 background 任何默认值 —— 给了就会在 JS 写错时"看起来还行"，
    把真问题藏起来。底色一律来自 --p*-soft。 */
@@ -1741,18 +1738,43 @@ body.col-resizing .drawer{transition:none}
   .cfg-label{display:block;margin-bottom:4px;font-size:10.5px;color:var(--text-3)}
 }
 .dec-list{display:flex;flex-direction:column;gap:8px}
-.dec-row{padding:8px;border:1px solid var(--line);border-radius:var(--radius-sm);background:var(--silver-00)}
-.dec-q{font-size:12px;line-height:1.55;color:var(--text-1)}
-.dec-meta{font:10.5px var(--font-mono);color:var(--text-3);margin:4px 0}
+.dec-row{padding:14px;border:1px solid var(--line);border-radius:var(--radius-sm);background:var(--silver-00)}
+.dec-q{font-size:16px;font-weight:650;overflow-wrap:anywhere;line-height:1.55;color:var(--text-1)}
+.dec-meta{font:12px/1.55 var(--font-ui);overflow-wrap:anywhere;color:var(--text-3);margin:4px 0}
 .dec-handoff{font:10.5px var(--font-mono);color:var(--text-2);margin:4px 0 6px;word-break:break-all}
 .dec-act{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+/* 决策选项平铺成单选：2–4 项时逐条显示影响，不默认选中。
+   样式复用 .chk 的原生 radio + .box，这里只写「一行选项」的材质差量。 */
+.dec-choices{display:flex;flex-direction:column;gap:6px;margin:6px 0}
+.dec-choice{
+  display:flex;align-items:flex-start;gap:9px;width:100%;
+  padding:8px 9px;border:1px solid var(--ctl-edge);
+  border-radius:var(--radius-sm);background:var(--table-row-hi);
+  white-space:normal;cursor:pointer;
+}
+.dec-choice:hover{border-color:var(--ctl-edge-hi);background:var(--table-bg)}
+.dec-choice:has(input:checked){border-color:var(--orange);background:var(--orange-soft)}
+.dec-choice:has(input:disabled){opacity:.6;cursor:default}
+.dec-choice-main{display:flex;flex-direction:column;gap:2px;min-width:0}
+.dec-choice-label{font:14px/1.5 var(--font-ui);color:var(--text-1);overflow-wrap:anywhere}
+.dec-choice-impact{font:12px/1.5 var(--font-ui);color:var(--text-3);overflow-wrap:anywhere}
 .review-box{display:flex;flex-direction:column;gap:6px}
 .auto-review{display:flex;flex-direction:column;gap:6px;margin-bottom:8px}
 .dec-inbox{display:flex;flex-direction:column;gap:6px}
-.dec-inbox-row{display:block;text-align:left;padding:8px;overflow-wrap:anywhere}
+.dlg .dec-inbox-row{display:block;text-align:left;padding:12px;height:auto;white-space:normal;overflow-wrap:anywhere}
 .dec-inbox-row span{display:block}
-.dec-inbox-q{font-size:12px;color:var(--text-1);line-height:1.55}
-.dec-inbox-meta{font:10.5px var(--font-mono);color:var(--text-3);margin-top:4px}
+.dec-inbox-q{font-size:14px;font-weight:600;color:var(--text-1);line-height:1.55}
+.dec-inbox-meta{font:12px/1.5 var(--font-ui);color:var(--text-3);margin-top:4px}
+/* 独立加载失败时保留旧行，状态条说明「可能已过期」并给出局部重试。 */
+.dec-inbox-status{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  padding:6px 8px;border:1px solid var(--orange-soft-edge);
+  border-radius:var(--radius-sm);background:var(--orange-soft);
+  font:11px/1.5 var(--font-ui);color:var(--text-2);
+}
+.dec-inbox-status > span{min-width:0;overflow-wrap:anywhere}
+.dec-inbox-status .mini-btn{flex:0 0 auto}
+.dec-inbox-error{color:var(--danger-text)}
 /* 原文编辑：textarea 高度自适应内容（JS 写 height），这里只给范围 */
 .sect-edit{width:100%;min-height:64px;font-size:12px;line-height:1.72;padding:8px 10px;resize:vertical}
 /* 抽屉里的待发附件：复用底栏 .thumb 的材质，只差在排布 */
@@ -1825,6 +1847,42 @@ body.col-resizing .drawer{transition:none}
 .dr-next.attention{border-color:var(--danger-edge)}
 .dr-next-label{color:var(--text-3);font-size:12px}
 .dr-next.attention .dr-next-label{color:var(--accent-text)}
+/* 交付单里的「下一步」：先给动作，再给摘要和明细。 */
+.dr-priority{display:grid;gap:6px;padding:11px 12px;border:1px solid var(--orange-soft-edge);
+  border-radius:var(--radius-md);background:var(--orange-soft)}
+.dr-priority.alert{border-color:var(--danger-edge);background:var(--silver-00)}
+.dr-priority.is-done{border-color:var(--hair);background:var(--silver-00)}
+.dr-priority-label{font:10.5px var(--font-mono);letter-spacing:.4px;color:var(--accent-text)}
+.dr-priority.alert .dr-priority-label{color:var(--danger-text)}
+.dr-priority.is-done .dr-priority-label{color:var(--text-3)}
+.dr-priority h4{margin:0;font-size:13.5px;color:var(--text-1)}
+.dr-priority p{margin:0;font-size:12px;line-height:1.6;color:var(--text-2);overflow-wrap:anywhere}
+.dr-delivery-head{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.dr-delivery-head h3{flex:1;min-width:0}
+.dr-outcome-state{padding:2px 8px;border:1px solid var(--hair);border-radius:999px;
+  font:10.5px var(--font-mono);color:var(--text-2);background:var(--table-bg);white-space:nowrap}
+.dr-outcome-state.is-ok{color:var(--ok-text)}
+.dr-outcome-state.is-warn{color:var(--warn-text)}
+.dr-outcome-state.is-bad{color:var(--danger-text)}
+.dr-outcome{display:grid;gap:8px;padding:10px;border:1px solid var(--hair);
+  border-radius:var(--radius-md);background:var(--table-bg);min-width:0}
+.dr-outcome h4{margin:0;font-size:12.5px;font-weight:750;color:var(--text-2);letter-spacing:.2px}
+.dr-outcome-summary{margin:0;font-size:12.5px;line-height:1.6;color:var(--text-2);overflow-wrap:anywhere}
+.dr-outcome-full > summary{cursor:pointer;font-size:11px;color:var(--text-3)}
+.dr-outcome-full[open] > summary{margin-bottom:6px}
+.dr-outcome-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;min-width:0}
+.dr-stat{display:grid;gap:1px;min-width:0;padding:7px 9px;border:1px solid var(--hair);
+  border-radius:var(--radius-sm);background:var(--silver-00)}
+.dr-stat-h{font:10.5px var(--font-mono);color:var(--text-3);letter-spacing:.2px}
+.dr-stat b{font-size:12.5px;line-height:1.45;color:var(--text-1);overflow-wrap:anywhere}
+.dr-stat small{font:10.5px/1.5 var(--font-mono);color:var(--text-3);overflow-wrap:anywhere}
+.dr-stat.is-ok b{color:var(--ok-text)}
+.dr-stat.is-warn b{color:var(--warn-text)}
+.dr-stat.is-bad b{color:var(--danger-text)}
+.dr-outcome-links{display:flex;gap:7px;flex-wrap:wrap;align-items:center;
+  padding-top:7px;border-top:1px solid var(--hair)}
+.dr-outcome-links .mini-btn{font-size:11.5px;padding:5px 10px}
+.dr-outcome-k{font:10.5px var(--font-mono);color:var(--text-3);letter-spacing:.3px}
 .dr-stages{display:flex;flex-wrap:wrap;gap:4px}
 .dr-stage{padding:3px 8px;border:1px solid var(--hair);border-radius:999px;
   font-size:11px;color:var(--text-3);background:var(--silver-00)}
@@ -2082,6 +2140,61 @@ body.solo #collapseBtn{display:none}
   .card:hover{transform:none}
   .sel.open .sel-menu{transform:none}
 }
+/* 工作台使用内容面和分隔线，强调色只标记需要操作的行。 */
+.board-area.at-home > :is(header.top,.board-scroll){display:none}
+.workspace{overflow:auto;min-height:0;flex:1;container-type:inline-size;background:var(--silver-00)}
+.ws-inner{max-width:1160px;margin:auto;padding:32px clamp(16px,4cqw,50px) 48px}
+.ws-heading{display:flex;gap:16px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-bottom:28px}
+.ws-heading h1{font-size:clamp(23px,3cqw,30px);line-height:1.35;letter-spacing:-.6px}
+.ws-heading p{color:var(--text-3);font-size:13px;line-height:1.65;margin:6px 0 0}
+.ws-heading .mini-btn{font-size:13px;padding:9px 14px}
+.ws-grid{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(250px,1fr);gap:32px}
+.ws-group{min-width:0;margin:0 0 26px}
+.ws-group h2{font-size:16px;display:flex;align-items:center;gap:9px;margin:0 0 12px}
+.ws-number{font:500 13px var(--font-mono);color:var(--text-3)}
+.ws-grid > div:first-child .ws-group:first-child .ws-number{color:var(--accent-text)}
+.ws-list{background:var(--table-bg);border:1px solid var(--hair);border-radius:var(--radius-md);overflow:hidden}
+.ws-row{border-radius:0;box-shadow:none;font:inherit;display:flex;width:100%;align-items:center;justify-content:space-between;text-align:left;gap:14px;padding:16px 18px;color:var(--text-1);background:transparent;border:0;cursor:pointer;overflow-wrap:anywhere}
+.ws-row + .ws-row{border-top:1px solid var(--hair)}
+.ws-row:hover{background:var(--table-row-hi)}
+.ws-row:focus-visible{outline:2px solid var(--focus);outline-offset:-3px}
+.ws-copy{min-width:0;display:grid;gap:4px}
+.ws-copy strong{font-size:15px;line-height:1.55;font-weight:620}
+.ws-copy small{font-size:12px;line-height:1.6;color:var(--text-3)}
+.ws-action{font-size:12px;line-height:1.6;color:var(--accent-text);flex:none;font-weight:600}
+.ws-side .ws-row{padding:13px 0}
+.ws-side .ws-list{background:none;border:0;border-radius:0;border-top:1px solid var(--line)}
+.ws-side strong{font-size:14px}
+.ws-side .ws-number{color:var(--text-3)}
+.ws-more{margin:10px 0 0}
+.ws-clear{padding:22px 18px;margin:0;font-size:14px;color:var(--text-2);line-height:1.8}
+.ws-alert{color:var(--danger-text);font-size:13px;line-height:1.8;margin-bottom:16px}
+.ws-alert button{margin-left:10px}
+.ws-first{max-width:580px;margin:clamp(30px,10vh,110px) auto;text-align:center}
+.ws-first svg{color:var(--text-2);margin-bottom:16px;width:82px}
+.ws-first h1{font-size:26px}
+.ws-first p{font-size:14px;margin:12px 0 22px;color:var(--text-2);line-height:1.7}
+.ws-first .mini-btn{font-size:14px;padding:10px 18px}
+@container (max-width:760px){
+  .ws-grid{display:block}
+  .ws-inner{padding-top:20px}
+  .ws-heading{margin-bottom:20px}
+}
+@container (max-width:420px){
+  .ws-row{align-items:flex-start;flex-direction:column;gap:6px;padding:13px}
+}
+@media(max-width:600px){
+  .topbar{padding:0 12px;gap:8px;height:46px}
+  .breadcrumb{font-size:0;gap:0;min-width:0}
+  #crumbView{font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .top-actions{flex:none}
+  .signal{font-size:11px}
+  .dock{padding:9px 12px 13px;flex-wrap:wrap}
+  .dock .side{gap:4px}
+  .dock .go{padding:0 10px}
+  .dock:has(#fastGo:not([hidden])) .grow{flex-basis:100%}
+  .dock .grow{min-width:92px}
+}
 </style>
 </head>
 <body>
@@ -2112,15 +2225,19 @@ body.solo #collapseBtn{display:none}
         </svg>
       </div>
       <div style="flex:1;min-width:0">
-        <div class="brand-name">CABINET<span> / TASK</span></div>
-        <div class="brand-sub">TASK INBOX / WORKSPACE</div>
+        <div class="brand-name">Cabinet</div>
+        <div class="brand-sub">个人协作工作台</div>
       </div>
     </div>
 
     <div class="side-scroll">
-    <div class="section-title">status</div>
+    <div class="section-title">任务</div>
     <div class="menu" id="navMenu">
-      <div class="nav-link active" data-filter="all">
+      <button type="button" class="nav-link" data-view="home" aria-label="工作台" title="工作台">
+        <span class="name"><svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M3 10 12 3l9 7v11h-6v-7H9v7H3Z"/></svg>
+          <span class="ico-text">工作台</span></span>
+      </button>
+      <div class="nav-link" data-filter="all">
         <span class="name">
           <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
           <span class="ico-text">全部任务</span>
@@ -2140,7 +2257,7 @@ body.solo #collapseBtn{display:none}
           <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M12 3l9 16H3z"/><path d="M12 9v4"/><path d="M12 16h.01"/></svg>
           <span class="ico-text">待决定</span>
         </span>
-        <span class="cnt" id="cntDecisions">0</span>
+        <span class="cnt" id="cntDecisions">—</span>
       </div>
       <div class="nav-link" data-filter="todo">
         <span class="name">
@@ -2175,7 +2292,7 @@ body.solo #collapseBtn{display:none}
     <!-- 项目区的标题右侧常驻一个「+」：新建入口不能只藏在设置弹窗里。
          它指向已有的 openProjectEditor(null)，不新开一套流程。 -->
     <div class="section-head">
-      <div class="section-title" style="margin-top:10px">projects</div>
+      <div class="section-title" style="margin-top:10px">项目</div>
       <button type="button" class="side-add" id="sideNewProj" title="新建项目" aria-label="新建项目">+</button>
     </div>
     <div class="menu" id="navProjects"></div>
@@ -2211,15 +2328,15 @@ body.solo #collapseBtn{display:none}
         </svg>
       </button>
       <div class="breadcrumb">
-        ROOT <span>/</span> WORKSPACE <span>/</span> <b id="crumbView">OVERVIEW</b>
+        Cabinet <span>/</span> <b id="crumbView">工作台</b>
       </div>
       <div class="top-actions">
-        <span class="signal"><span class="signal-lamp"></span> <span id="signalText">SYSTEM READY</span></span>
-        <div class="avatar" id="avatarNum">01</div>
+        <span class="signal"><span id="signalText">正在同步</span></span>
       </div>
     </div>
 
     <div class="board-area">
+      <section id="workspace" class="workspace" aria-label="工作台" hidden></section>
       <header class="top">
         <div class="top-line">
           <h1>全部任务</h1>
@@ -2266,7 +2383,7 @@ body.solo #collapseBtn{display:none}
     <footer class="dock" id="dock">
       <div class="grow">
         <textarea id="text" rows="1"
-          placeholder="想到什么丢进来，截图、文件、链接都行 · Enter 存下"></textarea>
+          aria-label="记录任务" placeholder="写下任务，或粘贴截图"></textarea>
         <div class="thumbs" id="thumbs"></div>
         <div class="cap-msg" id="msg"></div>
       </div>
@@ -2912,13 +3029,13 @@ async function refreshSystemBox(){
   const state = $('#sysState');
   const sum = $('#sysSum');
   const todo = sc.counts.todo, doing = sc.counts.doing;
-  if (state) state.textContent = todo ? 'ACTIVE' : 'READY';
+  if (state) state.textContent = navProject ? '当前项目' : '看板';
   if (sum) {
     if (todo || doing) {
       sum.textContent = (todo ? todo + ' 待办' : '')
         + (todo && doing ? ' · ' : '')
         + (doing ? doing + ' 进行中' : '');
-    } else sum.textContent = '收件箱已清空';
+    } else sum.textContent = '暂无进行中任务';
   }
 
   // 模型通道：探一次就缓存。它现在只在 tooltip 里出现 ——
@@ -2945,48 +3062,165 @@ async function refreshSystemBox(){
   }
 }
 
-/* 2B：全局待决定列表。只聚合，不复制 Decision。 */
-async function loadDecisionInbox(){
-  try {
-    const [rd, rr] = await Promise.all([
-      api('GET', '/api/decisions/open'),
-      api('GET', '/api/reviews/open')
-    ]);
-    const items = rd.items || [];
-    const reviews = rr.reviews || [];
-    const cnt = $('#cntDecisions');
-    if (cnt) cnt.textContent = String(items.length + reviews.length);
-    const host = $('#decInbox');
-    if (!host) return;
-    const decisionRows = items.map(d =>
-      '<button type="button" class="mini-btn dec-inbox-row" data-task="' + esc(d.task_id)
-      + '" data-record="' + esc(d.id) + '" data-section="decisions">'
-      + '<span class="dec-inbox-q">' + esc(d.question) + '</span>'
-      + '<span class="dec-inbox-meta">' + esc(d.task_title || '') + ' · ' + esc(d.project || '')
-      + ' · ' + esc(DECISION_LABEL[d.status] || d.status) + ' · ' + esc(d.next_action || '') + '</span>'
-      + (d.duplicate_count > 1 ? '<span class="dec-inbox-meta">合并 ' + d.duplicate_count + ' 条重复决策</span>' : '')
-      + '</button>');
-    const reviewRows = reviews.map(r =>
-      '<button type="button" class="mini-btn dec-inbox-row" data-task="' + esc(r.task_id)
-      + '" data-record="' + esc(r.id) + '" data-section="review">'
-      + '<span class="dec-inbox-q">审理待确认：' + esc(r.task_title || r.task_id) + '</span>'
-      + '<span class="dec-inbox-meta">' + esc(r.project || '') + ' · ' + esc(REVIEW_LABEL[r.status] || r.status)
-      + (r.acceptance ? ' · 验收：' + esc(r.acceptance) : '')
-      + '</span></button>');
-    const rows = [...reviewRows, ...decisionRows];
-    host.innerHTML = rows.length ? rows.join('') : '<div class="dr-empty">没有待决定事项</div>';
-    host.querySelectorAll('[data-task]').forEach(row => {
-      row.addEventListener('click', () => {
-        $('#decDlg')?.close();
-        drOpen(row.dataset.task, { section: row.dataset.section, record: row.dataset.record, opener: $('#navDecisions') });
-      });
+/* 2B：全局待决定列表。只聚合，不复制 Decision。
+   决策与审理两个接口各自加载、各自失败：一个挂了只影响自己，
+   旧数据保留并标记可能过期；数量未知时显示「—」，不把失败当 0。 */
+const decisionInboxState = {
+  items: [],
+  reviews: [],
+  error: '',
+  loaded: false,
+  // 拆分加载的附加状态，首页可按需读取：
+  ready: { decisions: false, reviews: false },
+  errors: { decisions: '', reviews: '' },
+  stale: { decisions: false, reviews: false },
+  updatedAt: { decisions: 0, reviews: 0 }
+};
+
+
+const decisionInboxSeq = { decisions: 0, reviews: 0 };
+let decisionInboxSig = '';
+
+function decisionInboxKindLabel(kind){
+  return kind === 'decisions' ? '决策' : '审理';
+}
+
+function decisionInboxCountUnknown(){
+  return !decisionInboxState.ready.decisions || !decisionInboxState.ready.reviews;
+}
+
+function syncDecisionInboxBadge(){
+  const s = decisionInboxState;
+  const cnt = $('#cntDecisions');
+  const nav = $('#navDecisions');
+  const failed = [
+    s.errors.decisions ? '决策：' + s.errors.decisions : '',
+    s.errors.reviews ? '审理：' + s.errors.reviews : ''
+  ].filter(Boolean);
+  const unknown = decisionInboxCountUnknown();
+  if (cnt) {
+    cnt.textContent = unknown ? '—' : String(s.items.length + s.reviews.length);
+    cnt.title = unknown ? '待决定数量未知（部分数据未加载）'
+      : failed.length ? '待决定数量可能已过期（' + failed.join('；') + '）' : '';
+  }
+  if (nav) {
+    nav.title = unknown || failed.length
+      ? '跨任务聚合的待决定事项 · ' + (unknown ? '部分数据未加载' : '数据可能已过期')
+        + (failed.length ? '（' + failed.join('；') + '）' : '')
+      : '跨任务聚合的待决定事项';
+  }
+}
+
+function decisionInboxStatusHTML(){
+  const s = decisionInboxState;
+  return ['decisions', 'reviews'].map(kind => {
+    if (!s.errors[kind]) return '';
+    const msg = s.ready[kind]
+      ? decisionInboxKindLabel(kind) + '加载失败，显示上次数据（可能已过期）'
+      : decisionInboxKindLabel(kind) + '加载失败，暂无可显示数据';
+    return '<div class="dec-inbox-status" data-inbox-stale="' + kind + '" role="status">'
+      + '<span>' + esc(msg) + (s.ready[kind] ? ' · 上次同步 ' + new Date(s.updatedAt[kind]).toLocaleTimeString('zh-CN') : '') + '<span class="dec-inbox-error"> · ' + esc(s.errors[kind]) + '</span></span>'
+      + '<button type="button" class="mini-btn" data-inbox-retry="' + kind + '">重试</button></div>';
+  }).join('');
+}
+
+function renderDecisionInbox(force = false){
+  const s = decisionInboxState;
+  const host = $('#decInbox');
+  if (!host) return;
+  const sig = JSON.stringify([s.items, s.reviews, s.errors, s.ready, s.stale, s.loaded]);
+  if (!force && sig === decisionInboxSig) return;
+  decisionInboxSig = sig;
+  const decisionRows = s.items.map(d =>
+    '<button type="button" class="mini-btn dec-inbox-row" data-task="' + esc(d.task_id)
+    + '" data-record="' + esc(d.id) + '" data-section="decisions">'
+    + '<span class="dec-inbox-q">' + esc(d.question) + '</span>'
+    + '<span class="dec-inbox-meta">' + esc(d.task_title || '') + ' · ' + esc(d.project || '')
+    + ' · ' + esc(DECISION_LABEL[d.status] || d.status) + ' · ' + esc(d.next_action || '') + ' · ' + esc(ago(d.created_at)) + '</span>'
+    + (d.duplicate_count > 1 ? '<span class="dec-inbox-meta">合并 ' + d.duplicate_count + ' 条重复决策</span>' : '')
+    + '</button>');
+  const reviewRows = s.reviews.map(r =>
+    '<button type="button" class="mini-btn dec-inbox-row" data-task="' + esc(r.task_id)
+    + '" data-record="' + esc(r.id) + '" data-section="review">'
+    + '<span class="dec-inbox-q">审理待确认：' + esc(r.task_title || r.task_id) + '</span>'
+    + '<span class="dec-inbox-meta">' + esc(r.project || '') + ' · ' + esc(REVIEW_LABEL[r.status] || r.status)
+    + (r.acceptance ? ' · 验收：' + esc(r.acceptance) : '')
+    + '</span></button>');
+  const rows = [...reviewRows, ...decisionRows];
+  const empty = !rows.length
+    ? (!s.loaded && !s.error
+      ? '<div class="dr-empty">正在加载待决定事项…</div>'
+      : decisionInboxCountUnknown() || s.error
+        ? '<div class="dr-empty">暂时没有可显示的事项</div>'
+        : '<div class="dr-empty">没有待决定事项</div>')
+    : '';
+  host.innerHTML = decisionInboxStatusHTML() + (rows.length ? rows.join('') : empty);
+  host.querySelectorAll('[data-task]').forEach(row => {
+    row.addEventListener('click', () => {
+      $('#decDlg')?.close();
+      drOpen(row.dataset.task, { section: row.dataset.section, record: row.dataset.section === 'review' && s.reviews.find(r => r.id === row.dataset.record)?.usage?.autopilot
+          ? undefined : row.dataset.record, opener: $('#navDecisions') });
     });
-  } catch { /* 侧栏不因这个接口失败而消失 */ }
+  });
+  host.querySelectorAll('[data-inbox-retry]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      const kind = btn.dataset.inboxRetry;
+      btn.disabled = true;
+      btn.textContent = '重试中…';
+      decisionInboxSig = '';
+      await loadDecisionInbox(kind);
+    });
+  });
+}
+
+async function loadDecisionInboxPart(kind){
+  const seq = ++decisionInboxSeq[kind];
+  const s = decisionInboxState;
+  try {
+    const r = await api('GET', kind === 'decisions' ? '/api/decisions/open' : '/api/reviews/open', undefined, AbortSignal.timeout(8000));
+    if (seq !== decisionInboxSeq[kind]) return;
+    const list = kind === 'decisions' ? r.items : r.reviews;
+    if (!Array.isArray(list)) throw new Error('返回格式异常');
+    s[kind === 'decisions' ? 'items' : 'reviews'] = list;
+    s.errors[kind] = '';
+    s.ready[kind] = true;
+    s.stale[kind] = false;
+    s.updatedAt[kind] = Date.now();
+  } catch (err) {
+    if (seq !== decisionInboxSeq[kind]) return;
+    s.errors[kind] = String(err?.message || '加载失败');
+    s.stale[kind] = s.ready[kind];
+  }
+}
+
+function publishDecisionInbox(){
+  const s = decisionInboxState;
+  s.error = [
+    s.errors.decisions ? '决策：' + s.errors.decisions : '',
+    s.errors.reviews ? '审理：' + s.errors.reviews : ''
+  ].filter(Boolean).join('；');
+  s.loaded = (s.ready.decisions || !!s.errors.decisions)
+    && (s.ready.reviews || !!s.errors.reviews);
+  syncDecisionInboxBadge();
+  renderDecisionInbox();
+  renderWorkspace();
+}
+
+async function loadDecisionInbox(kind){
+  const kinds = kind === 'decisions' || kind === 'reviews' ? [kind] : ['decisions', 'reviews'];
+  await Promise.all(kinds.map(async part => { await loadDecisionInboxPart(part); publishDecisionInbox(); }));
+  return decisionInboxState;
+}
+
+// 写入成功后分别同步列表与徽标。读取失败由各自的过期提示呈现，避免误报为写入失败。
+async function syncAfterDecision(){
+  await Promise.allSettled([refresh(), loadDecisionInbox()]);
 }
 
 $('#navDecisions')?.addEventListener('click', async () => {
-  await loadDecisionInbox();
+  renderDecisionInbox(true);
   $('#decDlg')?.showModal();
+  await loadDecisionInbox();
 });
 $('#navDecisions')?.addEventListener('keydown', e => {
   if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.currentTarget.click(); }
@@ -3015,7 +3249,7 @@ $('#sideToggle')?.addEventListener('click', () => setSidebar(!collapsedSide));
      clarify  → 待澄清，单列
      archived → 归档，单列
    navProject 只在 board 视图里有意义；「默认」是一个特殊项目 = 未分配收件筐。 */
-let navView = 'board';        // board | clarify | archived
+let navView = location.hash === '#board' ? 'board' : 'home';
 let navFilter = 'all';        // board 视图内部：all | todo | doing | done
 let navProject = '';          // 项目名，空表示全部；'默认' = 未分配筐
 const INBOX = '默认';          // 收件筐的项目名（后端 core.mjs 同一个常量）
@@ -3073,9 +3307,9 @@ function renderSidebar(){
   // 状态高亮。以前 `&& !navProject` 让「选了项目就谁都不高亮」——
   // 项目行自己有一份高亮，状态行不该因为项目被选中就集体熄灭。
   document.querySelectorAll('#navMenu .nav-link').forEach(el => {
-    const isView = el.dataset.view === 'clarify';
+    const isView = !!el.dataset.view;
     el.classList.toggle('active',
-      isView ? navView === 'clarify'
+      isView ? navView === el.dataset.view
              : navView === 'board' && el.dataset.filter === navFilter);
   });
   const archive = $('#cntArch');
@@ -3462,9 +3696,18 @@ async function relPicker(taskId, anchor){
 
 /* 导航点击：视图切换是纯本地操作，不打服务端 */
 function bindNavViews(){
+  for (const el of document.querySelectorAll('#navMenu .nav-link:not(button):not(#navDecisions)')) {
+    el.setAttribute('role','button');
+    el.tabIndex = 0;
+    el.setAttribute('aria-label',el.querySelector('.ico-text').textContent);
+    el.addEventListener('keydown', e => {
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); el.click(); }
+    });
+  }
   document.querySelectorAll('#navMenu .nav-link[data-view]').forEach(el => {
     el.addEventListener('click', () => {
       navView = el.dataset.view;
+      if (navView === 'home') navFilter = 'all';
       navProject = '';                  // 视图切换退出项目筛选，否则会看到空列表
       syncFilterUI();
       render();
@@ -3572,7 +3815,11 @@ function buildSels(root = document){
     document.addEventListener('click', closeAllSels);
     document.addEventListener('scroll', e => {
       const active = selList.find(rec => rec.menu.matches(':popover-open'));
-      if (active && !active.menu.contains(e.target)) closeAllSels();
+      if (active && !active.menu.contains(e.target)) {
+        // 滚动事件可能晚于菜单打开才派发；仅在锚点实际移动时收起。
+        const rect = active.btn.getBoundingClientRect();
+        if (rect.top !== active.anchorTop || rect.left !== active.anchorLeft) closeAllSels();
+      }
     }, true);
     window.addEventListener('resize', () => {
       closeAllSels();
@@ -3611,6 +3858,9 @@ function openSel(rec){
   rec.wrap.classList.add('open');
   rec.btn.setAttribute('aria-expanded', 'true');
   const { menu, btn, wrap } = rec;
+  const anchor = btn.getBoundingClientRect();
+  rec.anchorTop = anchor.top;
+  rec.anchorLeft = anchor.left;
   showOptions(menu, btn, wrap.classList.contains('sel--field'));
   const opts = [...menu.querySelectorAll('.sel-opt')];
   const selected = opts.findIndex(o => o.getAttribute('aria-selected') === 'true' && o.getAttribute('aria-disabled') !== 'true');
@@ -4072,11 +4322,11 @@ function syncFilterUI(){
   if (reset) reset.hidden = !(navProject || filters.priority || filters.category);
   const crumb = $('#crumbView');
   // 面包屑跟着视图走：它回答「我现在在哪一层」，不是装饰
-  const VIEW_CRUMB = { clarify: 'CLARIFY', archived: 'ARCHIVED' };
+  const VIEW_CRUMB = { home:'工作台', clarify:'待澄清', archived:'归档' };
   if (crumb) {
     crumb.textContent = navProject
-      ? (isInbox(navProject) ? 'INBOX' : navProject.toUpperCase())
-      : (VIEW_CRUMB[navView] || 'OVERVIEW');
+      ? (isInbox(navProject) ? '未分配' : navProject)
+      : (VIEW_CRUMB[navView] || '任务');
   }
   const h1 = document.querySelector('header.top h1');
   if (h1) {
@@ -4356,7 +4606,155 @@ function cardHTML(t){
     </div>`;
 }
 
+// 只在此设备上记录离开时间。刷新后的摘要按完成时间及任务更新时间计算。
+const LAST_VISIT = 'ti.workspace.leftAt';
+let awaySince = Number(localStorage.getItem(LAST_VISIT)) || 0;
+function rememberDeparture(){
+  try { localStorage.setItem(LAST_VISIT, String(Date.now())); } catch {}
+}
+window.addEventListener('pagehide', rememberDeparture);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) rememberDeparture();
+  else awaySince = Number(localStorage.getItem(LAST_VISIT)) || 0;
+});
+
+const workspaceLimits = new Map();
+let workspaceOffline = false;
+function workspaceRows(tasks, inbox){
+  const groups = { attention:[], ready:[], doing:[], todo:[], done:[] };
+  const decisions = new Map(), reviews = new Map();
+  for (const d of inbox.items) {
+    const previous = decisions.get(d.task_id);
+    if (!previous || (previous.status !== 'pending' && d.status === 'pending')) decisions.set(d.task_id,d);
+  }
+  for (const r of inbox.reviews) if (!reviews.has(r.task_id)) reviews.set(r.task_id,r);
+  const projects = new Map(store.projects.map(p => [p.id,p]));
+  for (const t of tasks) {
+    const d = decisions.get(t.id), r = reviews.get(t.id);
+    const add = (group, label, action='', detail='', section='', record='') =>
+      groups[group].push({t,label,action,detail,section,record});
+    if (t.status === 'done') add('done', ago(t.done_at || t.updated_at));
+    else if (d) add('attention', DECISION_LABEL[d.status] || '待决定', '查看决定', d.question, 'decisions', d.id);
+    else if (r && !r.usage?.autopilot) add('attention', REVIEW_LABEL[r.status] || '待审理', '查看审理', r.acceptance, 'review', r.id);
+    else if (t.open_decision_count || (!t.delivery_state && ['waiting_decision','blocked','paused'].includes(t.review_status))) add('attention','待确认','查看详情');
+    else if (t.runtime_state === 'paused' || t.runtime_state === 'taken_over')
+      add('attention', t.runtime_state === 'paused' ? '已暂停' : '人工接管中', '查看详情',t.runtime_note);
+    else if (t.live_state?.stage === 'blocked' || t.delivery_state === 'blocked')
+      add('attention','接力受阻','核对进展',t.live_state?.text);
+    else if (t.live_state || t.agent_status === 'busy' || ['pending','running'].includes(t.verification_state))
+      add('doing',FLOW_STAGE[t.live_state?.stage] || t.live_state?.text || (t.agent_status === 'busy' ? 'Agent 运行中' : '正在查证'));
+    else if (t.delivery_state === 'ready') add('ready',t.delivery_verified ? '测试与审阅通过' : '交付待验收','查看成果');
+    else if (t.delivery_state === 'test_failed') add('attention','测试未通过','查看日志');
+    else if (t.delivery_state === 'changes_requested') add('attention','审阅有修改建议','查看意见');
+    else if (['unknown','unavailable'].includes(t.agent_status) || t.verification_state === 'failed' || t.classify_state === 'failed')
+      add('attention',['unknown','unavailable'].includes(t.agent_status) ? '会话待核对' : t.verification_state === 'failed' ? '查证失败' : '自动分类失败','核对任务');
+    else if (t.verify_blocked || !t.dev_ready)
+      add('attention',t.verify_blocked ? '查证待确认' : '需求待澄清','查看问题',t.dev_gaps?.[0]);
+    else if (t.link_warn || t.blocked) add('attention','前置依赖','查看依赖',t.link_warn || '等待前置任务完成');
+    else if (t.needs_project) add('attention','未分配','查看任务');
+    else if (t.status === 'doing') add('doing','进行中');
+    else {
+      const project = projects.get(t.project_id);
+      if (project?.dirs?.length && !project.verify_enabled && !t.agent_session_count && t.verify_auto !== false && t.category === '开发')
+        add('attention','可选授权','查看范围','是否允许只读查证项目目录？');
+      else add('todo','尚未开始');
+    }
+  }
+  const recent = (a,b) => Date.parse(b.t.updated_at) - Date.parse(a.t.updated_at);
+  for (const [key,rows] of Object.entries(groups)) {
+    if (key === 'done') rows.sort((a,b) => Date.parse(b.t.done_at || b.t.updated_at) - Date.parse(a.t.done_at || a.t.updated_at));
+    else rows.sort((a,b) => String(a.t.priority).localeCompare(String(b.t.priority)) || recent(a,b));
+  }
+  return groups;
+}
+
+function workspaceGroup(key,title,rows,empty=''){
+  if (!rows.length && !empty) return '';
+  const limit = workspaceLimits.get(key) || (key === 'attention' ? 6 : 4);
+  const list = rows.slice(0,limit).map(({t,label,action,detail,section,record}) => {
+    const project = isInbox(t.project) ? '未分配' : t.project;
+    const meta = [project,detail && t.title,label].filter(Boolean).join(' · ');
+    return '<button type="button" class="ws-row" data-id="' + esc(t.id)
+      + '" data-section="' + esc(section) + '" data-record="' + esc(record) + '">'
+      + '<span class="ws-copy"><strong>' + esc(detail || t.title) + '</strong><small>' + esc(meta) + '</small></span>'
+      + (action ? '<span class="ws-action">' + esc(action) + ' →</span>' : '') + '</button>';
+  }).join('');
+  const more = rows.length > limit ? '<button type="button" class="mini-btn ws-more" data-more="' + key
+    + '">再看 ' + Math.min(20,rows.length-limit) + ' 件</button>' : '';
+  return '<section class="ws-group" data-group="' + key + '"><h2>' + title + ' <span class="ws-number">' + rows.length + '</span></h2>'
+    + '<div class="ws-list">' + (list || '<p class="ws-clear">' + esc(empty) + '</p>') + '</div>' + more + '</section>';
+}
+
+let lastWorkspaceHTML;
+function renderWorkspace(){
+  const host = $('#workspace');
+  const inbox = decisionInboxState;
+  const warning = workspaceOffline ? '任务同步失败，当前显示上次结果' : inbox.error ? '部分待办未能同步，结果可能已过期' : '';
+  $('#signalText').textContent = warning ? '同步异常' : !inbox.loaded ? '正在同步' :
+    'Agent 执行中 · ' + store.tasks.filter(t => t.agent_status === 'busy' && !t.archived_at && !t.merged_into).length;
+  if (navView !== 'home') {
+    if (host.firstChild) host.replaceChildren();
+    lastWorkspaceHTML = '';
+    return;
+  }
+  const tasks = store.tasks.filter(t => !t.archived_at && !t.merged_into);
+  let html = warning ? '<div role="alert" class="ws-alert">' + warning
+    + '<button type="button" class="mini-btn" data-retry>重试</button></div>' : '';
+  if (!tasks.length) {
+    html += '<div class="ws-first"><svg viewBox="0 0 88 72" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">'
+      + '<path d="M14 31V12h25l6 6h29v13M20 32V24h48v8M6 37h76l-5 25H11z" stroke-linejoin="round"/>'
+      + '<path stroke="var(--orange)" stroke-width="4" d="M35 48h18"/></svg>'
+      + '<h1>想交给 Cabinet 什么事？</h1><p>写下目标和验收要求，也可以粘贴截图或拖入文件。<br>存下后，打开任务选择项目和执行方式。</p>'
+      + '<button type="button" class="mini-btn primary" data-compose>记录第一件事</button></div>';
+  } else {
+    const g = workspaceRows(tasks,inbox);
+    const n = g.attention.length + g.ready.length;
+    const summary = awaySince && Date.now()-awaySince >= 60000
+      ? '离开期间，' + g.done.filter(x => Date.parse(x.t.done_at)>awaySince).length + ' 件完成，'
+        + tasks.filter(t => t.status !== 'done' && Date.parse(t.updated_at)>awaySince).length + ' 件未完成任务有更新'
+      : g.doing.length + ' 件进行中 · ' + g.todo.length + ' 件未开始 · ' + g.done.length + ' 件已完成';
+    html += '<div class="ws-heading"><div><h1>' + (warning || !inbox.loaded ? '工作概览' : n ? '有 ' + n + ' 件事等你处理' : '暂无需要你处理的事')
+      + '</h1><p>' + summary + '</p></div><button type="button" class="mini-btn primary" data-compose>＋ 记录任务</button></div>'
+      + '<div class="ws-grid"><div>'
+      + workspaceGroup('attention','待我处理',g.attention, g.ready.length ? '' : warning || !inbox.loaded ? '待办信息尚未同步完整' : '目前没有待决定、澄清或异常事项。')
+      + workspaceGroup('ready','等待验收',g.ready)
+      + workspaceGroup('todo','未开始',g.todo)
+      + '</div><div class="ws-side">' + workspaceGroup('doing','正在推进',g.doing)
+      + workspaceGroup('done','最近完成',g.done) + '</div></div>';
+  }
+  if (lastWorkspaceHTML === html) return;
+  const focused = host.contains(document.activeElement) ? document.activeElement.dataset : null;
+  host.innerHTML = '<div class="ws-inner">' + html + '</div>';
+  lastWorkspaceHTML = html;
+  if (focused) Array.from(host.querySelectorAll('button')).find(b => focused.id ? b.dataset.id === focused.id :
+    focused.more ? b.dataset.more === focused.more : b.hasAttribute('data-compose'))?.focus({preventScroll:true});
+}
+$('#workspace').addEventListener('click', e => {
+  const b = e.target.closest('button');
+  if (!b) return;
+  if (b.dataset.id) drOpen(b.dataset.id,{section:b.dataset.section,record:b.dataset.record,opener:b});
+  if (b.hasAttribute('data-compose')) setCollapsed(false);
+  if (b.hasAttribute('data-retry')) syncAfterDecision();
+  if (b.dataset.more) {
+    const key = b.dataset.more;
+    const firstNew = b.closest('section').querySelectorAll('.ws-row').length;
+    workspaceLimits.set(key,(workspaceLimits.get(key) || (key === 'attention' ? 6 : 4))+20);
+    renderWorkspace();
+    $('#workspace [data-group="' + key + '"]')?.querySelectorAll('.ws-row')[firstNew]?.focus({preventScroll:true});
+  }
+});
+
 function render(){
+  const home = navView === 'home';
+  if (home && $('#board').firstChild) $('#board').replaceChildren();
+  $('.board-area').classList.toggle('at-home',home);
+  $('#workspace').hidden = !home;
+  renderWorkspace();
+  if (home) {
+    renderSidebar();
+    refreshSystemBox();
+    return;
+  }
   const board = $('#board');
   const one = singleColumn();
   board.classList.toggle('board--single', !!one);
@@ -4844,7 +5242,8 @@ function bindDrag(){
       try {
         const changed = await updateTaskStatus('POST', `/api/tasks/${encodeURIComponent(id)}/move`, { status });
         if (!changed) return;
-        await refresh();
+        if (status === 'done') await syncAfterDecision();
+        else await refresh();
         toast(status === 'done' ? '完成' : status === 'doing' ? '进行中' : '已挪回未开始');
       } catch (err) { toast('失败：' + err.message); }
     });
@@ -4860,11 +5259,11 @@ async function pickDirectory(initial){
   return await api('POST', '/api/pickdir', { initial: initial || '' });
 }
 
-async function api(method, url, body){
+async function api(method, url, body, signal){
   const headers = body ? { 'content-type': 'application/json' } : {};
   Object.assign(headers, authHeaders());
   const res = await fetch(url, {
-    method,
+    method, signal,
     headers: Object.keys(headers).length ? headers : undefined,
     body: body ? JSON.stringify(body) : undefined
   });
@@ -4873,7 +5272,14 @@ async function api(method, url, body){
   return data;
 }
 
+async function confirmCompletion(id){
+  const task = store.tasks.find(t => t.id === id);
+  return !task?.open_decision_count || await askConfirm('完成任务并结束待决定事项？',
+    '还有 ' + task.open_decision_count + ' 条决定未处理。完成后将取消这些决定并保留记录，重开任务也不会自动续办。', '完成并取消待办');
+}
+
 async function updateTaskStatus(method, url, patch){
+  if (patch.status === 'done' && !await confirmCompletion(decodeURIComponent(url.split('/')[3]))) return null;
   try { return await api(method, url, patch); }
   catch (e) {
     if (e.code !== 'EREVIEW' || patch.status !== 'done') throw e;
@@ -4897,10 +5303,19 @@ async function refresh(opts){
   const qs = ['include_archived=1'];
   if (since) qs.push('since=' + encodeURIComponent(since));
   const url = '/api/state?' + qs.join('&');
-  const next = await api('GET', url);
+  let next;
+  try {
+    next = await api('GET', url);
+    workspaceOffline = false;
+  } catch (err) {
+    workspaceOffline = true;
+    renderWorkspace();
+    throw err;
+  }
   if (next.unchanged) {
     // 库没变，但 build 信息可能变了（比如磁盘代码被改了）——顺手更新一下
     if (next.build) store.build = next.build;
+    renderWorkspace();
     return false;
   }
   store = next;
@@ -5789,6 +6204,9 @@ let drTimeline = [];
 let drMaterials = [];
 let drMaterial = null;
 let drDecisions = [];
+// 抽屉会因轮询/操作重绘；用户还没提交的选项与去向要跨重绘保留。
+const decisionOptionDrafts = new Map();
+const decisionDestDrafts = new Map();
 let drReviews = { latest: null, cases: [], policies: [] };
 let drActiveSessionId = null;
 let drAgentTimer = null;
@@ -5915,7 +6333,7 @@ function drClose(){
   drawer.inert = true;
   $('#app').inert = false;
   const opener = drOpener?.isConnected ? drOpener
-    : drOpenId && $('#board [data-id="' + CSS.escape(drOpenId) + '"]');
+    : drOpenId && $(':is(#board,#workspace) [data-id="' + CSS.escape(drOpenId) + '"]');
   opener?.focus?.({ preventScroll: true });
   drOpener = null;
   drOpenId = '';
@@ -6798,15 +7216,187 @@ function drFlowProgress(t){
     + '</section>';
 }
 
+/* 交付摘要只从已有的 delivery / test / review / decisions 取数：
+   没有测试证据就写「未记录」，没有审阅就写「尚无结论」，不替 Agent 补成功。 */
+function drClipText(text, max = 240){
+  const s = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!s) return '';
+  return s.length > max ? s.slice(0, max).replace(/[，,、；;\s]+$/, '') + '…' : s;
+}
+
+function drDigestText(text){
+  const raw = String(text || '').trim();
+  if (!raw) return '';
+  const sections = Object.create(null);
+  let key = '';
+  for (const line of raw.split(/\r?\n/)) {
+    const h = line.match(/^#{1,6}\s*(.+?)\s*$/);
+    if (h) { key = h[1]; sections[key] = []; continue; }
+    if (key) sections[key].push(line);
+  }
+  const picked = Object.keys(sections).find(name => /做了什么|交付摘要|结果/.test(name));
+  const body = picked ? sections[picked].join('\n').trim() : '';
+  return (body || raw)
+    .replace(/^#{1,6}\s*/gm, '')
+    .replace(/\*\*(.+?)\*\*/g, '$1')
+    .replace(/`([^`]+?)`/g, '$1')
+    .replace(/^\s*[-*+]\s+/gm, '· ');
+}
+
+function drStat(label, value, meta = '', tone = ''){
+  return '<div class="dr-stat' + (tone ? ' is-' + tone : '') + '">'
+    + '<span class="dr-stat-h">' + esc(label) + '</span>'
+    + '<b>' + esc(value) + '</b>'
+    + (meta ? '<small>' + esc(meta) + '</small>' : '') + '</div>';
+}
+
+function drDeliverySummary(t, sheet){
+  const files = Array.isArray(sheet.files) ? sheet.files : [];
+  const additions = files.reduce((n, file) => n + (Number(file.additions) || 0), 0);
+  const deletions = files.reduce((n, file) => n + (Number(file.deletions) || 0), 0);
+  const review = sheet.review || null;
+  const mustFix = review?.must_fix || [];
+  const needDecision = review?.need_decision || [];
+  const optional = review?.optional || [];
+  const test = sheet.test || null;
+  const hasExit = !!test && test.exitCode !== undefined && test.exitCode !== null;
+  const testOk = hasExit && test.exitCode === 0;
+  const testFailed = hasExit && !testOk;
+  const verification = t.verification || null;
+  const verifyLabel = verification ? ({
+    done: '查证完成', partial: '查证不完整', failed: '查证失败',
+    pending: '查证中', running: '查证中'
+  }[verification.state] || '查证 ' + verification.state) : '';
+  const verifyStale = !!verification && t.verification_current === false;
+
+  const verifyValue = test ? (hasExit ? (testOk ? '项目测试通过' : '测试未通过') : '测试结果待核对')
+    : verification ? verifyLabel : '未记录验证';
+  const verifyTone = test ? (hasExit ? (testOk ? 'ok' : 'bad') : 'warn')
+    : verification ? (verifyStale ? 'warn' : verification.state === 'done' ? 'ok'
+      : verification.state === 'failed' ? 'bad'
+        : ['pending', 'running', 'partial'].includes(verification.state) ? 'warn' : '') : '';
+  const verifyMeta = [
+    test ? [test.command, test.exitCode !== undefined && test.exitCode !== null ? 'exit ' + test.exitCode : '',
+      test.test_origin === 'cabinet' ? 'Cabinet 执行' : test.test_origin ? '人工登记' : ''].filter(Boolean).join(' · ')
+      : sheet.test_command || '',
+    verification && (test || verifyStale) ? verifyLabel + (verifyStale ? '（已过期）' : '') : ''
+  ].filter(Boolean).join(' · ');
+
+  let reviewValue = review ? '' : (sheet.heterogeneous_warning ? '已跳过自动审阅' : '尚无审阅结论');
+  let reviewTone = review ? '' : (sheet.heterogeneous_warning ? 'warn' : '');
+  if (review) {
+    if (review.parse_failed) { reviewValue = '审阅回执待核对'; reviewTone = 'bad'; }
+    else if (review.verdict === 'pass') { reviewValue = '审阅通过'; reviewTone = 'ok'; }
+    else if (mustFix.length) { reviewValue = mustFix.length + ' 项必改'; reviewTone = 'bad'; }
+    else if (needDecision.length) { reviewValue = needDecision.length + ' 项待决定'; reviewTone = 'warn'; }
+    else if (optional.length) { reviewValue = optional.length + ' 项建议'; reviewTone = 'warn'; }
+    else { reviewValue = '要求修改'; reviewTone = 'warn'; }
+  }
+  const roundText = Number.isInteger(Number(sheet.rounds))
+    ? '自动互搏 ' + Number(sheet.rounds) + '/' + Number(sheet.max_rounds ?? 2) + ' 轮' : '';
+
+  const openDecisions = (drDecisions || []).filter(d =>
+    ['pending', 'needs_evidence', 'deferred'].includes(d.status));
+  const unmatchedNeed = needDecision.filter(item =>
+    !(drDecisions || []).some(d => d.question === item.question));
+  const decisionCount = openDecisions.length + unmatchedNeed.length;
+  const testPending = sheet.state === 'test_failed' || testFailed;
+  const blockedPending = sheet.state === 'blocked';
+  const pendingBits = [];
+  if (testPending) pendingBits.push('测试未通过');
+  if (mustFix.length) pendingBits.push(mustFix.length + ' 项必改');
+  if (decisionCount) pendingBits.push(decisionCount + ' 项待决定');
+  if (blockedPending) pendingBits.push('交付受阻待核对');
+  const optionalPending = !testPending && !mustFix.length && !decisionCount && !blockedPending
+    && optional.length && t.status !== 'done' ? optional.length : 0;
+  if (optionalPending) pendingBits.push(optionalPending + ' 项建议待知悉');
+  const pendingTotal = (testPending ? 1 : 0) + mustFix.length + decisionCount
+    + (blockedPending ? 1 : 0) + optionalPending;
+  const pendingValue = t.status === 'done' ? '无' : pendingTotal ? pendingTotal + ' 项' : '无';
+  const pendingTone = t.status === 'done' ? 'ok' : pendingTotal
+    ? (mustFix.length || testPending ? 'bad' : 'warn') : 'ok';
+  const pendingMeta = t.status === 'done' ? '任务已结束' : pendingBits.join(' · ');
+
+  const digest = drClipText(drDigestText(sheet.summary), 240);
+  const rawSummary = String(sheet.summary || '').trim();
+  const fullSummary = rawSummary && (rawSummary !== digest)
+    ? '<details class="dr-outcome-full"><summary>完整交付摘要</summary><div class="doc-md">'
+      + mdToHtml(rawSummary) + '</div></details>' : '';
+
+  const entrances = [];
+  if (files.length && files[0].file) {
+    entrances.push('<button type="button" class="mini-btn" data-flow-file="'
+      + esc(files[0].file) + '" title="打开第一个变更文件；全部文件见下方明细">查看首个变更</button>');
+  }
+  if ((drEvidence.artifacts || []).some(a => a.kind === 'diff' || a.kind === 'test')) {
+    entrances.push(drViewButton('证据与记录', 'materials', 'artifacts'));
+  }
+  if (drReviews.latest || (drReviews.cases || []).length) {
+    entrances.push(drViewButton('审阅记录', 'materials', 'review'));
+  }
+  return '<section class="dr-outcome" aria-label="成果摘要">'
+    + '<h4>成果摘要</h4>'
+    + (digest ? '<p class="dr-outcome-summary"><span class="dr-outcome-k">交付摘要</span> · '
+      + esc(digest) + '</p>'
+      : '<p class="dr-outcome-summary"><span class="dr-outcome-k">交付摘要</span> · 未记录</p>')
+    + fullSummary
+    + '<div class="dr-outcome-grid">'
+    + drStat('改动数量',
+      files.length ? files.length + ' 个文件' : '暂无文件',
+      files.length ? '+' + additions + ' / −' + deletions : '未记录变更')
+    + drStat('验证情况', verifyValue, verifyMeta, verifyTone)
+    + drStat('审阅结论', reviewValue, roundText, reviewTone)
+    + drStat('未解决问题', pendingValue, pendingMeta, pendingTone)
+    + '</div>'
+    + (entrances.length ? '<div class="dr-outcome-links"><span class="dr-outcome-k">成果入口</span>'
+      + entrances.join('') + '</div>' : '')
+    + '</section>';
+}
+
+function drDeliveryNext(sheet, { signed, active, testFailed, reviewItems, canResolveFindings, readyNote }){
+  if (signed) {
+    return '<section class="dr-next dr-priority is-done" aria-label="下一步"><div class="dr-priority-label">下一步</div>'
+      + '<h4>已完成验收</h4><p>交付与验收标准已确认，无需继续处理。</p></section>';
+  }
+  if (sheet.state === 'ready' && active) {
+    return '<section class="dr-next dr-priority" aria-label="下一步"><div class="dr-priority-label">下一步</div>'
+      + '<h4>确认交付并签字</h4><p>' + esc(readyNote) + '</p>'
+      + '<div class="dr-cta"><button type="button" class="mini-btn primary" data-flow-action="sign-off">'
+      + '确认验收完成</button></div></section>';
+  }
+  if (testFailed && active) {
+    return '<section class="dr-next dr-priority alert" aria-label="下一步"><div class="dr-priority-label">下一步 · 优先</div>'
+      + '<h4>先修复未通过的测试</h4><p>测试没有通过，交付还不能签字；修复后会重新记录测试与审阅。</p>'
+      + '<div class="dr-cta"><button type="button" class="mini-btn primary" data-flow-action="fix-test">'
+      + '一键让开发修复测试</button></div></section>';
+  }
+  if (sheet.state === 'changes_requested' && active && canResolveFindings) {
+    const fixable = reviewItems.length > 0;
+    const detail = fixable
+      ? '可勾选下方审阅意见退回开发，也可以知悉意见后直接验收。'
+      : '核对下方交付信息后，决定退回修复或知悉验收。';
+    return '<section class="dr-next dr-priority alert" aria-label="下一步"><div class="dr-priority-label">下一步 · 优先</div>'
+      + '<h4>' + (fixable ? '处理审阅意见' : '核对验收事项') + '</h4><p>' + esc(detail) + '</p><div class="dr-cta">'
+      + (fixable ? '<button type="button" class="mini-btn primary" data-flow-action="fix-review">'
+        + '将选中项退回开发修复</button>' : '')
+      + '<button type="button" class="mini-btn' + (fixable ? '' : ' primary') + '" data-flow-action="sign-off"'
+      + ' data-flow-ack="' + esc(sheet.id) + '">知悉审阅意见并确认验收</button>'
+      + '</div></section>';
+  }
+  return '';
+}
+
 function drFlowDelivery(t){
   const sheet = t.delivery;
-  const files = sheet.files.map(({ file, additions, deletions }) => '<button type="button" class="mini-btn" data-flow-file="'
+  const files = Array.isArray(sheet.files) ? sheet.files : [];
+  const fileButtons = files.map(({ file, additions, deletions }) => '<button type="button" class="mini-btn" data-flow-file="'
     + esc(file) + '">' + esc(file) + ' (+' + additions + '/−' + deletions + ')</button>').join('');
   const testFailed = sheet.state === 'test_failed';
   const review = sheet.review;
   const acceptance = (sheet.acceptance || []).map(item => '<li>' + esc(item.text) + '</li>').join('');
-  const signed = t.status === 'done';
-  const active = !signed && t.runtime_state === 'active';
+  const completed = t.status === 'done';
+  const signed = completed && drReviews.cases.some(r => r.id === sheet.review_id && r.status === 'closed' && r.decision === 'approved');
+  const active = !completed && !t.archived_at && !t.merged_into && t.runtime_state === 'active';
   const canResolveFindings = sheet.state === 'changes_requested' && active;
   const findings = (review?.items || []).map(item => {
     const kind = item.severity === 'blocker' ? '必改' : '可选';
@@ -6826,28 +7416,37 @@ function drFlowDelivery(t){
   const test = testLabel ? '<div><h4>' + esc(testLabel) + '</h4>' + (sheet.test_log ? '<details'
     + (testFailed ? ' open' : '') + '><summary>测试日志</summary><pre class="flow-log">'
     + esc(sheet.test_log) + '</pre></details>' : '')
-    + (testFailed && !signed ? '<button type="button" class="mini-btn primary" data-flow-action="fix-test">一键让开发修复测试</button>' : '')
     + '</div>' : '';
   const reviewHtml = review ? '<div>'
     + (review.summary ? '<div class="doc-md">' + mdToHtml(review.summary) + '</div>' : '')
-    + '<h4>' + (findings || needDecision ? '审阅结论' : '只读审阅通过') + '</h4>' + findings
+    + '<h4>' + (review.verdict === 'pass' && !review.parse_failed && !findings && !needDecision ? '只读审阅通过' : '审阅结论') + '</h4>' + findings
     + (needDecision ? '<div><h4>待决定</h4>' + needDecision
       + (pendingDecision ? '<div class="flow-actions">'
         + drViewButton('处理待决定', 'action', 'decisions', pendingDecision.id, true) + '</div>' : '')
       + '</div>' : '')
     + (roundText ? '<div class="hint">' + esc(roundText) + '</div>' : '')
     + (sheet.heterogeneous_warning ? '<div class="hint">' + esc(sheet.heterogeneous_warning) + '</div>' : '')
-    + (findings && canResolveFindings ? '<button type="button" class="mini-btn primary" data-flow-action="fix-review">将选中项退回开发修复</button>' : '') + '</div>' : '';
-  return '<section class="dr-consensus flow-detail" aria-label="交付批阅单"><h3>'
-    + (signed ? '交付已签字' : '交付批阅单') + '</h3>'
-    + (sheet.summary ? '<div class="doc-md">' + mdToHtml(sheet.summary) + '</div>' : '')
-    + (files ? '<div><h4>变更文件</h4><div class="flow-actions">' + files + '</div></div>' : '')
+    + '</div>' : '';
+  const readyBits = [];
+  if (sheet.test) readyBits.push(sheet.test.exitCode === 0 ? '项目测试已通过' : '测试结果已记录');
+  if (review?.verdict === 'pass' && !review.parse_failed) readyBits.push('审阅结论已就绪');
+  const readyNote = readyBits.length ? readyBits.join('，') + '。核对验收标准后完成签收。'
+    : '核对交付摘要和验收标准后完成签收。';
+  const stateLabel = signed ? '已签字' : completed ? '任务已完成' : ({
+    ready: '待签字', changes_requested: '有审阅意见', test_failed: '测试未通过', blocked: '待核对'
+  }[sheet.state] || sheet.state || '');
+  const stateTone = signed ? 'is-ok' : sheet.state === 'ready' ? 'is-warn'
+    : ['test_failed', 'blocked'].includes(sheet.state) ? 'is-bad' : 'is-warn';
+  return '<section class="dr-consensus flow-detail" aria-label="交付批阅单">'
+    + '<div class="dr-delivery-head"><h3>' + (signed ? '交付已签字' : '交付批阅单') + '</h3>'
+    + (stateLabel ? '<span class="dr-outcome-state ' + stateTone + '">' + esc(stateLabel) + '</span>' : '')
+    + '</div>'
+    + drDeliveryNext(sheet, { signed, active, testFailed,
+      reviewItems: review?.items || [], canResolveFindings, readyNote })
+    + drDeliverySummary(t, sheet)
+    + (fileButtons ? '<div><h4>变更文件</h4><div class="flow-actions">' + fileButtons + '</div></div>' : '')
     + test + reviewHtml + (sheet.message ? '<div class="hint">' + esc(sheet.message) + '</div>' : '')
     + (acceptance ? '<div><h4>验收标准</h4><ul class="ver-list">' + acceptance + '</ul></div>' : '')
-    + (sheet.state === 'ready' && active
-      ? '<div><button type="button" class="mini-btn primary" data-flow-action="sign-off">确认验收完成</button></div>' : '')
-    + (canResolveFindings ? '<div><button type="button" class="mini-btn" data-flow-action="sign-off" data-flow-ack="'
-      + esc(sheet.id) + '">知悉审阅意见并确认验收</button></div>' : '')
     + '</section>';
 }
 
@@ -6974,10 +7573,12 @@ async function drFlowAction(btn){
       if (action === 'fix-review' && !reviewItems.length) throw new Error('请先勾选要退回的审阅意见');
       await api('POST', base + '/rework', { includeTestFailure: action === 'fix-test', reviewItems });
     } else {
+      if (action === 'sign-off' && !await confirmCompletion(id)) return;
       await api('POST', base + '/' + action, btn.dataset.flowAck ? { acknowledgedDeliveryId: btn.dataset.flowAck } : undefined);
     }
     if (id === drTaskId) await drLoad();
-    await refresh();
+    if (action === 'sign-off') await syncAfterDecision();
+    else await refresh();
   } catch (err) {
     toast(err.message);
   } finally {
@@ -7081,7 +7682,7 @@ function drRenderOverview(t){
     overview(drFlowProgress({ live_state: progress }));
     return;
   }
-  if (['ready', 'changes_requested', 'test_failed'].includes(t.delivery?.state)) {
+  if ((t.status === 'done' || t.runtime_state === 'active') && !t.archived_at && !t.merged_into && ['ready', 'changes_requested', 'test_failed'].includes(t.delivery?.state)) {
     overview(drFlowDelivery(t) + drFlowProgress(t));
     return;
   }
@@ -7092,10 +7693,10 @@ function drRenderOverview(t){
         ? '<div><button type="button" class="mini-btn" data-flow-dispatch="fast">直通开发</button></div>' : ''));
     return;
   }
-  const dec = drDecisions.find(d => d.status === 'pending')
+  const dec = t.status === 'done' ? null : drDecisions.find(d => d.status === 'pending')
     || drDecisions.find(d => ['needs_evidence', 'deferred'].includes(d.status)
       || ['failed', 'unknown'].includes(d.handoff?.status));
-  const review = drReviews.cases?.find(r => ['waiting_decision', 'blocked', 'paused'].includes(r.status));
+  const review = t.status === 'done' ? null : drReviews.cases?.find(r => ['waiting_decision', 'blocked', 'paused'].includes(r.status));
   const stalled = sessions.find(s => ['unknown', 'unavailable'].includes(s.status) || s.last_turn?.status === 'failed');
   let status = STATUS_LABEL[t.status] || '未开始';
   let detail = t.runtime_note || '';
@@ -7106,6 +7707,9 @@ function drRenderOverview(t){
   } else if (t.archived_at) {
     status = '已归档';
     action = '<button type="button" class="mini-btn" id="drUnarchive">取回</button>';
+  } else if (t.status === 'done') {
+    status = drReviews.latest?.status === 'closed' ? '审理已结案' : '已完成';
+    detail = '可在资料与验收中查看处理记录。';
   } else if (['paused', 'taken_over'].includes(t.runtime_state)) {
     status = t.runtime_state === 'paused' ? '任务已暂停' : '人工接管中';
     detail = detail || (busy ? sessionLabel(busy) + '仍在执行' : '恢复后可以继续派工。');
@@ -7123,7 +7727,7 @@ function drRenderOverview(t){
     action = next.action === 'test' ? reviewTestButton(true)
       : drViewButton(next.action === 'approve' ? '查看并确认' : '查看审理', 'action', 'review', review.id, true);
     attention = true;
-  } else if (!t.merged_into && !t.archived_at && t.status !== 'doing'
+  } else if (!t.merged_into && !t.archived_at && t.status === 'todo'
     && !sessions.some(s => s.role === 'dev')
     && projectForTask(t) && (projectForTask(t).dirs || []).length
     && !projectForTask(t).verify_enabled) {
@@ -7177,11 +7781,12 @@ function drRenderOverview(t){
     }
   }
   const progress = timelineSection(3);
-  overview(drFlowProgress(t) + (t.delivery ? drFlowDelivery(t) : '')
-    + '<section class="dr-next' + (attention ? ' attention' : '') + '">'
+  // 先把「现在要做什么」放在最上面，执行进度、交付单和共识都排在它后面。
+  overview('<section class="dr-next' + (attention ? ' attention' : '') + '">'
     + '<div class="dr-next-label">' + (attention ? '需要处理' : '当前状态') + '</div><h3>' + esc(status) + '</h3>'
     + (detail ? '<p>' + esc(detail) + '</p>' : '')
     + (action ? '<div class="dr-cta">' + action + '</div>' : '') + '</section>'
+    + drFlowProgress(t) + (t.delivery ? drFlowDelivery(t) : '')
     + drClarifyBlock(t)
     + drConsensusBlock(t)
     + (progress ? '<h3>最近进展</h3>' + progress.body : '')
@@ -7198,11 +7803,27 @@ async function watchDecisionHandoff(id){
       if (!h) return;
       if (['delivered', 'failed', 'unknown'].includes(h.status)) {
         await drLoad();
-        await refresh();
+        await syncAfterDecision();
         return;
       }
     } catch { return; }
   }
+}
+
+/* 确认按钮要说清去向：已绑会话直接点名，没绑时跟随「决定去向」下拉。 */
+function decisionResolveLabel(d, destValue){
+  const target = (drSessions.sessions || []).find(s => s.id === d.target_session_id);
+  if (d.target_session_id) {
+    return target ? '确认并投递给 ' + sessionLabel(target) : '确认并投递给原会话';
+  }
+  const value = String(destValue || 'context');
+  if (value.startsWith('session:')) {
+    const s = (drSessions.sessions || []).find(x => x.id === value.slice('session:'.length));
+    return s ? '确认并投递给 ' + sessionLabel(s) : '确认并投递给所选会话';
+  }
+  if (value === 'new:plan') return '确认并投递给新建规划会话';
+  if (value === 'new:dev') return '确认并投递给新建开发会话';
+  return '确认并写入需求共识';
 }
 
 /* 1C-2：待决策卡。确认后由服务端生成固定 Handoff 回原 Session。 */
@@ -7210,6 +7831,11 @@ function decisionsSection(t){
   const selectedId = drTarget?.section === 'decisions' && drTarget.record;
   const decisions = selectedId ? drDecisions.filter(d => d.id === selectedId) : drDecisions.slice(0, 20);
   if (!decisions.length) return null;
+  const known = new Set(drDecisions.map(d => d.id));
+  for (const id of decisionOptionDrafts.keys()) if (!known.has(id)) decisionOptionDrafts.delete(id);
+  for (const id of decisionDestDrafts.keys()) if (!known.has(id)) decisionDestDrafts.delete(id);
+  const done = t.status === 'done';
+  const baseEditable = !t.merged_into && !t.archived_at;
   const handoffLabel = (h) => ({
     created: '已确认，待发送',
     sending: '已确认，发送中',
@@ -7218,37 +7844,61 @@ function decisionsSection(t){
     unknown: '已确认，投递状态未知，待人工核对'
   }[h.status] || ('已确认，' + h.status));
   const rows = decisions.map(d => {
-    const editable = !t.merged_into && !t.archived_at;
     const open = ['pending', 'needs_evidence', 'deferred'].includes(d.status);
     const options = d.options || [];
-    const opts = options.map(o => '<option value="' + esc(o.id) + '">' + esc(o.label) + '</option>').join('');
-    const impacts = options.filter(o => o.impact).map(o => '<li>' + esc(o.label) + ' · ' + esc(o.impact) + '</li>').join('');
-    const selected = (d.options || []).find(o => o.id === d.selected_option_id);
+    const selected = options.find(o => o.id === d.selected_option_id);
+    const draftId = decisionOptionDrafts.get(d.id);
+    const chosenId = selected ? selected.id
+      : open && options.some(o => o.id === draftId) ? draftId : '';
+    const impacts = options.filter(o => o.impact)
+      .map(o => '<li>' + esc(o.label) + ' · ' + esc(o.impact) + '</li>').join('');
     const h = d.handoff || null;
     const target = drSessions.sessions.find(s => s.id === d.target_session_id);
     // 没绑目标时，让人当场选去向：只写共识 / 投给已有 plan·dev / 新建一个再投。
     const targets = (drSessions.sessions || []).filter(s => ['plan', 'dev'].includes(s.role));
-    const destOpts = ['<option value="context">仅写入需求共识（不投递）</option>']
-      .concat(targets.map(s => '<option value="session:' + esc(s.id) + '">投递给 · '
-        + esc(sessionLabel(s)) + '</option>'))
-      .concat(['<option value="new:plan">新建规划会话并投递</option>',
-        '<option value="new:dev">新建开发会话并投递</option>'])
-      .join('');
-    const dest = !d.target_session_id && editable && open
-      ? '<select class="dec-dest sel-native" data-sel="field" aria-label="决定去向">' + destOpts + '</select>'
+    const destChoices = [{ value: 'context', label: '仅写入需求共识（不投递）' }]
+      .concat(targets.map(s => ({ value: 'session:' + s.id, label: '投递给 · ' + sessionLabel(s) })))
+      .concat([
+        { value: 'new:plan', label: '新建规划会话并投递' },
+        { value: 'new:dev', label: '新建开发会话并投递' }
+      ]);
+    const savedDest = decisionDestDrafts.get(d.id);
+    const destValue = savedDest && destChoices.some(x => x.value === savedDest) ? savedDest : 'context';
+    const destOpts = destChoices.map(x => '<option value="' + esc(x.value) + '"'
+      + (x.value === destValue ? ' selected' : '') + '>' + esc(x.label) + '</option>').join('');
+    const dest = !d.target_session_id && baseEditable && open
+      ? '<select class="dec-dest sel-native" data-sel="field" aria-label="决定去向"'
+        + (done ? ' disabled' : '') + '>' + destOpts + '</select>'
+      : '';
+    const showChoices = open && baseEditable && !done;
+    const choices = showChoices
+      ? '<div class="dec-choices" role="radiogroup" aria-label="' + esc('选择决定：' + d.question) + '">'
+        + options.map(o => '<label class="chk dec-choice">'
+          + '<input type="radio" name="dec-' + esc(d.id) + '" value="' + esc(o.id) + '"'
+          + (o.id === chosenId ? ' checked' : '') + (done ? ' disabled' : '') + '>'
+          + '<span class="box" aria-hidden="true"></span>'
+          + '<span class="dec-choice-main"><span class="dec-choice-label">' + esc(o.label) + '</span>'
+          + (o.impact ? '<span class="dec-choice-impact">影响 · ' + esc(o.impact) + '</span>' : '')
+          + '</span></label>').join('')
+        + '</div>'
       : '';
     const turn = [target?.running, target?.last_turn].find(turn => turn && turn.id === h?.turn_id);
     let turnStatus = turn?.status;
     if (!turnStatus && h?.receipt) {
       try { turnStatus = JSON.parse(h.receipt)?.status; } catch { /* 早期回执可能是文本 */ }
     }
-    const retryable = editable && d.status === 'resolved' && h && ['created', 'failed'].includes(h.status) && !h.turn_id;
-    return '<div class="dec-row">'
+    const retryable = baseEditable && !done && d.status === 'resolved' && h
+      && ['created', 'failed'].includes(h.status) && !h.turn_id;
+    const retryBlocked = done && d.status === 'resolved' && h
+      && ['created', 'failed'].includes(h.status) && !h.turn_id;
+    return '<div class="dec-row" data-decision-id="' + esc(d.id) + '"'
+      + (done ? ' data-decision-done="1"' : '') + '>'
       + '<div class="dec-q">' + esc(d.question) + '</div>'
       + '<div class="dec-meta">' + esc(DECISION_LABEL[d.status] || d.status) + ' · 共识 v' + d.context_version
       + (selected ? ' · 已选 ' + esc(selected.label) : '') + '</div>'
+      + (d.status === 'cancelled' && d.decision_note ? '<p>' + esc(d.decision_note) + '</p>' : '')
       + (d.recommendation ? '<p>' + esc(d.recommendation) + '</p>' : '')
-      + (impacts ? '<ul class="ver-list">' + impacts + '</ul>' : '')
+      + (!showChoices && impacts ? '<ul class="ver-list">' + impacts + '</ul>' : '')
       + (target ? '<div class="dec-meta">续办对象 · ' + esc(sessionLabel(target)) + '</div>'
         : d.target_session_id ? '<div class="dec-meta">原会话不可用 · ' + esc(d.target_session_id) + '</div>' : '')
       + evidenceLinks(d.evidence?.artifact_ids)
@@ -7259,14 +7909,19 @@ function decisionsSection(t){
       + (h ? '<div class="dec-handoff">续办：' + esc(handoffLabel(h))
         + (turnStatus ? ' · 原会话' + esc(TURN_STATUS_LABEL[turnStatus] || turnStatus) : '')
         + (h.error ? ' · ' + esc(h.error) : '') + '</div>' : '')
-      + (editable && open ? '<div class="dec-act">' + dest + '<select class="dec-option sel-native" aria-label="选择决定" data-sel="field">' + opts + '</select>'
-        + '<button class="mini-btn' + (selectedId ? ' primary' : '') + '" data-decision-resolve="' + esc(d.id) + '">确认并继续</button>'
+      + (done && open ? '<div class="dec-meta">任务已完成，无法续办</div>' : '')
+      + choices
+      + (showChoices ? '<div class="dec-act">' + dest
+        + '<button class="mini-btn' + (chosenId && !done ? ' primary' : '') + '" data-decision-resolve="'
+        + esc(d.id) + '"' + (!chosenId || done ? ' disabled' : '') + '>'
+        + esc(decisionResolveLabel(d, destValue)) + '</button>'
         + (d.status === 'pending'
           ? '<button class="mini-btn" data-decision-action="needs_evidence" data-id="' + esc(d.id) + '">需要补证</button>'
           : '<button class="mini-btn" data-decision-action="reopen" data-id="' + esc(d.id) + '">重新打开</button>')
         + (d.status !== 'deferred' ? '<button class="mini-btn" data-decision-action="defer" data-id="' + esc(d.id) + '">暂缓</button>' : '')
         + '<button class="mini-btn" data-decision-action="cancel" data-id="' + esc(d.id) + '">取消</button></div>'
-        : (retryable ? '<div class="dec-act"><button class="mini-btn" data-decision-retry="' + esc(d.id) + '">重试续办</button></div>' : ''))
+        : retryable ? '<div class="dec-act"><button class="mini-btn" data-decision-retry="' + esc(d.id) + '">重试续办</button></div>'
+          : retryBlocked ? '<div class="dec-meta">任务已完成，不能重试续办</div>' : '')
       + '</div>';
   }).join('');
   return { key: 'decisions', title: selectedId ? '决定与续办' : '决策记录 ' + drDecisions.length,
@@ -8237,6 +8892,7 @@ function drRenderDetail(t){
           if (drTab === 'action') drTarget = { section: 'review', record: r.review.id };
           await drLoad();
         }
+        await syncAfterDecision();
         toast('审理已更新');
       } catch (err) { toast('审理失败：' + err.message); }
     });
@@ -8284,6 +8940,7 @@ function drRenderDetail(t){
           requireCabinetTest: !!form.cabinetTest
         });
         await drLoad();
+        await syncAfterDecision();
         toast('审理授权已创建');
       } catch (err) { toast('授权失败：' + err.message); }
     });
@@ -8298,9 +8955,11 @@ function drRenderDetail(t){
         await api('POST', '/api/reviews/' + encodeURIComponent(btn.dataset.reviewId) + '/decision',
           { decision: btn.dataset.reviewAction, note });
         if (drTaskId === id) await drLoad();
+        await syncAfterDecision();
         toast('审理决定已记录');
       } catch (err) {
         if (drTaskId === id) await drLoad();
+        await syncAfterDecision();
         toast('决定失败：' + err.message);
       }
     });
@@ -8328,8 +8987,37 @@ function drRenderDetail(t){
         });
         drDecisions = [r.decision, ...drDecisions];
         await drLoad();
+        await syncAfterDecision();
         toast('决策卡已创建');
       } catch (err) { toast('创建失败：' + err.message); }
+    });
+  });
+
+  // 平铺单选：只有用户主动选中才启用确认；重绘后从草稿恢复。
+  host.querySelectorAll('.dec-choice input[type=radio]').forEach(input => {
+    input.addEventListener('change', () => {
+      const row = input.closest('.dec-row');
+      const id = row?.dataset.decisionId;
+      if (!id || !input.checked) return;
+      decisionOptionDrafts.set(id, input.value);
+      const btn = row.querySelector('[data-decision-resolve]');
+      if (btn && row.dataset.decisionDone !== '1') {
+        btn.disabled = false;
+        btn.classList.add('primary');
+      }
+    });
+  });
+
+  // 去向改变时，确认按钮同步写清会投到哪里。
+  host.querySelectorAll('.dec-dest').forEach(sel => {
+    sel.addEventListener('change', () => {
+      const row = sel.closest('.dec-row');
+      const id = row?.dataset.decisionId;
+      if (!id) return;
+      decisionDestDrafts.set(id, sel.value);
+      const d = drDecisions.find(x => x.id === id);
+      const btn = row.querySelector('[data-decision-resolve]');
+      if (d && btn) btn.textContent = decisionResolveLabel(d, sel.value);
     });
   });
 
@@ -8340,9 +9028,10 @@ function drRenderDetail(t){
       const id = decResolve.dataset.decisionResolve;
       const d = drDecisions.find(x => x.id === id);
       const row = decResolve.closest('.dec-row');
-      const sel = row?.querySelector('.dec-option');
+      const chosen = row?.querySelector('.dec-choice input[type=radio]:checked');
       const destSel = row?.querySelector('.dec-dest');
-      if (!d || !sel) { toast('需要选择选项'); return; }
+      if (!d || !chosen) { toast('先选择一个选项'); return; }
+      if (drTask?.status === 'done') { toast('任务已完成，无法续办'); return; }
       decResolve.disabled = true;
       try {
         let targetSessionId = d.target_session_id || null;
@@ -8362,12 +9051,14 @@ function drRenderDetail(t){
           }
         }
         const r = await api('POST', '/api/decisions/' + encodeURIComponent(id) + '/resolve', {
-          optionId: sel.value, ...(targetSessionId ? { targetSessionId } : {})
+          optionId: chosen.value, ...(targetSessionId ? { targetSessionId } : {})
         });
+        decisionOptionDrafts.delete(id);
+        decisionDestDrafts.delete(id);
         toast(r.queued ? '已确认，正在投递'
           : targetSessionId ? '决策已确认并记录' : '决策已确认，写入需求共识');
         await drLoad();
-        await refresh();
+        await syncAfterDecision();
         if (r.queued) watchDecisionHandoff(id);
       } catch (err) {
         toast('确认失败：' + err.message);
@@ -8382,6 +9073,7 @@ function drRenderDetail(t){
       const d = drDecisions.find(x => x.id === id);
       if (!d || !d.selected_option_id) { toast('这笔决定还没有选择选项'); return; }
       if (!d.target_session_id) { toast('这张决策卡没有绑定原目标 Session'); return; }
+      if (drTask?.status === 'done') { toast('任务已完成，无法续办'); return; }
       btn.disabled = true;
       btn.textContent = '重试中…';
       try {
@@ -8390,7 +9082,7 @@ function drRenderDetail(t){
         });
         toast(r.queued ? '已重新发送到原 Session' : (r.handoff ? '续办状态：' + r.handoff.status : '决策已确认'));
         await drLoad();
-        await refresh();
+        await syncAfterDecision();
         if (r.queued) watchDecisionHandoff(id);
       } catch (err) {
         toast('重试失败：' + err.message);
@@ -8403,10 +9095,15 @@ function drRenderDetail(t){
   host.querySelectorAll('[data-decision-action]').forEach(btn => {
     btn.addEventListener('click', async (e) => {
       e.stopPropagation();
+      const action = btn.dataset.decisionAction;
+      const id = btn.dataset.id;
       try {
-        await api('POST', '/api/decisions/' + encodeURIComponent(btn.dataset.id) + '/transition',
-          { action: btn.dataset.decisionAction });
+        await api('POST', '/api/decisions/' + encodeURIComponent(id) + '/transition',
+          { action });
+        decisionDestDrafts.delete(id);
+        if (['cancel', 'supersede'].includes(action)) decisionOptionDrafts.delete(id);
         await drLoad();
+        await syncAfterDecision();
         toast('决策状态已更新');
       } catch (err) { toast('更新失败：' + err.message); }
     });
@@ -8599,7 +9296,7 @@ async function drQuick(patch){
   try {
     await updateTaskStatus('PATCH', '/api/tasks/' + encodeURIComponent(id), patch);
     if (drTaskId === id) await drLoad();
-    await refresh();
+    await syncAfterDecision();
   } catch (e) { toast('改不了：' + e.message); }
 }
 
@@ -9226,7 +9923,7 @@ $('#drawer').addEventListener('click', async e => {
         itemId: btn.dataset.acceptanceItem, mode: btn.dataset.acceptanceMode, artifactId
       });
       await drLoad();
-      await refresh();
+      await syncAfterDecision();
     } catch (err) {
       toast('验收项未更新：' + err.message);
       btn.disabled = false;
@@ -10076,8 +10773,10 @@ async function boot(){
     await refresh();
   } catch (e) {
     showBootError(e);
+    loadDecisionInbox().catch(() => {});
     return;
   }
+  loadDecisionInbox().catch(() => {});
   if (store.build?.stale) showStaleBar(store.build);
 }
 
@@ -10086,6 +10785,7 @@ async function boot(){
 const POLL_MS = 3000;
 let pollTimer = null;
 
+let pollingInbox = false;
 function startPolling(){
   if (pollTimer) return;
   pollTimer = setInterval(() => {
@@ -10093,6 +10793,10 @@ function startPolling(){
     refresh({ poll: true }).then(() => {
       if (store.build?.stale) showStaleBar(store.build);
     }).catch(() => {});
+    if (!pollingInbox) {
+      pollingInbox = true;
+      loadDecisionInbox().finally(() => { pollingInbox = false; });
+    }
   }, POLL_MS);
 }
 
@@ -10103,6 +10807,7 @@ document.addEventListener('visibilitychange', () => {
   refresh().then(() => {
     if (store.build?.stale) showStaleBar(store.build);
   }).catch(() => {});
+  loadDecisionInbox().catch(() => {});
 });
 
 boot().finally(startPolling);

@@ -75,7 +75,7 @@ test('查证结果：三组分开显示且事实带出处', async ({ page, reque
     unverified: ['生产 monitor.json 未核实']
   });
 
-  await page.goto('/');
+  await page.goto('/#board');
   await page.locator(`.card[data-id="${task.id}"]`).click();
   await page.locator('[data-dr-tab="materials"]').click();
   const sect = page.locator('.sect[data-k="verify"]');
@@ -129,7 +129,7 @@ test('未决取舍：用户决定才改开工状态', async ({ page, request }) 
   } finally { db.close(); }
   setTaskBlocked(task.id, true);
 
-  await page.goto('/');
+  await page.goto('/#board');
   await page.locator(`.card[data-id="${task.id}"]`).click();
   await page.locator('[data-dr-tab="materials"]').click();
   const sect = page.locator('.sect[data-k="verify"]');
@@ -157,7 +157,7 @@ test('查证中：只显示进行态，不杜撰结果', async ({ page, request 
     facts: [], suggestions: [], questions: [], unverified: []
   }, 'running');
 
-  await page.goto('/');
+  await page.goto('/#board');
   await page.locator(`.card[data-id="${task.id}"]`).click();
   await page.locator('[data-dr-tab="materials"]').click();
   const sect = page.locator('.sect[data-k="verify"]');
@@ -176,7 +176,7 @@ test('项目未授权：不显示查仓库按钮，提示去项目设置', async
     data: { classify: false, project: name, title: title('未授权查证'), category: '开发' }
   });
   const task = await res.json();
-  await page.goto('/');
+  await page.goto('/#board');
   await page.locator(`.card[data-id="${task.id}"]`).click();
   await page.locator('[data-dr-tab="materials"]').click();
   const sect = page.locator('.sect[data-k="verify"]');

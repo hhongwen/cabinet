@@ -8,7 +8,7 @@ test('点侧栏项目只显示该项目任务', async ({ page, request }) => {
   const a = await addTask(request, p1, { title: title('属于A') });
   const b = await addTask(request, p2, { title: title('属于B') });
 
-  await page.goto('/');
+  await page.goto('/#board');
   await expect(page.locator(`.card[data-id="${a.id}"]`)).toBeVisible();
   await expect(page.locator(`.card[data-id="${b.id}"]`)).toBeVisible();
 

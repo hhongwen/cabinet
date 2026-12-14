@@ -58,7 +58,7 @@ async function measure(page) {
 
 test('Agent 会话弹窗：字段与按钮同一套形状', async ({ page, request }) => {
   const task = await seed(request);
-  await page.goto('/');
+  await page.goto('/#board');
   await page.locator(`.card[data-id="${task.id}"]`).click();
   await expect(page.locator('.drawer')).toHaveClass(/on/);
 
@@ -117,7 +117,7 @@ test('窄屏深色：设置和待决定的页脚可达，选项跟随全局主�
   await page.route('**/api/models', route => route.fulfill({
     json:{ from:'test', data:[{ id:'test/a' }, { id:'test/b' }] }
   }));
-  await page.goto('/');
+  await page.goto('/#board');
   await page.getByRole('button', { name:'设置' }).click();
   const cfg = page.getByRole('dialog', { name:'设置' });
   const cancel = cfg.getByRole('button', { name:'取消' });
@@ -187,7 +187,7 @@ test('项目编辑弹窗：宽屏分组，窄屏页脚可达', async ({ page, re
   const created = await request.post('/api/projects', { data: { name: title('p-editor') } });
   expect(created.ok()).toBeTruthy();
   const project = await created.json();
-  await page.goto('/');
+  await page.goto('/#board');
   await page.locator('#settingsBtn').click();
   const projectsTab = page.getByRole('tab', { name: '项目管理' });
   await projectsTab.click();
@@ -225,7 +225,7 @@ test('关系弹窗：勾选行不许露出原生 checkbox / radio', async ({ pag
     expect(r.ok()).toBeTruthy();
   }
 
-  await page.goto('/');
+  await page.goto('/#board');
   await page.locator('.card').first().click();
   await expect(page.locator('.drawer')).toHaveClass(/on/);
   await page.getByLabel('更多操作').click();

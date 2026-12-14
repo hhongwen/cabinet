@@ -37,7 +37,7 @@ test('证据与当前共识：可回查且版本追加', async ({ page, request 
     db.close();
   }
 
-  await page.goto('/');
+  await page.goto('/#board');
   await page.locator(`.card[data-id="${task.id}"]`).click();
   const materialsTab = page.locator('[data-dr-tab="materials"]');
   await expect(materialsTab).toHaveText('资料与验收');

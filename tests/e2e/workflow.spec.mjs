@@ -22,7 +22,7 @@ test('概览：待澄清展开、快捷澄清入口与一键查证', async ({ pa
     }
   })).json();
 
-  await page.goto('/');
+  await page.goto('/#board');
   await page.click('[data-view="clarify"]');
   await page.locator(`.card[data-id="${task.id}"]`).click();
 
@@ -52,7 +52,7 @@ test('决策卡：不绑会话也能创建，并可选「仅写入共识」', as
   })).json();
   expect(dec.decision.target_session_id).toBeNull();
 
-  await page.goto('/');
+  await page.goto('/#board');
   await page.locator(`.card[data-id="${task.id}"]`).click();
   await page.locator('[data-dr-tab="materials"]').click();
   const sect = page.locator('.sect[data-k="decisions"]');
@@ -77,7 +77,7 @@ test('会话页：快捷启动条按角色一键启动', async ({ page, request 
     data: { classify: false, project: projectName, title: title('快捷启动') }
   })).json();
 
-  await page.goto('/');
+  await page.goto('/#board');
   await page.locator(`.card[data-id="${task.id}"]`).click();
   await page.locator('[data-dr-tab="agents"]').click();
   const quick = page.locator('#agentQuick');
@@ -105,7 +105,7 @@ test('异构 Agent：角色默认不被项目默认模型串用', async ({ page,
     data: { classify: false, project: projectName, title: title('异构角色') }
   })).json();
 
-  await page.goto('/');
+  await page.goto('/#board');
   await page.locator(`.card[data-id="${task.id}"]`).click();
   await page.locator('[data-dr-tab="agents"]').click();
   const quick = page.locator('#agentQuick');
@@ -130,7 +130,7 @@ test('需求共识：只写共识后概览正文与验收标准同步', async ({
   const got = (list.tasks || []).find((x) => x.id === task.id);
   expect(got.brief).toBe(body);
 
-  await page.goto('/');
+  await page.goto('/#board');
   await page.locator(`.card[data-id="${task.id}"]`).click();
   const consensus = page.locator('#drOverview .dr-consensus');
   await expect(consensus).toContainText('需求共识 · v1');
@@ -141,7 +141,7 @@ test('需求共识：只写共识后概览正文与验收标准同步', async ({
 test('设置：角色默认模型表可编辑并保存', async ({ page, request }) => {
   const reset = await request.post('/api/settings', { data: { role_defaults: {} } });
   expect(reset.ok()).toBeTruthy();
-  await page.goto('/');
+  await page.goto('/#board');
   await page.click('#settingsBtn');
   await page.locator('#c-model').fill('auto/deepseek-v4.1-flash');
   const roles = page.locator('[data-cfg-tab="roles"]');

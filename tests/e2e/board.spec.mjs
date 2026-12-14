@@ -23,7 +23,7 @@ async function allTasks(request) {
 }
 
 test('看板加载与底栏新增任务', async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/#board');
   await expect(page.locator('#board')).toBeVisible();
   const t = title('新增');
   await page.fill('#text', t);
@@ -37,7 +37,7 @@ test('抽屉打开与页签切换', async ({ page, request }) => {
   const project = await newProject(request, title('p-drawer'));
   const task = await addTask(request, project, { title: title('长标题'.repeat(12)), text: '长需求 '.repeat(70) });
   const second = await addTask(request, project, { title: title('第二张卡') });
-  await page.goto('/');
+  await page.goto('/#board');
   const firstCard = page.locator(`.card[data-id="${task.id}"]`);
   const secondCard = page.locator(`.card[data-id="${second.id}"]`);
   await firstCard.focus();
@@ -76,7 +76,7 @@ test('任务抽屉头部直接修改优先级、项目和状态', async ({ page,
   const savedTask = async () => (await (await request.get(taskRoute)).json()).task;
 
   await page.setViewportSize({ width: 360, height: 740 });
-  await page.goto('/');
+  await page.goto('/#board');
   await page.locator(`.card[data-id="${task.id}"]`).click();
   const meta = page.locator('#drMeta');
   const fields = meta.locator('#drFields');
@@ -112,7 +112,7 @@ test('任务抽屉头部直接修改优先级、项目和状态', async ({ page,
 test('表格视图与行内编辑负责人', async ({ page, request }) => {
   const project = await newProject(request, title('p-table'));
   const task = await addTask(request, project, { title: title('表格') });
-  await page.goto('/');
+  await page.goto('/#board');
   await page.click('[data-view="table"]');
   const row = page.locator(`tr[data-id="${task.id}"]`);
   await expect(row).toBeVisible();
@@ -127,7 +127,7 @@ test('表格视图与行内编辑负责人', async ({ page, request }) => {
 test('看板拖拽把卡片换到进行中', async ({ page, request }) => {
   const project = await newProject(request, title('p-drag'));
   const task = await addTask(request, project, { title: title('拖拽') });
-  await page.goto('/');
+  await page.goto('/#board');
   await expect(page.locator(`.card[data-id="${task.id}"]`)).toBeVisible();
   await page.evaluate((id) => {
     const src = document.querySelector(`.card[data-id="${id}"]`);
@@ -150,7 +150,7 @@ test('待澄清视图能看到没写清的需求', async ({ page, request }) => 
     dev_ready: false,
     dev_gaps: ['缺少模块', '缺少验收标准']
   });
-  await page.goto('/');
+  await page.goto('/#board');
   await page.click('[data-view="clarify"]');
   await expect(page.locator(`.card[data-id="${task.id}"]`)).toBeVisible();
   await page.locator(`.card[data-id="${task.id}"]`).click();
@@ -166,7 +166,7 @@ test('归档视图取回任务', async ({ page, request }) => {
   expect(patched.ok()).toBeTruthy();
 
   await page.setViewportSize({ width:768, height:900 });
-  await page.goto('/');
+  await page.goto('/#board');
   const archive = page.getByRole('button', { name:'已归档任务' });
   await expect(archive).toBeVisible();
   await archive.press('Enter');

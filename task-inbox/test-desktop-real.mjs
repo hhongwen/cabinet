@@ -138,7 +138,7 @@ try {
   console.log('DEV_EXTERNAL_BEFORE', devBefore);
 
   // 从桌面窗口打开任务。
-  await page.goto(base + '/');
+  await page.goto(base + '/#board');
   await page.locator(`.card[data-id="${task.id}"]`).click();
   await page.locator('.sect[data-k="materials"]').waitFor({ state: 'attached', timeout: 20000 });
   async function openSection(key) {
@@ -272,7 +272,7 @@ try {
   await page2.waitForLoadState('domcontentloaded');
   base = new URL(page2.url()).origin;
   token = await page2.evaluate(() => (window.cabinet && window.cabinet.authToken) || '');
-  await page2.goto(base + '/');
+  await page2.goto(base + '/#board');
   await page2.locator(`.card[data-id="${task.id}"]`).click();
   await page2.locator('[data-dr-tab="materials"]').click();
   await page2.locator('.sect[data-k="decisions"]').waitFor({ state: 'attached', timeout: 20000 });

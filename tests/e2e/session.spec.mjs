@@ -23,7 +23,7 @@ test('Agent 会话可以发送并返回结果', async ({ page, request }) => {
   const review = (await (await request.post(`/api/tasks/${task.id}/sessions`, {
     data: { role: 'review', agent: 'codex', working_directory: process.cwd() }
   })).json()).session;
-  await page.goto('/');
+  await page.goto('/#board');
   await page.locator(`.card[data-id="${task.id}"]`).click();
   await page.click('[data-dr-tab="agents"]');
 
@@ -48,7 +48,7 @@ test('Agent 会话可以发送并返回结果', async ({ page, request }) => {
 
 test('运行中的 Agent 可以停止', async ({ page, request }) => {
   const { task, session } = await setupSession(request);
-  await page.goto('/');
+  await page.goto('/#board');
   await page.locator(`.card[data-id="${task.id}"]`).click();
   await page.click('[data-dr-tab="agents"]');
 

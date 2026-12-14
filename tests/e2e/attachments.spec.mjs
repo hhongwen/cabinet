@@ -8,7 +8,7 @@ const PNG = Buffer.from(
 );
 
 test('贴图：缩略图出现在卡片上并可加载', async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/#board');
   await page.fill('#text', title('图片附件'));
   await page.setInputFiles('#fileInput', { name: 'e2e.png', mimeType: 'image/png', buffer: PNG });
   await expect(page.locator('#thumbs img')).toBeVisible();
@@ -24,7 +24,7 @@ test('贴图：缩略图出现在卡片上并可加载', async ({ page }) => {
 });
 
 test('文件：卡片显示附件数量，抽屉能看到文件名', async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/#board');
   await page.fill('#text', title('文件附件'));
   await page.setInputFiles('#fileInput', {
     name: 'e2e-note.txt',

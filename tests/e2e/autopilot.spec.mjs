@@ -36,7 +36,7 @@ async function projectFor(request, config = {}) {
 
 test('录入、点选、交办与批阅单直接签字', async ({ page, request }) => {
   const project = await projectFor(request, { test_command: 'node check.mjs' });
-  await page.goto('/');
+  await page.goto('/#board');
   await page.locator('#navProjects').getByText(project.name, { exact: true }).click();
   await page.locator('#text').fill('交付自测：增加新模式\n\n## 验收标准\n- 新模式符合选择');
   const created = page.waitForResponse(r => r.url().endsWith('/api/tasks') && r.request().method() === 'POST');
@@ -55,7 +55,12 @@ test('录入、点选、交办与批阅单直接签字', async ({ page, request 
   await page.locator('[data-filter="all"]').click();
   await expect(card.locator('.card-flow')).toContainText('开发中');
   await expect(card.locator('.card-flow')).toContainText('待签字', { timeout: 15000 });
-  await card.click();
+  await page.locator('#navMenu [data-view="home"]').click();
+  const ready = page.locator('#workspace [data-id="' + task.id + '"]');
+  await expect(ready).toContainText('查看成果');
+  await ready.click();
+  await expect(overview.locator('.dr-outcome')).toContainText('1 个文件');
+  await expect(overview.locator('.dr-outcome')).toContainText('审阅通过');
   await expect(overview).toContainText('项目测试通过');
   await expect(overview).toContainText('只读审阅通过');
   await expect(overview).toContainText('新模式符合选择');
@@ -72,7 +77,7 @@ test('录入、点选、交办与批阅单直接签字', async ({ page, request 
 
 test('直通开发的审阅意见可选中退回原会话', async ({ page, request }) => {
   const project = await projectFor(request);
-  await page.goto('/');
+  await page.goto('/#board');
   await expect(page.locator('#fastGo')).toBeHidden();
   await page.locator('#navProjects').getByText(project.name, { exact: true }).click();
   await page.locator('#text').fill('交付自测：要求退回');
@@ -101,7 +106,7 @@ test('知悉审阅建议后仍可正常签字', async ({ page, request }) => {
   } })).json();
   const route = '/api/tasks/' + task.id;
   await request.post(route + '/dispatch', { data: { role: 'dev' } });
-  await page.goto('/');
+  await page.goto('/#board');
   const card = page.locator(`.card[data-id="${task.id}"]`);
   await expect(card.locator('.card-flow')).toContainText('审阅有建议 (1)', { timeout: 15000 });
   await card.click();
@@ -126,7 +131,7 @@ test('接力受阻后卡片保留状态，并可查看原因', async ({ page, re
   } })).json();
   const route = '/api/tasks/' + task.id;
   await request.post(route + '/dispatch', { data: { role: 'dev' } });
-  await page.goto('/');
+  await page.goto('/#board');
   const card = page.locator(`.card[data-id="${task.id}"]`);
   await expect(card.locator('.card-flow')).toContainText('接力受阻 · 待核对');
   await card.click();
@@ -145,7 +150,7 @@ test('可自定义澄清、先出方案并采纳后交办开发', async ({ page,
     await modelsReady;
     await route.fulfill({ json: { agents: { opencode: [{ id: 'magpie/e2e-dev' }, { id: 'magpie/e2e-plan' }] } } });
   });
-  await page.goto('/');
+  await page.goto('/#board');
   await page.locator('[data-view="clarify"]').click();
   await page.locator(`.card[data-id="${task.id}"]`).click();
   const overview = page.locator('#drOverview');
@@ -204,7 +209,7 @@ test('可从卡片关闭自动接力并停止概览中的执行', async ({ page,
     title: 'slow 开发', project_id: project.id, classify: false
   } })).json();
   const route = '/api/tasks/' + task.id;
-  await page.goto('/');
+  await page.goto('/#board');
   await page.locator(`.card[data-id="${task.id}"]`).click();
   await page.getByLabel('更多操作').click();
   await page.getByRole('button', { name: '关闭自动接力' }).click();

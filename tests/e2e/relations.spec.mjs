@@ -12,7 +12,7 @@ test('合并：产物带【合】，原卡变只读历史', async ({ page, reque
   expect(res.ok()).toBeTruthy();
   const merged = (await res.json()).task;
 
-  await page.goto('/');
+  await page.goto('/#board');
   const card = page.locator(`.card[data-id="${merged.id}"]`);
   await expect(card).toBeVisible();
   await expect(card.locator('.tag.rel.merge')).toHaveCount(1);
@@ -47,7 +47,7 @@ test('拆分：原卡带【拆】，子卡进入看板', async ({ page, request 
   });
   expect(res.ok()).toBeTruthy();
 
-  await page.goto('/');
+  await page.goto('/#board');
   const card = page.locator(`.card[data-id="${source.id}"]`);
   await expect(card).toBeVisible();
   await expect(card.locator('.tag.rel.split')).toHaveCount(1);
@@ -62,7 +62,7 @@ test('层级：父卡显示子项进度', async ({ page, request }) => {
   const res = await request.post(`/api/tasks/${child.id}/parent`, { data: { parentId: parent.id } });
   expect(res.ok()).toBeTruthy();
 
-  await page.goto('/');
+  await page.goto('/#board');
   const card = page.locator(`.card[data-id="${parent.id}"]`);
   await expect(card).toBeVisible();
   await expect(card).toContainText(/子项 0\/1|子项 1\/1/);
@@ -77,7 +77,7 @@ test('依赖：没做完前置时拖不进进行中', async ({ page, request }) 
   const res = await request.post(`/api/tasks/${waiting.id}/depends`, { data: { onTaskId: first.id } });
   expect(res.ok()).toBeTruthy();
 
-  await page.goto('/');
+  await page.goto('/#board');
   const card = page.locator(`.card[data-id="${waiting.id}"]`);
   await expect(card).toBeVisible();
   await expect(card.locator('.tag.rel.dep')).toHaveCount(1);
@@ -99,7 +99,7 @@ test('关系弹窗可筛选第 20 条之后的候选，并保留勾选', async (
     await addTask(request, project, { title: title('其他候选 ' + i), priority: 'p1' });
   }
 
-  await page.goto('/');
+  await page.goto('/#board');
   await page.locator(`.card[data-id="${source.id}"]`).click();
   await page.getByLabel('更多操作').click();
   await page.getByRole('button', { name: '关系与管理' }).click();

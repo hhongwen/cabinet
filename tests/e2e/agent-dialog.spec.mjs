@@ -19,7 +19,7 @@ test('挂 Agent：选择角色后弹窗保留并真正提交', async ({ page, re
     json: { agents: { opencode: models, codex: models } }
   }));
   const catalogue = page.waitForResponse('**/api/models');
-  await page.goto('/');
+  await page.goto('/#board');
   await page.locator(`.card[data-id="${task.id}"]`).click();
   await page.click('[data-dr-tab="agents"]');
   await catalogue;
