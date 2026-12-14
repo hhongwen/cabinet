@@ -65,6 +65,12 @@ const fakeCodex = {
         ? { verdict: 'changes_requested', items: [{ severity: 'medium', file: 'autopilot.txt', summary: '请处理边界情况' }] }
         : { verdict: 'pass', items: [] });
     }
+    if (session.slot === 'design_review' && text.includes('五项汇总口径')) {
+      const decided = text.includes('## 方案审阅决定');
+      resultText = JSON.stringify({verdict:decided ? 'pass' : 'changes_requested', summary:'核对口径',
+        must_fix:[], optional:[], need_decision:decided ? [] : ['草稿','作废','代收','实物','跨类型'].map(
+          question => ({question, options:['计入','排除'], impact:'影响统计范围'}))});
+    }
     onEvent({ type: 'thread.started', thread_id: 'thread_e2e_1' });
     onEvent({ type: 'item.completed', item: { type: 'agent_message', text: resultText } });
     onEvent({ type: 'turn.completed' });

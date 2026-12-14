@@ -228,3 +228,37 @@ test('可从卡片关闭自动接力并停止概览中的执行', async ({ page,
     .toBe('interrupted');
   expect((await (await request.get(route)).json()).delivery).toBeNull();
 });
+
+test('五项方案口径一起确认，重审后再开工', async ({page,request}) => {
+  const project = await projectFor(request);
+  await request.post('/api/settings', {data:{role_defaults:{
+    plan:{agent:'opencode'}, design_review:{agent:'codex'}
+  }}});
+  const {addTask} = await import('./helpers.mjs');
+  const t = await addTask(request,project.name,{title:'五项汇总口径'});
+  const base = '/api/tasks/'+t.id;
+  expect((await request.post(base+'/dispatch',{data:{role:'plan'}})).ok()).toBeTruthy();
+  await expect.poll(async()=> (await (await request.get(base)).json()).task.pending_plan).toBeTruthy();
+  expect((await request.post(base+'/review-plan',{data:{}})).ok()).toBeTruthy();
+  await expect.poll(async()=> (await (await request.get(base)).json()).task.open_decision_count).toBe(5);
+  await page.goto('/#board');
+  await page.locator('.card[data-id="'+t.id+'"]').click();
+  const ov = page.locator('#drOverview');
+  await ov.getByRole('button',{name:'处理待决定'}).click();
+  const save = page.locator('[data-plan-choices]');
+  await expect(save).toBeDisabled();
+  const rows = page.locator('#drSections .dec-row');
+  await expect(rows).toHaveCount(5);
+  await page.setViewportSize({width:390,height:844});
+  await expect(save).toBeVisible();
+  expect(await page.locator('.dec-batch').evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
+  await expect(page.locator('.dec-batch input:checked')).toHaveCount(0);
+  for(let i=0;i<5;i++) {
+    await expect(save).toBeDisabled();
+    await rows.nth(i).locator('label.dec-choice').first().click();
+  }
+  await save.click();
+  await expect(ov.locator('[data-flow-plan]')).toHaveCount(0);
+  await ov.getByRole('button',{name:'重新送审'}).click();
+  await expect(ov.getByRole('button',{name:'拍板并开始开发'})).toBeVisible({timeout:12000});
+});

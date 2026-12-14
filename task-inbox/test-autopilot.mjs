@@ -409,6 +409,28 @@ try {
   }
   assert.equal(launches.length,beforeBlocked);
 
+  const cards = (await call('GET', planNeed.route + '/decisions')).decisions;
+  const answers = cards.map(d => ({id:d.id, optionId:d.options[0].id}));
+  assert.throws(() => rt.core.confirmDecision(answers[0].id, answers[0]), /一起确认/);
+  for (const action of ['defer', 'needs_evidence']) {
+    rt.core.transitionDecision(answers[1].id, action);
+    assert.throws(() => rt.core.confirmDecision(answers[0].id, answers[0]), /先重新打开/);
+    assert.equal(rt.core.getTask(planNeed.id).open_decision_count, 5);
+    rt.core.transitionDecision(answers[1].id, 'reopen');
+  }
+  const reviewId = planNeedDone.plan_review.id;
+  const submit = (list) => call('POST', planNeed.route + '/plan-choices', {reviewId, answers:list});
+  await assert.rejects(submit(answers.slice(1)), /全部问题/);
+  await assert.rejects(submit([...answers.slice(0,-1), answers[0]]), /核对选项/);
+  assert.equal(rt.core.getTask(planNeed.id).open_decision_count, 5);
+  const saved = await submit(answers);
+  assert.equal(saved.version, needDecision.context_version + 1);
+  assert.equal(rt.core.getTask(planNeed.id).open_decision_count, 0);
+  for (const d of cards) assert.ok(rt.core.getTaskContext(planNeed.id).body.includes(d.question + '：' + d.options[0].label));
+  await assert.rejects(submit(answers), /依据已变化/);
+  await assert.rejects(call('POST',planNeed.route+'/dispatch',{fastTrack:true}),/尚未通过审阅/);
+  assert.equal(launches.length,beforeBlocked);
+
   // 方案审阅达到上限后停在 changes_requested，显式重审可以继续
   await call('POST', '/api/settings', { auto_rework_rounds: 1 });
   const planRetry = await fixture('plan-retry');

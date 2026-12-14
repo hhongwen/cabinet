@@ -1752,6 +1752,11 @@ body.col-resizing .drawer{transition:none}
   border-radius:var(--radius-sm);background:var(--table-row-hi);
   white-space:normal;cursor:pointer;
 }
+.dec-batch .dec-row{padding:10px 12px}
+.dec-batch .dec-q{font-size:14px}
+.dec-batch .dec-choices{flex-flow:row wrap;margin-bottom:0}
+.dec-batch .dec-choice{width:auto;max-width:100%;min-width:0;flex:1 1 auto}
+.dec-batch + .mini-btn{margin-top:10px;min-height:36px;width:100%}
 .dec-choice:hover{border-color:var(--ctl-edge-hi);background:var(--table-bg)}
 .dec-choice:has(input:checked){border-color:var(--orange);background:var(--orange-soft)}
 .dec-choice:has(input:disabled){opacity:.6;cursor:default}
@@ -8053,7 +8058,14 @@ function decisionResolveLabel(d, destValue){
 /* 1C-2：待决策卡。确认后由服务端生成固定 Handoff 回原 Session。 */
 function decisionsSection(t){
   const selectedId = drTarget?.section === 'decisions' && drTarget.record;
-  const decisions = selectedId ? drDecisions.filter(d => d.id === selectedId) : drDecisions.slice(0, 20);
+  const review = t.plan_review;
+  const pending = drDecisions.filter(d => ['pending','needs_evidence','deferred'].includes(d.status));
+  const batch = review?.state === 'needs_decision' && !review.stale && t.runtime_state === 'active'
+    && !t.archived_at && !t.merged_into && t.status !== 'done'
+    && pending.length > 1 && pending.length === t.open_decision_count
+    && pending.every(d => d.status === 'pending' && d.evidence?.plan_review_artifact_id === review.id)
+    && (!selectedId || pending.some(d => d.id === selectedId));
+  const decisions = batch ? pending : selectedId ? drDecisions.filter(d => d.id === selectedId) : drDecisions.slice(0, 20);
   if (!decisions.length) return null;
   const known = new Set(drDecisions.map(d => d.id));
   for (const id of decisionOptionDrafts.keys()) if (!known.has(id)) decisionOptionDrafts.delete(id);
@@ -8118,12 +8130,12 @@ function decisionsSection(t){
     return '<div class="dec-row" data-decision-id="' + esc(d.id) + '"'
       + (done ? ' data-decision-done="1"' : '') + '>'
       + '<div class="dec-q">' + esc(d.question) + '</div>'
-      + '<div class="dec-meta">' + esc(DECISION_LABEL[d.status] || d.status) + ' · 共识 v' + d.context_version
-      + (selected ? ' · 已选 ' + esc(selected.label) : '') + '</div>'
+      + (batch ? '' : '<div class="dec-meta">' + esc(DECISION_LABEL[d.status] || d.status) + ' · 共识 v' + d.context_version
+      + (selected ? ' · 已选 ' + esc(selected.label) : '') + '</div>')
       + (d.status === 'cancelled' && d.decision_note ? '<p>' + esc(d.decision_note) + '</p>' : '')
       + (d.recommendation ? '<p>' + esc(d.recommendation) + '</p>' : '')
       + (!showChoices && impacts ? '<ul class="ver-list">' + impacts + '</ul>' : '')
-      + (target ? '<div class="dec-meta">续办对象 · ' + esc(sessionLabel(target)) + '</div>'
+      + (batch ? '' : target ? '<div class="dec-meta">续办对象 · ' + esc(sessionLabel(target)) + '</div>'
         : d.target_session_id ? '<div class="dec-meta">原会话不可用 · ' + esc(d.target_session_id) + '</div>' : '')
       + evidenceLinks(d.evidence?.artifact_ids)
       + (d.evidence?.verification_id
@@ -8135,7 +8147,7 @@ function decisionsSection(t){
         + (h.error ? ' · ' + esc(h.error) : '') + '</div>' : '')
       + (done && open ? '<div class="dec-meta">任务已完成，无法续办</div>' : '')
       + choices
-      + (showChoices ? '<div class="dec-act">' + dest
+      + (batch ? '' : showChoices ? '<div class="dec-act">' + dest
         + '<button class="mini-btn' + (chosenId && !done ? ' primary' : '') + '" data-decision-resolve="'
         + esc(d.id) + '"' + (!chosenId || done ? ' disabled' : '') + '>'
         + esc(decisionResolveLabel(d, destValue)) + '</button>'
@@ -8148,6 +8160,10 @@ function decisionsSection(t){
           : retryBlocked ? '<div class="dec-meta">任务已完成，不能重试续办</div>' : '')
       + '</div>';
   }).join('');
+  if (batch) return {key:'decisions', title:'确认方案口径 · ' + pending.length + ' 项',
+    body:'<p class="dr-consensus-body">全部选定后一起写入需求共识。保存后请重新送审，不会自动开发。</p>'
+      + '<div class="dec-list dec-batch">' + rows + '</div><button class="mini-btn primary" data-plan-choices="'
+      + esc(review.id) + '">确认并写入共识</button>'};
   return { key: 'decisions', title: selectedId ? '决定与续办' : '决策记录 ' + drDecisions.length,
     body: '<div class="dec-list">' + rows + '</div>' };
 }
@@ -9231,6 +9247,33 @@ function drRenderDetail(t){
       }
     });
   });
+
+  const saveChoices = host.querySelector('[data-plan-choices]');
+  if (saveChoices) {
+    const id = drTaskId;
+    const rows = [...host.querySelectorAll('.dec-row[data-decision-id]')];
+    const update = () => {
+      const n = rows.filter(row => row.querySelector('input:checked')).length;
+      saveChoices.disabled = n !== rows.length || !n;
+      saveChoices.textContent = '确认并写入共识 · ' + n + '/' + rows.length;
+    };
+    rows.forEach(row => row.addEventListener('change', update));
+    update();
+    saveChoices.addEventListener('click', async () => {
+      if (drBusy || id !== drTaskId) return;
+      const answers = rows.map(row => ({id:row.dataset.decisionId, optionId:row.querySelector('input:checked')?.value}));
+      drBusy = saveChoices.disabled = true;
+      try {
+        await api('POST', '/api/tasks/' + encodeURIComponent(id) + '/plan-choices',
+          {reviewId:saveChoices.dataset.planChoices, answers});
+        answers.forEach(answer => decisionOptionDrafts.delete(answer.id));
+        if (id === drTaskId) { drShow('req'); await drLoad(); }
+        await syncAfterDecision();
+        toast('已写入共识，请重新送审');
+      } catch (err) { update(); toast(err.message); }
+      finally { drBusy = false; }
+    });
+  }
 
   // 去向改变时，确认按钮同步写清会投到哪里。
   host.querySelectorAll('.dec-dest').forEach(sel => {

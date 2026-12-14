@@ -1329,6 +1329,21 @@ export function createHandler(core, opts = {}) {
           if (!r.removed) return json(res, 404, { error: '这条依赖不存在' });
           return json(res, 200, { ok: true, task: core.getTask(id) });
         }
+        const batch = p.match(/^\/api\/tasks\/([^/]+)\/plan-choices$/);
+        if (batch && req.method === 'POST') {
+          const id = decodeURIComponent(batch[1]);
+          const {reviewId, answers} = await readBody(req);
+          const review = autopilot?.planReview(id);
+          if (!review || review.stale || review.id !== reviewId) {
+            return json(res, 409, {error:'审阅依据已变化，请重新送审'});
+          }
+          try {
+            const context = core.confirmPlanChoices(id, reviewId, answers);
+            return json(res, 200, {version:context.version});
+          } catch (e) {
+            return json(res, 409, {error:e.message});
+          }
+        }
         const dm = p.match(/^\/api\/tasks\/([^/]+)\/depends$/);
         if (dm && req.method === 'POST') {
           const id = decodeURIComponent(dm[1]);

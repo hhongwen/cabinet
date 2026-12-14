@@ -4447,6 +4447,48 @@ export function createCore(dataDir) {
     return getDecision(id);
   }
 
+  // 同一份审阅的取舍只推进一次共识，不逐题投递规划会话。
+  function confirmPlanChoices(taskId, reviewId, answers) {
+    const db = conn();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const task = requireTask(taskId);
+      assertTaskNotDoneForDecision(taskId, 'confirm');
+      const review = listArtifacts(taskId, {kind:'plan_review', limit:1})[0];
+      const ctx = getTaskContext(taskId);
+      const version = ctx?.version || 0;
+      if (!reviewId || review?.id !== reviewId || review.meta.state !== 'needs_decision'
+          || version !== review.meta.context_version || task.archived_at || task.merged_into
+          || task.runtime_state !== 'active' || openTurnsForTask(taskId).length) {
+        throw new Error('审阅或任务已变化，请刷新后核对');
+      }
+      const cards = listDecisions(taskId, 200).filter(d => OPEN_DECISION_STATES.includes(d.status));
+      if (cards.length < 2 || cards.length !== task.open_decision_count || cards.some(d =>
+          d.evidence.plan_review_artifact_id !== reviewId || d.context_version !== version
+          || d.requirement_hash !== review.meta.requirement_hash || d.status !== 'pending')) {
+        throw new Error('只可一起确认同轮、待处理的方案决定');
+      }
+      if (!Array.isArray(answers) || answers.length !== cards.length) throw new Error('请答完全部问题');
+      const body = [ctx?.body || task.brief || task.payload?.text || task.title, '', '## 方案审阅决定'];
+      for (const card of cards) {
+        const answer = answers.find(a => a?.id === card.id);
+        const option = card.options.find(o => o.id === answer?.optionId);
+        if (!option) throw new Error('请核对选项：' + card.question);
+        body.push('- ' + card.question + '：' + option.label);
+        resolveDecision(card.id, {optionId:option.id});
+      }
+      const text = body.join('\n').trim();
+      if (text.length > 60000) throw new Error('共识过长，请先整理后重审');
+      const context = saveTaskContext(taskId, {body:text, structured:ctx?.structured,
+        source:'plan-review:' + reviewId, expectedVersion:version, requirementHash:review.meta.requirement_hash});
+      db.exec('COMMIT');
+      return context;
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  }
+
   /**
   * 确认决策：决策状态、共识推进和（有目标时）待发送 Handoff 在同一事务里落盘。
   *
@@ -4505,6 +4547,20 @@ export function createCore(dataDir) {
       err.code = 'ECONFLICT';
       throw err;
     }
+    // 外部单卡入口也不能让同轮的其余问题因版本前进而失效。
+    const reviewId = cur.evidence?.plan_review_artifact_id;
+    if (reviewId && task.open_decision_count > 1) {
+      const siblings = conn().all(
+        `SELECT status FROM decisions WHERE task_id = ? AND status IN ${OPEN_DECISION_SQL}
+          AND json_extract(evidence, '$.plan_review_artifact_id') = ?`, [task.id, reviewId]);
+      if (siblings.length > 1) {
+        if (siblings.some(d => d.status !== 'pending')) {
+          throw new Error('同轮有暂缓或待补证的事项，请先重新打开，再一起确认');
+        }
+        throw new Error('同轮有多项方案决定，请在 Cabinet 一起确认');
+      }
+    }
+
     const chosen = { ...cur, selected_option_id: option.id, decision_note: String(input.note || '') };
     const material = buildDecisionMaterial({ task, decision: chosen });
     const key = crypto.createHash('sha256').update([
@@ -5307,7 +5363,7 @@ export function createCore(dataDir) {
     listVerifications, ensureVerification, markVerificationRunning, finishVerification,
     supersedeVerification, setVerificationDecision, recoverOpenVerifications,
     addArtifact, recordTurnDiff, recordTestEvidence, getArtifact, artifactPath, listArtifacts, deleteArtifact,
-    getTaskContext, listTaskContext, saveTaskContext, confirmDecision,
+    getTaskContext, listTaskContext, saveTaskContext, confirmDecision, confirmPlanChoices,
     addCollaborationIntent, listCollaborationIntents,
     saveMaterialPreview, getMaterialPreview, latestMaterialPreview, listMaterialPreviews,
     saveAgentCapability, latestAgentCapabilities,
