@@ -48,7 +48,7 @@ const adapter = kind => ({
           verdict: 'changes_requested', summary: '业务取舍待拍板',
           must_fix: [], need_decision: [{
             question: '是否接受新交互', options: ['接受'], impact: '影响范围'
-          }], optional: []
+          }, ...['范围','归属','计价','分组'].map(question=>({question,options:['甲','乙'],impact:'示例'}))], optional: []
         });
       } else if (text.includes('plan-retry') && session.slot === 'design_review') {
         resultText = JSON.stringify(n <= 2 ? {
@@ -337,6 +337,31 @@ try {
   const delivered = await waitFor(planned, r => r.delivery?.state === 'ready');
   assert.match(delivered.task.brief, /已采纳的方案[\s\S]*先覆盖正常路径/);
 
+  // 审阅与强复核独立校验，错误必须在新建审阅会话之前返回。
+  await call('POST', '/api/settings', {role_defaults:{
+    plan:{agent:'opencode',model:'planner'},
+    design_review:{agent:'opencode',model:'magpie/auto/glm-5.3-flash',effort:'xhigh'},
+    design_review_strong:{agent:'',model:''}
+  }});
+  const probe = await fixture('review-preflight');
+  await call('POST', probe.route+'/dispatch', {role:'plan'});
+  await waitFor(probe, r=>r.task.status==='doing' && !r.task.live_state && r.task.agent_status==='idle');
+  const probeList = await call('GET',probe.route+'/sessions');
+  const choices = probeList.review_options[probeList.sessions[0].id];
+  assert.equal(choices.primary.effort,'xhigh');
+  assert.equal(choices.primary.ok,true);
+  assert.equal(choices.strong.ok,false);
+  await assert.rejects(call('POST',probe.route+'/review-plan',{strongReview:true}),/强模型复核.*取消勾选/);
+  assert.equal((await call('GET',probe.route+'/sessions')).sessions.length,1);
+  await call('POST',probe.route+'/review-plan',{defaultReviewEffort:true});
+  await waitFor(probe,r=>r.plan_review?.state==='ready');
+  const reviewer = (await call('GET',probe.route+'/sessions')).sessions.find(s=>s.role==='review');
+  assert.equal(reviewer.model,'magpie/auto/glm-5.3-flash');
+  assert.equal(reviewer.effort,'');
+  assert.equal((await call('GET','/api/settings')).role_defaults.design_review.effort,'xhigh');
+  rt.core.saveTaskContext(probe.id,{body:'新的共识',expectedVersion:rt.core.getTaskContext(probe.id).version});
+  await assert.rejects(call('POST',probe.route+'/dispatch',{role:'dev',planTurnId:probeList.sessions[0].last_turn.id}),/重新送审/);
+
   // 第一刀：方案审阅互搏 + 防自审回退 + 强模型复核
   await call('POST', '/api/settings', { auto_rework_rounds: 2, role_defaults: {
     plan: { agent: 'opencode', model: 'shared-model' },
@@ -376,7 +401,13 @@ try {
     if (!needDecision) await delay(20);
   }
   assert.ok(needDecision);
+  assert.equal(rt.core.getTask(planNeed.id).open_decision_count,5);
   assert.ok(needDecision.options.length >= 2);
+  const beforeBlocked = launches.length;
+  for(const args of [{fastTrack:true},{role:'dev',planTurnId:planNeedDone.plan_review.plan_turn_id}]) {
+    await assert.rejects(call('POST',planNeed.route+'/dispatch',args),/决定未处理/);
+  }
+  assert.equal(launches.length,beforeBlocked);
 
   // 方案审阅达到上限后停在 changes_requested，显式重审可以继续
   await call('POST', '/api/settings', { auto_rework_rounds: 1 });

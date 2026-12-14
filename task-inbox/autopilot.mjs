@@ -229,10 +229,22 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     }
   }
 
+  function checkDevelopment(task, planTurnId) {
+    if (task.open_decision_count) {
+      throw new Error('还有 ' + task.open_decision_count + ' 项决定未处理，请先处理待决定事项再开发');
+    }
+    const review = planReview(task.id);
+    if (!review) return;
+    if (review.state !== 'ready') throw new Error('方案尚未通过审阅，请处理问题后重新送审');
+    if (planTurnId && planTurnId !== review.plan_turn_id) throw new Error('当前方案与审阅版本不一致，请重新送审');
+    if (review.stale) throw new Error('需求或共识已变化，请重新送审');
+  }
+
   function dispatch(id, input = {}) {
     const task = checkTask(id);
     const role = input.role || 'dev';
     if (!['dev', 'plan'].includes(role)) throw new Error('交办角色必须是开发或规划');
+    if (role === 'dev') checkDevelopment(task, input.planTurnId);
     const project = projectFor(task);
     if (!project?.dirs?.length || project.archived_at) throw new Error('请先配置可用的项目源目录');
     if (task.blocked) throw new Error('请先完成前置任务');
@@ -283,6 +295,8 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
         planTurn ? '## 已采纳的方案\n' + excerpt(planTurn.result_text || planTurn.summary, 12000) : ''
       ].filter(Boolean).join('\n\n');
       const session = core.conn().tx(() => {
+        // 等待分类或查证期间可能新增决定，写入共识之前再次核对。
+        if (role === 'dev') checkDevelopment(checkTask(id), input.planTurnId);
         const target = targetSession(current, currentProject, role, {
           model: input.model, effort: devDefaults?.effort
         });
@@ -352,6 +366,10 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
       : slotRole === 'impl_review' ? ['impl_review', 'review']
         : [slotRole];
     const slotSkill = core.resolveRoleDefaults(project, slotRole).skill;
+    const configured = core.loadSettings().role_defaults;
+    const own = configured[slotRole];
+    const inherited = candidates.length > 1 && !own?.agent && !own?.model
+      && !!(configured.review?.agent || configured.review?.model);
     let lastError = '';
     if (slotRole === 'impl_review') {
       const fixed = fixedReviewer(task, project, sourceSession);
@@ -367,12 +385,32 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
       return {
         slotRole, role, agent, model: defaults.model || '', effort: defaults.effort || '',
         skill: slotSkill || defaults.skill || '', warning: hetero.warning || '',
-        fallback: role !== slotRole, session: null
+        fallback: inherited || role !== slotRole, session: null
       };
     }
-    if (required) throw new Error(lastError || '请先在设置里配置审阅 Agent 或模型');
+    if (required) {
+      if (slotRole === 'design_review_strong' && !lastError) {
+        throw new Error('请先在设置里配置强模型复核（进阶与兜底角色），或取消勾选强模型复核');
+      }
+      const label = slotRole === 'design_review' ? '方案审阅'
+        : slotRole === 'impl_review' ? '实现审阅'
+          : '审阅';
+      throw new Error(lastError || `请先在设置里配置${label} Agent 或模型`);
+    }
     if (lastError) throw new Error(lastError);
     return null;
+  }
+
+  function reviewOptions(task, project, sourceSession) {
+    const probe = (slotRole) => {
+      try {
+        const picked = reviewerFor(task, project, sourceSession, slotRole, { required: true });
+        return { ok: true, agent: picked?.agent || '', effort: picked.effort, model: picked?.model || '', fallback: picked?.fallback === true, error: '' };
+      } catch (err) {
+        return { ok: false, agent: '', model: '', fallback: false, error: err?.message || String(err) };
+      }
+    };
+    return { primary: probe('design_review'), strong: probe('design_review_strong') };
   }
 
   function reviewerSession(task, project, sourceSession, reviewer) {
@@ -437,7 +475,10 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
 
   async function sendReview(job, task, sourceSession, reviewer, { key, preview }) {
     const target = reviewerSession(task, projectFor(task), sourceSession, reviewer);
-    const body = preview.body + '\n\n' + REVIEW_OUTPUT;
+    const decisionInstruction = reviewer.slotRole.startsWith('design_review')
+      ? '\n请逐项核对方案中明确留给业务方的未决问题。尚未确认的每项取舍分别写入 need_decision，给出具体备选项；方案建议不等于已确认的共识。'
+      : '';
+    const body = preview.body + decisionInstruction + '\n\n' + REVIEW_OUTPUT;
     let schemaPath = '';
     try {
       if (target.agent === 'codex') {
@@ -524,12 +565,13 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
 
   function createReviewDecisions(taskId, items, evidence, targetSessionId) {
     const task = core.getTask(taskId);
-    const pending = core.listDecisions(taskId, 100);
+    const pending = core.listDecisions(taskId, 200);
     const out = [];
     for (const item of items || []) {
       const question = String(item?.question || '').trim();
       if (!question) continue;
-      const existing = pending.find(d => d.status === 'pending' && d.question === question);
+      const existing = [...pending, ...out].find(d =>
+        ['pending', 'deferred', 'needs_evidence'].includes(d.status) && d.question === question);
       if (existing) { out.push(existing); continue; }
       out.push(core.createDecision({
         taskId, question, options: ensureDecisionOptions(item.options),
@@ -553,9 +595,12 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
 
   function planReview(id) {
     const artifact = core.listArtifacts(id, { kind: 'plan_review', limit: 1 })[0];
-    return artifact
-      ? { ...artifact.meta, id: artifact.id, source_turn_id: artifact.source_id, created_at: artifact.created_at }
-      : null;
+    if (!artifact) return null;
+    const task = core.getTask(id);
+    const stale = !task || Number(artifact.meta.context_version || 0) !== Number(core.getTaskContext(id)?.version || 0)
+      // 旧审阅记录没有指纹，仍核对共识版本。
+      || (!!artifact.meta.requirement_hash && artifact.meta.requirement_hash !== hash(task, projectFor(task)));
+    return { ...artifact.meta, stale, id: artifact.id, source_turn_id: artifact.source_id, created_at: artifact.created_at };
   }
 
   function writePlanSynthesis(id, details) {
@@ -635,6 +680,12 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     const strong = input.strongReview
       ? reviewerFor(task, project, picked.session, 'design_review_strong', { required: true })
       : null;
+    // 仅本次送审显式选择，不修改角色默认设置或模型 ID 上的固定档位。
+    if (input.defaultReviewEffort === true) {
+      for (const reviewer of [primary, strong]) {
+        if (reviewer?.agent === 'opencode' && !reviewer.model.includes('#')) reviewer.effort = '';
+      }
+    }
     const settings = core.loadSettings();
     const maxRounds = Math.max(0, Math.min(3, Number(settings.auto_rework_rounds) || 0));
     // 同一 plan Turn 可以显式重审；历史次数进入幂等键，重试不会撞上一轮的已发送记录。
@@ -719,6 +770,10 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
       } catch (err) {
         state = 'blocked';
         note = message(err);
+        if (/Variant unavailable/i.test(note)) {
+          note = (reviewer === strong ? '强模型复核' : '方案审阅')
+            + '不支持当前推理档位，请改用默认档位后重新送审。' + note;
+        }
       }
       if (!closed && !job.controller.signal.aborted) {
         const details = {
@@ -1190,7 +1245,14 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     for (const id of jobs.keys()) stop(id);
   }
 
-  return { dispatch, blindPlan, reviewPlan, rework, signOff, stop, stopChain, close, turnFinished, agentProgress,
+  function planReviewOptions(task, sessions) {
+    const plans = sessions.filter(s => s.role === 'plan' && s.slot !== 'plan_peer' && s.last_turn?.status === 'completed');
+    if (!plans.length) return {};
+    const project = projectFor(task);
+    return Object.fromEntries(plans.map(s => [s.id, reviewOptions(task, project, s)]));
+  }
+
+  return { dispatch, blindPlan, planReviewOptions, reviewPlan, rework, signOff, stop, stopChain, close, turnFinished, agentProgress,
     delivery, planReview, planSynthesis, liveState: id => live.get(id) || null, busy: id => jobs.has(id),
     get revision() { return revision; } };
 }

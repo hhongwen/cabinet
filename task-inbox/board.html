@@ -7532,6 +7532,30 @@ function drFlowDelivery(t){
     + '</section>';
 }
 
+function drReviewRoute(session){
+  const route = drSessions.review_options?.[session.id];
+  if (!route) return '';
+  const { primary, strong } = route;
+  const line = (label, option, role) => {
+    const desc = option.ok
+      ? [option.agent, option.model || '默认模型', option.model.includes('#') ? '' : option.effort,
+        option.fallback ? '兜底' : ''].filter(Boolean).join(' · ')
+      : option.error.includes('取消勾选') ? '未配置，仍可仅送普通审阅' : option.error;
+    return '<div class="dr-consensus-body"><b>' + label + '</b>　' + esc(desc)
+      + ' <button type="button" class="mini-btn" data-review-settings="' + role + '">配置' + label + '</button></div>';
+  };
+  const canReset = r => r.ok && r.agent === 'opencode' && r.effort && !r.model.includes('#');
+  return '<div class="flow-detail" aria-label="送审配置">'
+    + line('方案审阅', primary, 'design_review')
+    + line('强模型复核', strong, 'design_review_strong')
+    + (!session.model ? '<div class="hint">规划未记录具体模型，无法确认是否为不同模型。</div>' : '')
+    + (canReset(primary) || canReset(strong)
+      ? '<label class="chk"><input type="checkbox" id="drDefaultReviewEffort"><span class="box" aria-hidden="true"></span>'
+        + '<span class="chk-text">本次 OpenCode 审阅用默认档位</span></label>'
+        + '<div class="hint">同时适用于初审和复核，不改全局设置或模型名中固定的档位。</div>' : '')
+    + '</div>';
+}
+
 function drFlowPlan(session, t){
   const turn = session.last_turn;
   const syn = t?.plan_synthesis || null;
@@ -7541,9 +7565,11 @@ function drFlowPlan(session, t){
   const rawPr = t?.plan_review || null;
   const pr = rawPr && String(rawPr.plan_turn_id) === String(planTurnId) ? rawPr : null;
   const review = pr?.review || null;
-  const ready = pr?.state === 'ready';
+  const ready = pr?.state === 'ready' && !pr.stale && Number(pr.context_version || 0) === Number(drEvidence.context?.version || 0);
+  const route = drSessions.review_options?.[session.id];
+  const blocked = t.open_decision_count > 0 || (rawPr && !ready);
   const stateText = pr ? ({
-    ready: '方案已过审，待拍板',
+    ready: ready ? '方案已过审，待拍板' : '需求或共识已变化，请重新送审',
     changes_requested: '方案仍有必改项，待人工裁决',
     needs_decision: '方案有业务取舍待拍板',
     parse_failed: '审阅回执无法解析，待人工核对',
@@ -7559,11 +7585,12 @@ function drFlowPlan(session, t){
     && (review?.need_decision || []).some(item => item.question === d.question));
   const roundText = pr ? '自动互搏 ' + Number(pr.rounds || 0) + '/' + Number(pr.max_rounds || 0) + ' 轮' : '';
   const reviewedThisTurn = !!pr && String(pr.plan_turn_id) === String(planTurnId);
-  const hideReview = reviewedThisTurn && pr.state === 'ready';
-  const retryReview = reviewedThisTurn && ['parse_failed', 'changes_requested'].includes(pr.state);
-  const adoptPrimary = ready || (reviewedThisTurn && pr.state === 'needs_decision');
+  const hideReview = ready;
+  const retryReview = reviewedThisTurn && !ready;
+  const adoptPrimary = ready;
   const reviewHtml = pr ? '<div class="flow-detail" aria-label="方案审阅结果">'
     + '<h4>' + esc(stateText) + '</h4>'
+    + (pr.state === 'blocked' && pr.message ? '<div class="hint">' + esc(pr.message) + '</div>' : '')
     + (review?.summary ? '<div class="doc-md">' + mdToHtml(review.summary) + '</div>' : '')
     + (mustFix ? '<div><h4>必改项</h4><ul class="ver-list">' + mustFix + '</ul></div>' : '')
     + (need ? '<div><h4>待决定</h4>' + need + (decision
@@ -7581,19 +7608,26 @@ function drFlowPlan(session, t){
     + '<details><summary>方案 B（异构对照原文）</summary><div class="doc-md">'
     + mdToHtml(String(syn.peer_text || '').slice(0, 4000)) + '</div></details></div>' : '';
   return '<section class="dr-consensus flow-detail"><h3>'
-    + (synActive ? '双模型盲写合成方案' : '方案' + (ready ? '已过审' : '待采纳'))
+    + (synActive ? '双模型盲写合成方案' : ready ? '方案已过审' : pr ? '方案审阅' : '方案待采纳')
     + '</h3><div class="doc-md">' + mdToHtml(planText) + '</div>'
     + (synActive && syn.heterogeneous_warning
       ? '<div class="hint">' + esc(syn.heterogeneous_warning) + '</div>' : '')
-    + originals + reviewHtml + '<div class="flow-actions">'
+    + originals + reviewHtml
+    + (rawPr && !pr ? '<div class="hint">规划已有新版本，请重新送审后再开发。</div>' : '')
+    + (hideReview ? '' : drReviewRoute(session))
+    + (t.open_decision_count ? '<div class="hint">还有 ' + Number(t.open_decision_count)
+      + ' 项决定未处理，暂不能开发。' + (decision ? '' : drViewButton('查看决定', 'action', 'decisions')) + '</div>' : '')
+    + '<div class="flow-actions">'
     + (hideReview ? '' : '<button type="button" class="mini-btn'
-      + (adoptPrimary ? '' : ' primary') + '" data-flow-review-plan="' + esc(planTurnId) + '">'
+      + (adoptPrimary ? '' : ' primary') + '" data-flow-review-plan="' + esc(planTurnId) + '"'
+      + (route && !route.primary.ok ? ' disabled' : '') + '>'
       + (retryReview ? '重新送审' : '送方案审阅') + '</button>')
-    + '<button type="button" class="mini-btn' + (adoptPrimary ? ' primary' : '')
+    + (blocked ? '' : '<button type="button" class="mini-btn' + (adoptPrimary ? ' primary' : '')
     + '" data-flow-plan="' + esc(planTurnId) + '">' + (adoptPrimary ? '拍板并开始开发' : '直接拍板并开发')
-    + '</button>' + drViewButton('查看规划会话', 'agents', '', session.id) + '</div>'
+    + '</button>') + drViewButton('查看规划会话', 'agents', '', session.id) + '</div>'
     + '<div class="flow-options">'
-    + (hideReview ? '' : '<label class="chk"><input type="checkbox" id="drStrongReview">'
+    + (hideReview ? '' : '<label class="chk"><input type="checkbox" id="drStrongReview"'
+      + (route && !route.strong.ok ? ' disabled' : '') + '>'
       + '<span class="box" aria-hidden="true"></span><span class="chk-text">复杂需求·追加强模型复核</span></label>')
     + drFlowModel('dev') + '</div></section>';
 }
@@ -7624,7 +7658,8 @@ async function drFlowAction(btn){
       $('#drMore').open = false;
     } else if (reviewPlanTurnId) {
       const strongReview = !!btn.closest('section')?.querySelector('#drStrongReview')?.checked;
-      await api('POST', base + '/review-plan', { planTurnId: reviewPlanTurnId, strongReview });
+      const defaultReviewEffort = !!btn.closest('section')?.querySelector('#drDefaultReviewEffort')?.checked;
+      await api('POST', base + '/review-plan', { planTurnId: reviewPlanTurnId, strongReview, defaultReviewEffort });
     } else if (blindPlan || dispatch || planTurnId) {
       const fastTrack = dispatch === 'fast';
       const role = dispatch === 'plan' ? 'plan' : 'dev';
@@ -7719,7 +7754,7 @@ function drSetOverview(html){
   const buttonLabel = btn => btn.getAttribute('aria-label') || btn.textContent;
   const label = focused?.tagName === 'BUTTON' ? buttonLabel(focused) : '';
   const expanded = [...host.querySelectorAll('details[open] > summary')].map(node => node.textContent);
-  const options = [...host.querySelectorAll('#drStrongSynth, #drStrongReview')];
+  const options = [...host.querySelectorAll('#drStrongSynth, #drStrongReview, #drDefaultReviewEffort')];
   for (let i = selList.length - 1; i >= 0; i--) {
     if (host.contains(selList[i].wrap)) selList.splice(i, 1);
   }
@@ -7733,7 +7768,7 @@ function drSetOverview(html){
   for (const input of options) {
     const replacement = host.querySelector('#' + input.id);
     if (!replacement) continue;
-    replacement.checked = input.checked;
+    replacement.checked = !replacement.disabled && input.checked;
     if (focused === input) replacement.focus({ preventScroll:true });
   }
   if (host.querySelector('.sel-native')) {
@@ -10050,7 +10085,16 @@ $('#drOverview').addEventListener('input', e => {
 $('#drawer').addEventListener('click', async e => {
   const btn = e.target.closest('button');
   if (!btn || !drTask) return;
-  if (btn.dataset.drGo) {
+  if (btn.dataset.reviewSettings) {
+    await openSettings();
+    if (!$('#cfg').open) return;
+    showCfgTab($('#cfg-tab-roles'));
+    const role = btn.dataset.reviewSettings;
+    if (role === 'design_review_strong') $('#roleDefaults .cfg-role-more').open = true;
+    const row = $('#roleDefaults [data-role="' + role + '"]');
+    row?.scrollIntoView({block:'center'});
+    row?.querySelector('button, input')?.focus({preventScroll:true});
+  } else if (btn.dataset.drGo) {
     drShow(btn.dataset.drGo, btn.dataset.drSection, btn.dataset.drRecord);
   } else if (btn.hasAttribute('data-flow-composer')) {
     drFlowAi = !drFlowAi;
@@ -10726,7 +10770,8 @@ $('#cfgForm').addEventListener('submit', async e => {
     });
     appRoleDefaults = next.role_defaults || appRoleDefaults;
     $('#cfg').close();
-    toast('已保存，下一条任务就用新设置');
+    toast('设置已保存');
+    if (drTaskId) await drLoad();
     await refresh();
   } catch (err) {
     if ($('#cfg').open) dialogError($('#cfgForm'), '保存失败：' + err.message);

@@ -1,0 +1,110 @@
+{
+  "id": "CAB-EXP-003A",
+  "date": "2026-12-14",
+  "scope": "Isolated review configuration and dispatch gates, synthetic native reviews",
+  "comparison": {
+    "ds": {
+      "seconds": 50,
+      "steps": 3,
+      "tools": {
+        "read": 1,
+        "edit": 1
+      },
+      "tokens": {
+        "input": 14991,
+        "output": 482,
+        "reasoning": 2053,
+        "cache_read": 24064,
+        "cache_write": 0
+      },
+      "reported_cost": 0,
+      "model": "magpie/auto/deepseek-v4.1-flash#max",
+      "assertions_passed": 11,
+      "conflict_error_unchanged": false,
+      "selected": false
+    },
+    "glm": {
+      "seconds": 36,
+      "steps": 3,
+      "tools": {
+        "read": 1,
+        "write": 1
+      },
+      "tokens": {
+        "input": 16281,
+        "output": 692,
+        "reasoning": 4074,
+        "cache_read": 24044,
+        "cache_write": 0
+      },
+      "reported_cost": 0,
+      "model": "magpie/auto/glm-5.3-flash",
+      "assertions_passed": 11,
+      "conflict_error_unchanged": true,
+      "selected": true
+    }
+  },
+  "route_error": "Variant unavailable for magpie/auto/glm-5.3-flash: xhigh",
+  "native": {
+    "ready": {
+      "message": "方案已过审，待拍板",
+      "review_sessions": [
+        {
+          "slot": "design_review",
+          "model": "magpie/auto/glm-5.3-flash",
+          "effort": null,
+          "read_only": 1,
+          "status": "completed"
+        },
+        {
+          "slot": "design_review_strong",
+          "model": "magpie/auto/deepseek-v4.1-flash",
+          "effort": null,
+          "read_only": 1,
+          "status": "completed"
+        }
+      ],
+      "pending": 0,
+      "development_sessions": 0
+    },
+    "blocked": {
+      "message": "方案审阅不支持当前推理档位，请改用默认档位后重新送审。Variant unavailable for magpie/auto/glm-5.3-flash: xhigh",
+      "review_sessions": [
+        {
+          "slot": "design_review",
+          "model": "magpie/auto/glm-5.3-flash",
+          "effort": "xhigh",
+          "read_only": 1,
+          "status": "failed"
+        }
+      ],
+      "pending": 0,
+      "development_sessions": 0
+    },
+    "needs_decision": {
+      "message": "方案审阅有业务取舍待拍板",
+      "review_sessions": [
+        {
+          "slot": "design_review",
+          "model": "magpie/auto/glm-5.3-flash",
+          "effort": null,
+          "read_only": 1,
+          "status": "completed"
+        }
+      ],
+      "pending": 1,
+      "development_sessions": 0
+    },
+    "five_questions": {
+      "pending": 5,
+      "state": "needs_decision",
+      "dispatch_http": 400,
+      "development_sessions": 0
+    }
+  },
+  "tests": {
+    "npm": true,
+    "playwright": 69,
+    "style": true
+  }
+}

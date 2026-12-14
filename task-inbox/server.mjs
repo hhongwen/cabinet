@@ -1418,8 +1418,10 @@ export function createHandler(core, opts = {}) {
           needRunner();
 
           if (req.method === 'GET') {
+            const sessions = core.listSessions(taskId);
             return json(res, 200, {
-              sessions: core.listSessions(taskId),
+              sessions,
+              review_options: autopilot?.planReviewOptions?.(t, sessions) || {},
               collaboration: collaborationReport(core.conn(), taskId),
             });
           }
