@@ -154,6 +154,171 @@ console.log('\n=== 7. 投递给 plan 会话，role 跟随目标 ===');
   ok('规划会话材料带问题', String(r.handoff.body).includes('规划会话怎么推进'));
 }
 
+console.log('\n=== 8. 任务结案原子取消开放决策，保留原因历史 ===');
+let doneTask = null;
+let resolvedDecision = null;
+let deferredDecision = null;
+{
+  const t = core.add({ title: '结案取消决策', project: 'Cabinet' });
+  const deferred = core.createDecision({
+    taskId: t.id, question: '暂缓的取舍？',
+    options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }]
+  });
+  core.transitionDecision(deferred.id, 'defer', '原说明：等排期');
+  const needing = core.createDecision({
+    taskId: t.id, question: '缺证据的取舍？',
+    options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }]
+  });
+  core.transitionDecision(needing.id, 'needs_evidence', '原说明：缺少日志');
+  const pending = core.createDecision({
+    taskId: t.id, question: '还在等的取舍？',
+    options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }]
+  });
+  const resolved = core.createDecision({
+    taskId: t.id, question: '已经拍板的取舍？',
+    options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }]
+  });
+  core.resolveDecision(resolved.id, { optionId: 'a', note: '已定方案' });
+
+  core.move(t.id, 'done');
+  eq('任务已结案', core.getTask(t.id).status, 'done');
+  eq('暂缓决策被取消', core.getDecision(deferred.id).status, 'cancelled');
+  eq('缺证据决策被取消', core.getDecision(needing.id).status, 'cancelled');
+  eq('待决定决策被取消', core.getDecision(pending.id).status, 'cancelled');
+  eq('已确认决策保持 resolved', core.getDecision(resolved.id).status, 'resolved');
+  ok('取消原因追加而保留原说明',
+    /原说明：等排期/.test(core.getDecision(deferred.id).decision_note)
+    && /任务已完成/.test(core.getDecision(deferred.id).decision_note),
+    core.getDecision(deferred.id).decision_note);
+  ok('缺证据决策也保留原因',
+    /原说明：缺少日志/.test(core.getDecision(needing.id).decision_note));
+  ok('全局待决定不再出现已结案任务',
+    !core.listOpenDecisions().some((x) => x.task_id === t.id));
+  eq('历史记录仍完整保留', core.listDecisions(t.id, 200).length, 4);
+  doneTask = t;
+  resolvedDecision = core.getDecision(resolved.id);
+  deferredDecision = core.getDecision(deferred.id);
+}
+
+console.log('\n=== 9. 派生完成同样原子取消父卡决策 ===');
+{
+  const parent = core.add({ title: '派生父卡', project: 'Cabinet' });
+  const childA = core.add({ title: '子卡 A', project: 'Cabinet' });
+  const childB = core.add({ title: '子卡 B', project: 'Cabinet' });
+  core.linkTasks(childA.id, parent.id, 'parent');
+  core.linkTasks(childB.id, parent.id, 'parent');
+  const parentDecision = core.createDecision({
+    taskId: parent.id, question: '父卡还要拍板吗？',
+    options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }]
+  });
+  const childDecision = core.createDecision({
+    taskId: childA.id, question: '子卡自己的取舍？',
+    options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }]
+  });
+
+  core.move(childA.id, 'done');
+  eq('子卡结案', core.getTask(childA.id).status, 'done');
+  eq('子卡决策随子卡结案取消', core.getDecision(childDecision.id).status, 'cancelled');
+  eq('父卡尚未全完成', core.getTask(parent.id).status, 'todo');
+  eq('父卡决策仍待决定', core.getDecision(parentDecision.id).status, 'pending');
+
+  core.move(childB.id, 'done');
+  eq('父卡派生完成', core.getTask(parent.id).status, 'done');
+  eq('父卡决策随派生完成取消', core.getDecision(parentDecision.id).status, 'cancelled');
+  ok('派生完成原因可追溯',
+    /全部子项已完成/.test(core.getDecision(parentDecision.id).decision_note),
+    core.getDecision(parentDecision.id).decision_note);
+}
+
+console.log('\n=== 10. done 任务禁止新建 / 确认 / 续办旧决策 ===');
+{
+  let created = null;
+  try {
+    core.createDecision({
+      taskId: doneTask.id, question: '结案后还能新建吗？',
+      options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }]
+    });
+  } catch (e) { created = e; }
+  eq('新建被拒错误码', created && created.code, 'ETASKDONE');
+  ok('拒绝提示要求重新打开任务', /重新打开任务/.test(String(created && created.message)));
+
+  let confirmed = null;
+  try { core.confirmDecision(resolvedDecision.id, { optionId: 'a' }); } catch (e) { confirmed = e; }
+  eq('确认已确认的旧决策也被拒', confirmed && confirmed.code, 'ETASKDONE');
+
+  let resolvedAgain = null;
+  try { core.resolveDecision(resolvedDecision.id, { optionId: 'a' }); } catch (e) { resolvedAgain = e; }
+  eq('直接确认旧决策被拒', resolvedAgain && resolvedAgain.code, 'ETASKDONE');
+
+  let reopened = null;
+  try { core.transitionDecision(deferredDecision.id, 'reopen'); } catch (e) { reopened = e; }
+  ok('已结束的决策不能借 reopen 复活', /已结束/.test(String(reopened && reopened.message)));
+}
+
+console.log('\n=== 11. 显式重开任务后才能新建，旧取消记录不复活 ===');
+{
+  core.move(doneTask.id, 'doing');
+  const fresh = core.createDecision({
+    taskId: doneTask.id, question: '重开后新的取舍？',
+    options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }]
+  });
+  eq('重开后允许新建', fresh.status, 'pending');
+  eq('旧的暂缓决策仍是 cancelled', core.getDecision(deferredDecision.id).status, 'cancelled');
+  eq('旧的已确认决策仍是 resolved', core.getDecision(resolvedDecision.id).status, 'resolved');
+
+  core.move(doneTask.id, 'done');
+  eq('再次结案取消新决策', core.getDecision(fresh.id).status, 'cancelled');
+  eq('再次结案不改写已确认历史',
+    core.getDecision(resolvedDecision.id).status, 'resolved');
+}
+
+console.log('\n=== 12. 拆分结案取消原卡开放决策 ===');
+{
+  const source = core.add({ title: '待拆分卡', project: 'Cabinet' });
+  const d = core.createDecision({
+    taskId: source.id, question: '拆分前还等什么？',
+    options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }]
+  });
+  core.transitionDecision(d.id, 'defer', '拆分前暂缓');
+  const r = core.splitTask(source.id, [{ title: '拆分子 1' }, { title: '拆分子 2' }]);
+  eq('原卡拆分后 done', r.source.status, 'done');
+  eq('拆分结案取消决策', core.getDecision(d.id).status, 'cancelled');
+  ok('拆分原因写入决策历史',
+    /拆分/.test(core.getDecision(d.id).decision_note),
+    core.getDecision(d.id).decision_note);
+}
+
+console.log('\n=== 13. 旧库已结案任务不改写历史，重开时清理 ===');
+{
+  const legacy = core.add({ title: '旧库已结案卡', project: 'Cabinet' });
+  const d = core.createDecision({
+    taskId: legacy.id, question: '旧库里遗留的取舍？',
+    options: [{ id: 'a', label: 'A' }, { id: 'b', label: 'B' }]
+  });
+  // 模拟升级前直接写成 done、没有走取消逻辑的旧数据。
+  core.conn().run(
+    "UPDATE tasks SET status = 'done', done_at = ? WHERE id = ?",
+    [new Date().toISOString(), legacy.id]
+  );
+  core.init();
+  eq('启动不改写历史', core.getDecision(d.id).status, 'pending');
+  ok('不进入待办', !core.listOpenDecisions().some(x => x.id === d.id));
+  core.move(legacy.id, 'doing');
+  eq('重开时清理旧决定', core.getDecision(d.id).status, 'cancelled');
+}
+
+console.log('确认时才选定会话，结案后不能再发出已创建的交接');
+{
+  const late = core.add({title:'补选去向',project:'Cabinet'});
+  const session = core.createSession({taskId:late.id,role:'dev',agent:'opencode',workingDirectory:tmp});
+  const d = core.createDecision({taskId:late.id,question:'怎么继续？',options:['甲','乙']});
+  const result = core.confirmDecision(d.id,{optionId:d.options[1].id,targetSessionId:session.id});
+  eq('补选会话写入决策',result.decision.target_session_id,session.id);
+  eq('补选会话与交接目标一致',result.handoff.target_session_id,session.id);
+  core.move(late.id,'done');
+  eq('未发出的决定结案后不能抢占',core.claimHandoff(result.handoff.id),false);
+}
+
 core.close();
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log('\n结果: ' + pass + ' 通过, ' + fail + ' 失败');

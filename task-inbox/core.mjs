@@ -256,6 +256,11 @@ const PRIORITY_ORDER_SQL = `CASE priority
   WHEN 'p0' THEN 0 WHEN 'p1' THEN 1 WHEN 'p2' THEN 2 WHEN 'p3' THEN 3
   WHEN 'p4' THEN 4 ELSE 9 END`;
 
+// 开放决策只有这三种状态。任务一旦结案，它们必须一起关闭；已 resolved /
+// superseded / cancelled 的记录保留原状态，作为历史。
+const OPEN_DECISION_STATES = ['pending', 'needs_evidence', 'deferred'];
+const OPEN_DECISION_SQL = '(' + OPEN_DECISION_STATES.map((s) => "'" + s + "'").join(',') + ')';
+
 export function createCore(dataDir) {
   const dbFile = path.join(dataDir, 'tasks.db');
   const jsonFile = path.join(dataDir, 'tasks.json');
@@ -665,7 +670,7 @@ export function createCore(dataDir) {
            (SELECT json_array_length(v.findings, '$.questions') FROM verifications v WHERE v.task_id = t.id AND t.verify_blocked = 1
               ORDER BY v.created_at DESC, v.rowid DESC LIMIT 1) AS unresolved_questions,
            (SELECT status FROM review_cases r WHERE r.task_id = t.id ORDER BY r.created_at DESC, r.rowid DESC LIMIT 1) AS review_status,
-           (SELECT COUNT(*) FROM decisions d WHERE d.task_id = t.id AND d.status IN ('pending','needs_evidence','deferred')) AS open_decision_count,
+           (SELECT COUNT(*) FROM decisions d WHERE d.task_id = t.id AND t.status <> 'done' AND d.status IN ${OPEN_DECISION_SQL}) AS open_decision_count,
            json_extract(delivery.meta, '$.state') AS delivery_state,
            delivery.source_id AS delivery_turn_id,
            delivery_turn.summary_state AS delivery_summary_state,
@@ -1527,6 +1532,11 @@ export function createCore(dataDir) {
             sets.push('doing_at = NULL', 'done_at = NULL');
           }
           d.run('UPDATE tasks SET ' + sets.join(', ') + ' WHERE id = ?', [...args, cur]);
+          if (want === 'done') {
+            cancelOpenDecisions(cur, '全部子项已完成，父任务随之结案');
+          } else if (row.status === 'done') {
+            cancelOpenDecisions(cur, '父任务重开，之前的决定已失效');
+          }
           updated.push({ id: cur, from: row.status, to: want });
           // 快照要跟着改：idx 是进函数时拍的一张表，再往上爬的时候
           // 上一级读的还是这张表。不同步的话「叶子 done → 中间 done」成立，
@@ -1750,6 +1760,12 @@ export function createCore(dataDir) {
         waiveReviewForCompletion(id, reviewOverrideNote);
       }
       d.run('UPDATE tasks SET ' + sets.join(', ') + ' WHERE id = ?', args);
+      if (fields.status === 'done') {
+        // 和任务状态同一事务：要么「done + 遗留决策全部取消」，要么都不发生。
+        cancelOpenDecisions(id, '任务已完成，未决事项随结案取消');
+      } else if (statusChanged && t.status === 'done') {
+        cancelOpenDecisions(id, '任务重开，之前的决定已失效');
+      }
       if (statusChanged) {
         // 从父卡开始爬，不从自己：起点这一层会「用子项算自己」，而自己刚被
         // 人手改过 —— 尤其是 skipParentStatus 那条路，从自己开始等于刚写就被
@@ -2268,6 +2284,8 @@ export function createCore(dataDir) {
         d.run('UPDATE tasks SET ' + sets.join(', ') + ' WHERE id = ?',
           [...Object.values(done.fields), source.id]);
       }
+      // 拆分结案也是 done；原卡上还没拍板的取舍不再需要，和拆分同一事务关闭。
+      cancelOpenDecisions(source.id, '原任务已拆分并结案，未决决策随结案自动取消');
 
       if (opts.note) {
         d.run('UPDATE tasks SET note = note || ? WHERE id = ?', ['\n' + String(opts.note), source.id]);
@@ -4117,7 +4135,9 @@ export function createCore(dataDir) {
   function claimHandoff(id) {
     const r = conn().run(
       "UPDATE handoffs SET status = 'sending', updated_at = ? WHERE id = ? "
-      + "AND (status = 'created' OR (status = 'failed' AND turn_id IS NULL))",
+      + "AND (status = 'created' OR (status = 'failed' AND turn_id IS NULL)) "
+      + "AND NOT EXISTS (SELECT 1 FROM decisions d JOIN tasks t ON t.id = d.task_id "
+      + "WHERE d.handoff_id = handoffs.id AND (t.status = 'done' OR d.status <> 'resolved'))",
       [nowIso(), id]
     );
     return Number(r.changes || 0) > 0;
@@ -4179,6 +4199,35 @@ export function createCore(dataDir) {
 
   // ---------- 1C-2：人工决策卡 ----------
 
+  /**
+  * done 任务不能再产生决策动作。显式把任务退回 todo/doing 后，status 不再是
+  * done，才会重新放行 —— 旧决策也不会复活，只能新建。
+  *
+  * 放在写事务内调用，避免「队列/并发请求先读到 todo、随后任务被结案」的窗口。
+  */
+  function assertTaskNotDoneForDecision(taskId, action) {
+    const row = conn().get('SELECT status FROM tasks WHERE id = ?', [String(taskId || '')]);
+    if (!row) throw new Error('任务不存在: ' + taskId);
+    if (row.status !== 'done') return row;
+    const verb = action === 'create' ? '新建决策'
+      : action === 'transition' ? '重开或续办旧决策'
+        : '确认或续办旧决策';
+    const err = new Error('任务已完成，不能' + verb + '；如需继续，请先重新打开任务');
+    err.code = 'ETASKDONE';
+    throw err;
+  }
+
+  // 调用方在完成或重开任务的事务里执行。旧库仅在任务重开时清理遗留项。
+  function cancelOpenDecisions(taskId, reason) {
+    const now = nowIso();
+    conn().run(
+      `UPDATE decisions SET status = 'cancelled', updated_at = ?,
+         decision_note = COALESCE(decision_note, '') || CASE WHEN decision_note <> '' THEN char(10) ELSE '' END || ?
+       WHERE task_id = ? AND status IN ${OPEN_DECISION_SQL}`,
+      [now, '[自动取消 ' + now + '] ' + reason, taskId]
+    );
+  }
+
   function rowToDecision(r) {
     if (!r) return null;
     return {
@@ -4229,17 +4278,22 @@ export function createCore(dataDir) {
     const ctx = getTaskContext(taskId);
     const id = shortId('dec_');
     const now = nowIso();
-    conn().run(
-      `INSERT INTO decisions
-         (id, task_id, question, options, evidence, recommendation, context_version,
-          requirement_hash, target_session_id, status, selected_option_id, decision_note,
-          handoff_id, created_at, updated_at, decided_at, superseded_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-      [id, taskId, question, JSON.stringify(options), JSON.stringify(input.evidence || {}),
-        String(input.recommendation || '').slice(0, 8000), ctx ? ctx.version : 0,
-        String(input.requirementHash || ''), input.targetSessionId || null,
-        'pending', null, '', null, now, now, null, null]
-    );
+    const d = conn();
+    d.tx(() => {
+      // 与写入同一事务：避免队列/并发在任务刚结案时又插进一张待决策。
+      assertTaskNotDoneForDecision(taskId, 'create');
+      d.run(
+        `INSERT INTO decisions
+           (id, task_id, question, options, evidence, recommendation, context_version,
+            requirement_hash, target_session_id, status, selected_option_id, decision_note,
+            handoff_id, created_at, updated_at, decided_at, superseded_at)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+        [id, taskId, question, JSON.stringify(options), JSON.stringify(input.evidence || {}),
+          String(input.recommendation || '').slice(0, 8000), ctx ? ctx.version : 0,
+          String(input.requirementHash || ''), input.targetSessionId || null,
+          'pending', null, '', null, now, now, null, null]
+      );
+    });
     const decision = getDecision(id);
     emitTaskActivity({ type: 'decisionCreated', taskId, decision });
     return decision;
@@ -4260,50 +4314,60 @@ export function createCore(dataDir) {
   }
 
   function transitionDecision(id, action, note = '') {
-    const cur = getDecision(id);
-    if (!cur) throw new Error('决策不存在: ' + id);
-    if (['resolved', 'superseded', 'cancelled'].includes(cur.status)) {
-      throw new Error('决策已结束，不能继续变更: ' + cur.status);
-    }
-    const map = {
-      needs_evidence: { from: ['pending'], to: 'needs_evidence' },
-      defer: { from: ['pending', 'needs_evidence'], to: 'deferred' },
-      reopen: { from: ['needs_evidence', 'deferred'], to: 'pending' },
-      cancel: { from: ['pending', 'needs_evidence', 'deferred'], to: 'cancelled' },
-      supersede: { from: ['pending', 'needs_evidence', 'deferred'], to: 'superseded' }
-    };
-    const rule = map[action];
-    if (!rule) throw new Error('未知决策动作: ' + action);
-    if (!rule.from.includes(cur.status)) throw new Error('当前状态不能执行 ' + action);
-    const now = nowIso();
-    const sets = ['status = ?', 'decision_note = ?', 'updated_at = ?'];
-    const args = [rule.to, String(note || cur.decision_note || '').slice(0, 4000), now];
-    if (rule.to === 'superseded') { sets.push('superseded_at = ?'); args.push(now); }
-    args.push(id);
-    conn().run('UPDATE decisions SET ' + sets.join(', ') + ' WHERE id = ?', args);
-    return getDecision(id);
+    const d = conn();
+    return d.tx(() => {
+      const cur = getDecision(id);
+      if (!cur) throw new Error('决策不存在: ' + id);
+      if (['resolved', 'superseded', 'cancelled'].includes(cur.status)) {
+        throw new Error('决策已结束，不能继续变更: ' + cur.status);
+      }
+      const map = {
+        needs_evidence: { from: ['pending'], to: 'needs_evidence' },
+        defer: { from: ['pending', 'needs_evidence'], to: 'deferred' },
+        reopen: { from: ['needs_evidence', 'deferred'], to: 'pending' },
+        cancel: { from: ['pending', 'needs_evidence', 'deferred'], to: 'cancelled' },
+        supersede: { from: ['pending', 'needs_evidence', 'deferred'], to: 'superseded' }
+      };
+      const rule = map[action];
+      if (!rule) throw new Error('未知决策动作: ' + action);
+      // 任务已结案时只允许显式 cancel 收尾；reopen 等「续办」必须先重开任务。
+      // 检查与 UPDATE 同事务，避免并发结案后把 cancelled 的旧决策又改回 open。
+      if (action !== 'cancel') assertTaskNotDoneForDecision(cur.task_id, 'transition');
+      if (!rule.from.includes(cur.status)) throw new Error('当前状态不能执行 ' + action);
+      const now = nowIso();
+      const sets = ['status = ?', 'decision_note = ?', 'updated_at = ?'];
+      const args = [rule.to, String(note || cur.decision_note || '').slice(0, 4000), now];
+      if (rule.to === 'superseded') { sets.push('superseded_at = ?'); args.push(now); }
+      args.push(id);
+      d.run('UPDATE decisions SET ' + sets.join(', ') + ' WHERE id = ?', args);
+      return getDecision(id);
+    });
   }
 
   function resolveDecision(id, input = {}) {
     const cur = getDecision(id);
     if (!cur) throw new Error('决策不存在: ' + id);
+    assertTaskNotDoneForDecision(cur.task_id, 'confirm');
     if (cur.status === 'resolved') return cur;
     if (cur.status === 'superseded') {
       const err = new Error('决策依据已变化，请重新创建决策');
       err.code = 'ECONFLICT';
       throw err;
     }
-    if (!['pending', 'deferred', 'needs_evidence'].includes(cur.status)) {
+    if (!OPEN_DECISION_STATES.includes(cur.status)) {
       throw new Error('当前状态不能确认: ' + cur.status);
     }
     const option = (cur.options || []).find((x) => x.id === String(input.optionId || ''));
     if (!option) throw new Error('选项不存在: ' + input.optionId);
     const now = nowIso();
-    conn().run(
+    const result = conn().run(
       `UPDATE decisions SET status = 'resolved', selected_option_id = ?, decision_note = ?,
-        handoff_id = ?, decided_at = ?, updated_at = ? WHERE id = ?`,
-      [option.id, String(input.note || '').slice(0, 4000), input.handoffId || null, now, now, id]
+        handoff_id = ?, target_session_id = COALESCE(target_session_id, ?),
+        decided_at = ?, updated_at = ? WHERE id = ? AND status IN ${OPEN_DECISION_SQL}`,
+      [option.id, String(input.note || '').slice(0, 4000), input.handoffId || null,
+        input.targetSessionId || null, now, now, id]
     );
+    if (!result.changes) throw new Error('决策已结束，请刷新后核对');
     return getDecision(id);
   }
 
@@ -4322,6 +4386,9 @@ export function createCore(dataDir) {
   function confirmDecision(id, input = {}) {
     const cur = getDecision(id);
     if (!cur) throw new Error('决策不存在: ' + id);
+    // 已结案不允许确认，包括「确认过但续办未发出去」的幂等重试 —— 那会绕过
+    // 结案继续把旧决策投递给目标 Session。必须先显式重开任务。
+    assertTaskNotDoneForDecision(cur.task_id, 'confirm');
     const boundId = cur.target_session_id || null;
     if (boundId && input.targetSessionId && String(input.targetSessionId) !== String(boundId)) {
       throw new Error('决策已绑定原目标 Session，不能改用其他 Session');
@@ -4335,7 +4402,7 @@ export function createCore(dataDir) {
       err.code = 'ECONFLICT';
       throw err;
     }
-    if (!['pending', 'deferred', 'needs_evidence'].includes(cur.status)) {
+    if (!OPEN_DECISION_STATES.includes(cur.status)) {
       throw new Error('当前状态不能确认: ' + cur.status);
     }
     const option = (cur.options || []).find((x) => x.id === String(input.optionId || ''));
@@ -4376,12 +4443,14 @@ export function createCore(dataDir) {
       throw err;
     }
     if (existing && existing.status === 'delivered' && existing.role === target.role) {
-      resolveDecision(id, { optionId: option.id, note: input.note || '', handoffId: existing.id });
+      resolveDecision(id, { optionId: option.id, note: input.note || '', handoffId: existing.id, targetSessionId: targetId });
       return { decision: getDecision(id), handoff: existing, context: ctx, created: false };
     }
     const d = conn();
     d.exec('BEGIN IMMEDIATE');
     try {
+      // 拿到写锁后再核对一次：另一个进程可能在材料准备期间把任务结案。
+      assertTaskNotDoneForDecision(cur.task_id, 'confirm');
       let handoff = existing;
       if (target && (!handoff || handoff.status === 'failed')) {
         handoff = createHandoff({
@@ -4402,7 +4471,7 @@ export function createCore(dataDir) {
       const vid = cur.evidence && cur.evidence.verification_id;
       const otherOpen = vid
         ? listDecisions(cur.task_id, 200).some((x) =>
-          x.id !== id && ['pending', 'needs_evidence', 'deferred'].includes(x.status)
+          x.id !== id && OPEN_DECISION_STATES.includes(x.status)
           && x.evidence && x.evidence.verification_id === vid)
         : true;
       supersedeOpenDecisions(cur.task_id, context ? context.version : 0, id);
@@ -4412,7 +4481,7 @@ export function createCore(dataDir) {
           [nowIso(), cur.task_id]);
       }
       resolveDecision(id, {
-        optionId: option.id, note: input.note || '', handoffId: handoff ? handoff.id : null
+        optionId: option.id, note: input.note || '', handoffId: handoff ? handoff.id : null, targetSessionId: targetId
       });
       d.exec('COMMIT');
       return {
@@ -4671,7 +4740,8 @@ export function createCore(dataDir) {
       `SELECT d.*, t.title AS task_title, t.project, t.project_id, t.priority, t.status AS task_status,
               t.runtime_state, t.archived_at, t.merged_into
          FROM decisions d JOIN tasks t ON t.id = d.task_id
-        WHERE d.status IN ('pending','needs_evidence','deferred')
+        WHERE d.status IN ${OPEN_DECISION_SQL}
+          AND t.status <> 'done'
           AND t.archived_at IS NULL AND t.merged_into IS NULL
         ORDER BY t.priority, d.created_at DESC LIMIT ?`,
       [n]

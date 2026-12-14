@@ -698,6 +698,12 @@ export function createTaskServices(core, { queue, runner, autopilot, chatFactory
     if (!d) return response(404, { error: '决策不存在' });
     const task = core.getTask(d.task_id);
     if (!task) return response(404, { error: '任务不存在' });
+    if (task.status === 'done') {
+      return response(409, {
+        error: '任务已完成，不能确认或续办旧决策；如需继续，请先重新打开任务',
+        decision: d
+      });
+    }
     const project = task.project_id ? core.getProject(task.project_id) : core.findProject(task.project);
     const currentHash = project ? requirementHash(task, project, {
       filesDir: core.filesDir, imagesDir: core.imagesDir
@@ -720,6 +726,9 @@ export function createTaskServices(core, { queue, runner, autopilot, chatFactory
         targetSessionId: b.targetSessionId
       });
     } catch (e) {
+      if (e.code === 'ETASKDONE') {
+        return response(409, { error: e.message, decision: core.getDecision(id) });
+      }
       if (e.code === 'ECONFLICT') {
         const cur = core.getDecision(id);
         if (cur && !['resolved', 'superseded', 'cancelled'].includes(cur.status)) {
@@ -753,7 +762,8 @@ export function createTaskServices(core, { queue, runner, autopilot, chatFactory
         decision: result.decision, handoff: core.getHandoff(handoff.id)
       });
     }
-    const target = core.getSession(String(result.decision.target_session_id || ''));
+    // 允许确认时才选定去向。旧记录可能只有交接记录保存了实际目标。
+    const target = core.getSession(String(handoff.target_session_id || ''));
     if (!target) {
       core.releaseHandoff(handoff.id);
       return response(409, {
@@ -1763,7 +1773,9 @@ export function createHandler(core, opts = {}) {
                 ...(auth.enabled ? {} : {})
               });
               return json(res, 200, { decision });
-            } catch (e) { return json(res, 400, { error: e.message }); }
+            } catch (e) {
+              return json(res, e.code === 'ETASKDONE' ? 409 : 400, { error: e.message });
+            }
           }
           return json(res, 405, { error: '用 GET 或 POST' });
         }
@@ -1781,7 +1793,7 @@ export function createHandler(core, opts = {}) {
           if (action === 'transition' && req.method === 'POST') {
             const b = await readBody(req);
             try { return json(res, 200, { decision: core.transitionDecision(id, b.action, b.note) }); }
-            catch (e) { return json(res, 400, { error: e.message }); }
+            catch (e) { return json(res, e.code === 'ETASKDONE' ? 409 : 400, { error: e.message }); }
           }
           if (action === 'resolve' && req.method === 'POST') {
             const b = await readBody(req);
@@ -1876,6 +1888,24 @@ export function createHandler(core, opts = {}) {
           const h = core.getHandoff(decodeURIComponent(rm[1]));
           if (!h) return json(res, 404, { error: '交接不存在' });
           if (h.status === 'delivered') return json(res, 200, { handoff: h, queued: false, reason: 'already delivered' });
+          // 决策续办：任务结案或决策已失效后不能借交接重试把旧决定再发一次。
+          // 审阅 / 自动接力等其它交接没有 decision_id，不受这条限制。
+          if (h.refs && h.refs.decision_id) {
+            const decision = core.getDecision(h.refs.decision_id);
+            const task = core.getTask(h.task_id);
+            if (task?.status === 'done') {
+              return json(res, 409, {
+                error: '任务已完成，不能重试续办旧决策；如需继续，请先重新打开任务',
+                handoff: h
+              });
+            }
+            if (!decision || decision.status !== 'resolved') {
+              return json(res, 409, {
+                error: '决策已失效，不能重试续办；请重新发起决策',
+                handoff: h
+              });
+            }
+          }
           if (h.status === 'sending' || h.status === 'unknown' || h.turn_id) {
             return json(res, 409, {
               error: '投递状态不确定，不能自动重发；请人工核对目标 Session',
