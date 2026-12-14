@@ -4667,14 +4667,15 @@ export function createCore(dataDir) {
     return task;
   }
 
-  function listOpenReviewCases(limit = 200) {
+  function listOpenReviewCases(limit = 200, { all = false } = {}) {
     const n = Math.max(1, Math.min(500, Number(limit) || 200));
     return conn().all(
       `SELECT r.*, t.title AS task_title, t.project, t.priority, t.runtime_state
          FROM review_cases r JOIN tasks t ON t.id = r.task_id
         WHERE r.status IN ('waiting_decision','blocked','paused')
           AND t.archived_at IS NULL AND t.merged_into IS NULL AND t.status <> 'done'
-        ORDER BY r.updated_at DESC, r.created_at DESC LIMIT ?`, [n]
+        ORDER BY r.updated_at DESC, r.created_at DESC, r.id DESC${all ? '' : ' LIMIT ?'}`,
+      all ? [] : [n]
     ).map((r) => ({
       ...rowToReviewCase(r),
       task_title: r.task_title || '',
@@ -4734,7 +4735,7 @@ export function createCore(dataDir) {
     return getTask(t.id);
   }
 
-  function listOpenDecisions(limit = 200) {
+  function listOpenDecisions(limit = 200, { all = false } = {}) {
     const n = Math.max(1, Math.min(500, Number(limit) || 200));
     const rows = conn().all(
       `SELECT d.*, t.title AS task_title, t.project, t.project_id, t.priority, t.status AS task_status,
@@ -4743,8 +4744,8 @@ export function createCore(dataDir) {
         WHERE d.status IN ${OPEN_DECISION_SQL}
           AND t.status <> 'done'
           AND t.archived_at IS NULL AND t.merged_into IS NULL
-        ORDER BY t.priority, d.created_at DESC LIMIT ?`,
-      [n]
+        ORDER BY t.priority, d.created_at DESC, d.id DESC${all ? '' : ' LIMIT ?'}`,
+      all ? [] : [n]
     );
     return rows.map((r) => ({
       ...rowToDecision(r),

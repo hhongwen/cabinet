@@ -1775,6 +1775,7 @@ body.col-resizing .drawer{transition:none}
 .dec-inbox-status > span{min-width:0;overflow-wrap:anywhere}
 .dec-inbox-status .mini-btn{flex:0 0 auto}
 .dec-inbox-error{color:var(--danger-text)}
+.dec-inbox-more{display:flex;justify-content:center;padding:4px 0 2px}
 /* 原文编辑：textarea 高度自适应内容（JS 写 height），这里只给范围 */
 .sect-edit{width:100%;min-height:64px;font-size:12px;line-height:1.72;padding:8px 10px;resize:vertical}
 /* 抽屉里的待发附件：复用底栏 .thumb 的材质，只差在排布 */
@@ -3078,7 +3079,11 @@ const decisionInboxState = {
 };
 
 
+const DECISION_INBOX_PAGE = 200;
+const DECISION_INBOX_RENDER_STEP = 200;
 const decisionInboxSeq = { decisions: 0, reviews: 0 };
+const decisionInboxLoading = { decisions: null, reviews: null };
+let decisionInboxRenderLimit = DECISION_INBOX_PAGE;
 let decisionInboxSig = '';
 
 function decisionInboxKindLabel(kind){
@@ -3128,10 +3133,21 @@ function renderDecisionInbox(force = false){
   const s = decisionInboxState;
   const host = $('#decInbox');
   if (!host) return;
-  const sig = JSON.stringify([s.items, s.reviews, s.errors, s.ready, s.stale, s.loaded]);
+  const sig = JSON.stringify([s.items, s.reviews, s.errors, s.ready, s.stale, s.loaded, decisionInboxRenderLimit]);
   if (!force && sig === decisionInboxSig) return;
   decisionInboxSig = sig;
-  const decisionRows = s.items.map(d =>
+  // 上千条时只渲染首批，其余由「显示更多」追加；决策与审理各自保留首批，
+  // 避免先加载完的审理把决策挤到很后面。
+  const shownReviews = s.reviews.slice(0, decisionInboxRenderLimit);
+  const shownDecisions = s.items.slice(0, decisionInboxRenderLimit);
+  const reviewRows = shownReviews.map(r =>
+    '<button type="button" class="mini-btn dec-inbox-row" data-task="' + esc(r.task_id)
+    + '" data-record="' + esc(r.id) + '" data-section="review">'
+    + '<span class="dec-inbox-q">审理待确认：' + esc(r.task_title || r.task_id) + '</span>'
+    + '<span class="dec-inbox-meta">' + esc(r.project || '') + ' · ' + esc(REVIEW_LABEL[r.status] || r.status)
+    + (r.acceptance ? ' · 验收：' + esc(r.acceptance) : '')
+    + '</span></button>');
+  const decisionRows = shownDecisions.map(d =>
     '<button type="button" class="mini-btn dec-inbox-row" data-task="' + esc(d.task_id)
     + '" data-record="' + esc(d.id) + '" data-section="decisions">'
     + '<span class="dec-inbox-q">' + esc(d.question) + '</span>'
@@ -3139,14 +3155,11 @@ function renderDecisionInbox(force = false){
     + ' · ' + esc(DECISION_LABEL[d.status] || d.status) + ' · ' + esc(d.next_action || '') + ' · ' + esc(ago(d.created_at)) + '</span>'
     + (d.duplicate_count > 1 ? '<span class="dec-inbox-meta">合并 ' + d.duplicate_count + ' 条重复决策</span>' : '')
     + '</button>');
-  const reviewRows = s.reviews.map(r =>
-    '<button type="button" class="mini-btn dec-inbox-row" data-task="' + esc(r.task_id)
-    + '" data-record="' + esc(r.id) + '" data-section="review">'
-    + '<span class="dec-inbox-q">审理待确认：' + esc(r.task_title || r.task_id) + '</span>'
-    + '<span class="dec-inbox-meta">' + esc(r.project || '') + ' · ' + esc(REVIEW_LABEL[r.status] || r.status)
-    + (r.acceptance ? ' · 验收：' + esc(r.acceptance) : '')
-    + '</span></button>');
   const rows = [...reviewRows, ...decisionRows];
+  const remaining = (s.reviews.length - shownReviews.length) + (s.items.length - shownDecisions.length);
+  const more = remaining
+    ? '<div class="dec-inbox-more"><button type="button" class="mini-btn" data-inbox-more>显示更多（剩余 ' + remaining + ' 条）</button></div>'
+    : '';
   const empty = !rows.length
     ? (!s.loaded && !s.error
       ? '<div class="dr-empty">正在加载待决定事项…</div>'
@@ -3154,7 +3167,7 @@ function renderDecisionInbox(force = false){
         ? '<div class="dr-empty">暂时没有可显示的事项</div>'
         : '<div class="dr-empty">没有待决定事项</div>')
     : '';
-  host.innerHTML = decisionInboxStatusHTML() + (rows.length ? rows.join('') : empty);
+  host.innerHTML = decisionInboxStatusHTML() + (rows.length ? rows.join('') : empty) + more;
   host.querySelectorAll('[data-task]').forEach(row => {
     row.addEventListener('click', () => {
       $('#decDlg')?.close();
@@ -3168,29 +3181,98 @@ function renderDecisionInbox(force = false){
       btn.disabled = true;
       btn.textContent = '重试中…';
       decisionInboxSig = '';
-      await loadDecisionInbox(kind);
+      await loadDecisionInbox(kind, true);
+    });
+  });
+  host.querySelectorAll('[data-inbox-more]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const shown = host.querySelectorAll('.dec-inbox-row').length;
+      decisionInboxRenderLimit += DECISION_INBOX_RENDER_STEP;
+      renderDecisionInbox(true);
+      host.querySelectorAll('.dec-inbox-row')[shown]?.focus({preventScroll:true});
     });
   });
 }
 
-async function loadDecisionInboxPart(kind){
-  const seq = ++decisionInboxSeq[kind];
-  const s = decisionInboxState;
-  try {
-    const r = await api('GET', kind === 'decisions' ? '/api/decisions/open' : '/api/reviews/open', undefined, AbortSignal.timeout(8000));
-    if (seq !== decisionInboxSeq[kind]) return;
-    const list = kind === 'decisions' ? r.items : r.reviews;
-    if (!Array.isArray(list)) throw new Error('返回格式异常');
-    s[kind === 'decisions' ? 'items' : 'reviews'] = list;
-    s.errors[kind] = '';
-    s.ready[kind] = true;
-    s.stale[kind] = false;
-    s.updatedAt[kind] = Date.now();
-  } catch (err) {
-    if (seq !== decisionInboxSeq[kind]) return;
-    s.errors[kind] = String(err?.message || '加载失败');
-    s.stale[kind] = s.ready[kind];
-  }
+async function loadDecisionInboxPart(kind, fresh = false){
+  if (!fresh && decisionInboxLoading[kind]) return decisionInboxLoading[kind];
+  const task = (async () => {
+    const seq = ++decisionInboxSeq[kind];
+    const s = decisionInboxState;
+    const listKey = kind === 'decisions' ? 'items' : 'reviews';
+    const base = kind === 'decisions' ? '/api/decisions/open' : '/api/reviews/open';
+    try {
+      // 全量分页先收在本地数组里，最后一页成功后再一次性发布；
+      // 任一步失败都保留上一次完整数据，重试从 offset=0 重新取快照。
+      const collected = [];
+      const seen = new Set();
+      const append = list => {
+        for (const item of list) {
+          const id = item && item.id;
+          if (id != null) {
+            if (seen.has(id)) throw new Error('分页数据重复');
+            seen.add(id);
+          }
+          collected.push(item);
+        }
+      };
+      let offset = 0;
+      let snapshot = '';
+      let total = null;
+      for (;;) {
+        const first = offset === 0;
+        const url = first
+          ? base
+          : base + '?offset=' + offset + '&snapshot=' + encodeURIComponent(snapshot);
+        const r = await api('GET', url, undefined, AbortSignal.timeout(8000));
+        if (seq !== decisionInboxSeq[kind]) return;
+        const list = kind === 'decisions' ? r.items : r.reviews;
+        if (!Array.isArray(list)) throw new Error('返回格式异常');
+        const paged = Object.prototype.hasOwnProperty.call(r, 'total')
+          || Object.prototype.hasOwnProperty.call(r, 'snapshot')
+          || Object.prototype.hasOwnProperty.call(r, 'nextOffset');
+        if (first && !paged) {
+          // 仅首请求且完全无分页字段时兼容旧版接口：本次返回就是完整列表。
+          append(list);
+          break;
+        }
+        if (typeof r.snapshot !== 'string' || !r.snapshot)
+          throw new Error('分页快照缺失');
+        if (!Number.isSafeInteger(r.total) || r.total < 0)
+          throw new Error('分页总数异常');
+        if (snapshot && r.snapshot !== snapshot)
+          throw new Error('数据在加载期间已变化，请手动重试');
+        if (total !== null && r.total !== total)
+          throw new Error('分页总数发生变化，请手动重试');
+        snapshot = r.snapshot;
+        total = r.total;
+        append(list);
+        if (collected.length > total) throw new Error('分页数据超出总数');
+        if (collected.length === total) {
+          if (r.nextOffset !== null) throw new Error('分页偏移异常');
+          break;
+        }
+        if (!list.length) throw new Error('分页返回空页');
+        if (r.nextOffset !== collected.length) throw new Error('分页偏移异常');
+        offset = r.nextOffset;
+      }
+      if (seq !== decisionInboxSeq[kind]) return;
+      s[listKey] = collected;
+      s.errors[kind] = '';
+      s.ready[kind] = true;
+      s.stale[kind] = false;
+      s.updatedAt[kind] = Date.now();
+    } catch (err) {
+      if (seq !== decisionInboxSeq[kind]) return;
+      const conflict = err?.status === 409
+        || /snapshot|conflict|快照|已变化/i.test(String(err?.code || '') + ' ' + String(err?.message || ''));
+      s.errors[kind] = conflict ? '数据在加载期间已变化，请手动重试' : String(err?.message || '加载失败');
+      s.stale[kind] = s.ready[kind];
+    }
+  })();
+  decisionInboxLoading[kind] = task;
+  try { return await task; }
+  finally { if (decisionInboxLoading[kind] === task) decisionInboxLoading[kind] = null; }
 }
 
 function publishDecisionInbox(){
@@ -3206,15 +3288,15 @@ function publishDecisionInbox(){
   renderWorkspace();
 }
 
-async function loadDecisionInbox(kind){
+async function loadDecisionInbox(kind, fresh = false){
   const kinds = kind === 'decisions' || kind === 'reviews' ? [kind] : ['decisions', 'reviews'];
-  await Promise.all(kinds.map(async part => { await loadDecisionInboxPart(part); publishDecisionInbox(); }));
+  await Promise.all(kinds.map(async part => { await loadDecisionInboxPart(part, fresh); publishDecisionInbox(); }));
   return decisionInboxState;
 }
 
 // 写入成功后分别同步列表与徽标。读取失败由各自的过期提示呈现，避免误报为写入失败。
 async function syncAfterDecision(){
-  await Promise.allSettled([refresh(), loadDecisionInbox()]);
+  await Promise.allSettled([refresh(), loadDecisionInbox(undefined, true)]);
 }
 
 $('#navDecisions')?.addEventListener('click', async () => {
@@ -5268,7 +5350,7 @@ async function api(method, url, body, signal){
     body: body ? JSON.stringify(body) : undefined
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw Object.assign(new Error(data.error || ('HTTP ' + res.status)), { code: data.code });
+  if (!res.ok) throw Object.assign(new Error(data.error || ('HTTP ' + res.status)), { code: data.code, status: res.status });
   return data;
 }
 

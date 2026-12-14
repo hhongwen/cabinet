@@ -114,6 +114,36 @@ function json(res, code, obj) {
   res.end(JSON.stringify(obj));
 }
 
+// 开放列表的显式全量分页：首请求不带参数返回首页 + 全量指纹，
+// 后续带 offset&snapshot 逐页取。指纹变化说明数据已变，返回 409 让前端从头重试。
+const OPEN_LIST_PAGE_SIZE = 200;
+
+function openListPage(res, key, items, url) {
+  const snapshot = crypto.createHash('sha256').update(JSON.stringify(items)).digest('hex');
+  const rawOffset = url.searchParams.get('offset');
+  const rawSnapshot = url.searchParams.get('snapshot');
+  let offset = 0;
+  if (rawOffset !== null && rawOffset !== '') {
+    offset = Number(rawOffset);
+    if (!Number.isInteger(offset) || offset < 0) {
+      return json(res, 400, { error: 'offset 必须是非负整数' });
+    }
+  }
+  if (rawSnapshot && rawSnapshot !== snapshot) {
+    return json(res, 409, { error: '数据已变化，请从头重新加载', snapshot });
+  }
+  if (offset > 0 && !rawSnapshot) {
+    return json(res, 409, { error: '分页需要 snapshot，请从头重新加载', snapshot });
+  }
+  const nextOffset = offset + OPEN_LIST_PAGE_SIZE < items.length ? offset + OPEN_LIST_PAGE_SIZE : null;
+  return json(res, 200, {
+    [key]: items.slice(offset, offset + OPEN_LIST_PAGE_SIZE),
+    total: items.length,
+    nextOffset,
+    snapshot
+  });
+}
+
 // ---------- 单实例锁 ----------
 //
 // 端口只是「第一个进程占了 46001」的信号；第二份代码在 46002 起来时，
@@ -1708,10 +1738,12 @@ export function createHandler(core, opts = {}) {
       }
 
       if (p === '/api/decisions/open' && req.method === 'GET') {
-        return json(res, 200, { items: buildDecisionInbox(core.listOpenDecisions(200)) });
+        return openListPage(res, 'items',
+          buildDecisionInbox(core.listOpenDecisions(200, { all: true })), url);
       }
       if (p === '/api/reviews/open' && req.method === 'GET') {
-        return json(res, 200, { reviews: core.listOpenReviewCases(200) });
+        return openListPage(res, 'reviews',
+          core.listOpenReviewCases(200, { all: true }), url);
       }
 
       // 2B：任务暂停 / 人工接管 / 恢复

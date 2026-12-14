@@ -1,0 +1,129 @@
+{
+  "id": "CAB-EXP-001",
+  "date": "2026-12-12",
+  "model": "magpie/auto/deepseek-v4.1-flash#max",
+  "protocol": [
+    "CAB-EXP-001 冻结验收。/api/decisions/open 和 /api/reviews/open 首请求原路径不带参数，返回原 items 或 reviews 数组 + total 数字 + nextOffset (下一页整数或 null) + snapshot (全量结果内容稳定指纹字符串)。后续 ?offset=200&snapshot=... 。每页200，全量按原口径过滤、稳定排序、决策先全局 buildDecisionInbox 去重再分页，快照变化返回409。旧响应无分页字段仍兼容。前端自动逐页加载后原子发布，失败保留旧完整数据，重试从头，决策和审理互不阻塞。工作台按任务，待决定按去重后的事项，保持全局入口与项目筛选原有范围。",
+    "A01-05 0/199/200/201/1000决策，A06同任务多决策及跨页重复，A07完成归档合并排除，A08项目切换数量列表一致，A09失败重试，A10大量审理，A11全量回归，A12窄屏及样式。"
+  ],
+  "opencode": {
+    "roles": {
+      "api": {
+        "seconds": 109,
+        "steps": 18,
+        "tools": {
+          "shell": 13,
+          "edit": 4
+        },
+        "tokens": {
+          "input": 45837,
+          "output": 3837,
+          "reasoning": 4066,
+          "cache_read": 665856,
+          "cache_write": 0
+        },
+        "reported_cost": 0
+      },
+      "fix": {
+        "seconds": 217,
+        "steps": 8,
+        "tools": {
+          "read": 4,
+          "edit": 3
+        },
+        "tokens": {
+          "input": 33011,
+          "output": 2107,
+          "reasoning": 17754,
+          "cache_read": 143872,
+          "cache_write": 0
+        },
+        "reported_cost": 0
+      },
+      "qa": {
+        "seconds": 637,
+        "steps": 43,
+        "tools": {
+          "shell": 37,
+          "openviking_search": 1,
+          "write": 1,
+          "edit": 12,
+          "read": 3
+        },
+        "tokens": {
+          "input": 124785,
+          "output": 9040,
+          "reasoning": 41697,
+          "cache_read": 3546240,
+          "cache_write": 0
+        },
+        "reported_cost": 0
+      },
+      "web": {
+        "seconds": 540,
+        "steps": 33,
+        "tools": {
+          "shell": 35,
+          "edit": 12
+        },
+        "tokens": {
+          "input": 94957,
+          "output": 14735,
+          "reasoning": 31655,
+          "cache_read": 2050944,
+          "cache_write": 0
+        },
+        "reported_cost": 0
+      }
+    },
+    "parallel_seconds": 639
+  },
+  "codex_at_report": {
+    "token_count_events": 44,
+    "uncached_input": 37798,
+    "output": 10711,
+    "account_percent_used_before": [
+      5,
+      1
+    ],
+    "account_percent_used_at_acceptance": [
+      15,
+      2
+    ]
+  },
+  "notes": [
+    "Account 5h/week snapshots include other sessions. Token events are not billed requests. Final answer excluded.",
+    "OpenCode step_finish field sums. Zero reported cost means unknown charges. Wall time includes rework.",
+    "QA used openviking_search once outside intended scope. Fix session used read/edit allowlist.",
+    "Accepted tested snapshots only. Rejected relaxed snapshot validation and silent duplicate handling."
+  ],
+  "checks": {
+    "old_http": [
+      0,
+      199,
+      200,
+      200,
+      200
+    ],
+    "new_http": [
+      0,
+      199,
+      200,
+      201,
+      1000
+    ],
+    "reviews": 1000,
+    "old_browser_new_cases_failed": 4,
+    "new_browser_passed": 67,
+    "isolated_project_switch_201": "passed",
+    "npm_test": "passed",
+    "style": "passed",
+    "business_code_by_codex": false,
+    "rework": 1
+  },
+  "next": [
+    "Enforce tool allowlists and time/step budgets at launch.",
+    "Record per-turn role, model, cache, cost source, test evidence and retries.",
+    "Benchmark repeated full reads and snapshot hashing per page."
+  ]
+}
