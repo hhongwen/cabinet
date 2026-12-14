@@ -186,7 +186,9 @@ test('可自定义澄清、先出方案并采纳后交办开发', async ({ page,
   expect(before.sessions.map(s => s.role)).toEqual(['plan']);
   expect(before.sessions[0].model).toBe('magpie/e2e-plan');
   await expect(overview.locator('.flow-actions').getByRole('button'))
-    .toHaveText(['送方案审阅', '直接拍板并开发', '查看规划会话']);
+    .toHaveText(['送方案审阅', '查看规划会话']);
+  await expect(overview.locator('[data-flow-plan]')).toBeHidden();
+  await overview.getByText('跳过审阅，直接开发').click();
   const planOptions = overview.locator('.flow-options');
   await expect(planOptions.getByRole('checkbox', { name: '复杂需求·追加强模型复核' })).toBeVisible();
   const devModel = planOptions.getByRole('button', { name: /^开发模型/ });

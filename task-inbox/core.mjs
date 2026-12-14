@@ -524,6 +524,7 @@ export function createCore(dataDir) {
       dev_ready_at: r.dev_ready_at || null,
       verify_blocked: Number(r.verify_blocked || 0) === 1,
       verify_auto: r.verify_auto == null ? null : Number(r.verify_auto) !== 0,
+      pending_plan: !!r.pending_plan,
       verification_state: r.verification_state || '',
       clarification_count: normalizeGaps(parseJson(r.dev_gaps, [])).length + Number(r.unresolved_questions || 0),
       review_status: r.review_status || '',
@@ -677,6 +678,12 @@ export function createCore(dataDir) {
            (json_extract(delivery.meta, '$.test_id') IS NOT NULL
              AND json_extract(delivery.meta, '$.review.verdict') = 'pass') AS delivery_verified,
            json_array_length(delivery.meta, '$.review.items') AS delivery_issue_count,
+           (SELECT st.id FROM agent_sessions s JOIN session_turns st ON st.id = (
+              SELECT x.id FROM session_turns x WHERE x.session_id = s.id ORDER BY x.created_at DESC, x.rowid DESC LIMIT 1)
+             WHERE s.task_id = t.id AND s.role = 'plan' AND COALESCE(s.slot, '') <> 'plan_peer'
+               AND st.status = 'completed' ORDER BY st.ended_at DESC, s.created_at, s.rowid LIMIT 1)
+             <> COALESCE((SELECT json_extract(c.structured, '$.plan_turn_id') FROM task_context c
+               WHERE c.task_id = t.id ORDER BY c.version DESC LIMIT 1), '') AS pending_plan,
            (SELECT COUNT(*) FROM agent_sessions s WHERE s.task_id = t.id) AS agent_session_count,
            (SELECT s.status FROM agent_sessions s WHERE s.task_id = t.id
              ORDER BY s.updated_at DESC LIMIT 1) AS agent_status

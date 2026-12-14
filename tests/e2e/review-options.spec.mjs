@@ -18,6 +18,9 @@ test('送审前区分普通审阅、强复核与档位，配置入口直达角�
     await expect(overview.locator('[aria-label="送审配置"]')).toContainText('glm-5.3-flash');
     await expect(overview.locator('#drStrongReview')).toBeDisabled();
     await expect(overview.locator('[data-flow-review-plan]')).toBeEnabled();
+    await expect(overview.locator('[data-flow-review-plan]')).toBeInViewport();
+    await expect(overview.getByText('方案全文')).toBeVisible();
+    await overview.getByText(/^审阅设置/).click();
     await overview.getByRole('button',{name:'配置强模型复核'}).click();
     const model = page.locator('#c-rd-design_review_strong');
     const effort = page.locator('#cfg-role-advanced [data-role="design_review_strong"] [data-role-effort]');

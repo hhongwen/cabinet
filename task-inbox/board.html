@@ -1884,7 +1884,12 @@ body.col-resizing .drawer{transition:none}
   padding-top:7px;border-top:1px solid var(--hair)}
 .dr-outcome-links .mini-btn{font-size:11.5px;padding:5px 10px}
 .dr-outcome-k{font:10.5px var(--font-mono);color:var(--text-3);letter-spacing:.3px}
-.dr-stages{display:flex;flex-wrap:wrap;gap:4px}
+.dr-stages{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px}
+.dr-stages .dr-stage{text-align:center;padding:5px 0;border-radius:var(--radius-sm)}
+@media(max-width:520px){.dr-stage-num{display:none}}
+.dr-next .flow-actions .mini-btn{min-height:34px;padding-inline:12px}
+.dr-next .dr-priority h4{font-size:15px;color:var(--text-1)}
+.dr-next .dr-priority{gap:9px}
 .dr-stage{padding:3px 8px;border:1px solid var(--hair);border-radius:999px;
   font-size:11px;color:var(--text-3);background:var(--silver-00)}
 .dr-stage.done{color:var(--text-2)}
@@ -1898,7 +1903,7 @@ body.col-resizing .drawer{transition:none}
 .flow-questions legend{padding:0;margin-bottom:5px;font-size:12.5px;color:var(--text-1)}
 .flow-options,.flow-actions{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
 .flow-adv,.flow-detail > .flow-options{border-top:1px solid var(--hair);padding-top:8px}
-.flow-adv > summary{cursor:pointer;font-size:12.5px;color:var(--text-2)}
+.flow-adv > summary{cursor:pointer;overflow-wrap:anywhere;padding:5px 0;font-size:12.5px;color:var(--text-2)}
 .flow-adv[open] > summary{margin-bottom:8px}
 .flow-adv .flow-options + .flow-options{margin-top:6px}
 .flow-model{display:flex;align-items:center;gap:6px;min-width:0;max-width:100%;font-size:12px;color:var(--text-2)}
@@ -1914,7 +1919,7 @@ body.col-resizing .drawer{transition:none}
   padding:6px 8px;background:var(--glass-strong-a);color:var(--text-1);font:inherit;font-size:12px}
 .flow-custom{display:block;margin-top:6px;width:100%}
 #fastGo[hidden],#drAutopilotToggle[hidden],#drDocTabs [hidden],.flow-custom[hidden]{display:none}
-.flow-detail{display:grid;gap:9px}
+.flow-detail{display:grid;grid-template-columns:minmax(0,1fr);gap:9px}
 .flow-detail p{margin:0}
 .flow-detail h4{margin:0;font-size:12px;color:var(--text-2)}
 .flow-check{display:flex;gap:7px;align-items:baseline;margin:4px 0;font-size:12.5px}
@@ -4731,6 +4736,8 @@ function workspaceRows(tasks, inbox){
     else if (t.delivery_state === 'changes_requested') add('attention','审阅有修改建议','查看意见');
     else if (['unknown','unavailable'].includes(t.agent_status) || t.verification_state === 'failed' || t.classify_state === 'failed')
       add('attention',['unknown','unavailable'].includes(t.agent_status) ? '会话待核对' : t.verification_state === 'failed' ? '查证失败' : '自动分类失败','核对任务');
+    else if (t.pending_plan && !t.delivery_state && t.runtime_state === 'active')
+      add('attention',t.verify_blocked ? '方案待确认 · 查证有疑问' : '方案待确认','查看方案');
     else if (t.verify_blocked || !t.dev_ready)
       add('attention',t.verify_blocked ? '查证待确认' : '需求待澄清','查看问题',t.dev_gaps?.[0]);
     else if (t.link_warn || t.blocked) add('attention','前置依赖','查看依赖',t.link_warn || '等待前置任务完成');
@@ -7229,10 +7236,11 @@ function taskStage(t){
 
 function drStageBar(t){
   const steps = ['录入', '查证澄清', '规划开发', '测试审阅', '验收结案'];
-  const cur = taskStage(t);
+  const cur = t.pending_plan && !t.delivery && !t.live_state && t.status !== 'done' ? 3 : taskStage(t);
   return '<div class="dr-stages" aria-label="任务阶段">'
     + steps.map((s, i) => '<span class="dr-stage' + (i + 1 === cur ? ' on' : '')
-      + (i + 1 < cur ? ' done' : '') + '">' + (i + 1) + '. ' + esc(s) + '</span>').join('')
+      + (i + 1 < cur ? ' done' : '') + '"' + (i + 1 === cur ? ' aria-current="step"' : '')
+      + '><span class="dr-stage-num">' + (i + 1) + '. </span>' + esc(s) + '</span>').join('')
     + '</div>';
 }
 
@@ -7603,53 +7611,62 @@ function drFlowPlan(session, t){
     + esc(item.question) + '</b><small>' + esc((item.options || []).join(' / ')) + '</small></div>').join('');
   const decision = (drDecisions || []).find(d => d.status === 'pending'
     && (review?.need_decision || []).some(item => item.question === d.question));
-  const roundText = pr ? '自动互搏 ' + Number(pr.rounds || 0) + '/' + Number(pr.max_rounds || 0) + ' 轮' : '';
+  const roundText = pr ? '自动修订 ' + Number(pr.rounds || 0) + '/' + Number(pr.max_rounds || 0) + ' 轮' : '';
   const reviewedThisTurn = !!pr && String(pr.plan_turn_id) === String(planTurnId);
-  const hideReview = ready;
+  const hideReview = ready || (t.open_decision_count > 0 && !pr?.stale);
   const retryReview = reviewedThisTurn && !ready;
-  const adoptPrimary = ready;
+
   const reviewHtml = pr ? '<div class="flow-detail" aria-label="方案审阅结果">'
-    + '<h4>' + esc(stateText) + '</h4>'
+
     + (pr.state === 'blocked' && pr.message ? '<div class="hint">' + esc(pr.message) + '</div>' : '')
     + (review?.summary ? '<div class="doc-md">' + mdToHtml(review.summary) + '</div>' : '')
     + (mustFix ? '<div><h4>必改项</h4><ul class="ver-list">' + mustFix + '</ul></div>' : '')
-    + (need ? '<div><h4>待决定</h4>' + need + (decision
-      ? '<div class="flow-actions">' + drViewButton('处理待决定', 'action', 'decisions', decision.id, true) + '</div>' : '')
-      + '</div>' : '')
+    + (need ? '<details class="flow-adv"><summary>审阅提出的问题 · ' + review.need_decision.length + '</summary>' + need + '</details>' : '')
     + (optional ? '<div><h4>可选建议</h4><ul class="ver-list">' + optional + '</ul></div>' : '')
     + (roundText ? '<div class="hint">' + esc(roundText)
       + (pr.heterogeneous_warning ? ' · ' + esc(pr.heterogeneous_warning) : '') + '</div>' : '')
     + '</div>' : '';
-  const planText = synActive ? String(syn.synthesis_text || '').slice(0, 12000)
-    : (turn.summary || String(turn.result_text || '').slice(0, 1000));
+  const planText = synActive ? syn.synthesis_text : turn.result_text || turn.summary;
   const originals = synActive ? '<div class="flow-detail">'
     + '<details><summary>方案 A（主控原文）</summary><div class="doc-md">'
-    + mdToHtml(String(syn.lead_text || '').slice(0, 4000)) + '</div></details>'
+    + mdToHtml(String(syn.lead_text || '')) + '</div></details>'
     + '<details><summary>方案 B（异构对照原文）</summary><div class="doc-md">'
-    + mdToHtml(String(syn.peer_text || '').slice(0, 4000)) + '</div></details></div>' : '';
-  return '<section class="dr-consensus flow-detail"><h3>'
-    + (synActive ? '双模型盲写合成方案' : ready ? '方案已过审' : pr ? '方案审阅' : '方案待采纳')
-    + '</h3><div class="doc-md">' + mdToHtml(planText) + '</div>'
-    + (synActive && syn.heterogeneous_warning
-      ? '<div class="hint">' + esc(syn.heterogeneous_warning) + '</div>' : '')
-    + originals + reviewHtml
-    + (rawPr && !pr ? '<div class="hint">规划已有新版本，请重新送审后再开发。</div>' : '')
-    + (hideReview ? '' : drReviewRoute(session))
-    + (t.open_decision_count ? '<div class="hint">还有 ' + Number(t.open_decision_count)
-      + ' 项决定未处理，暂不能开发。' + (decision ? '' : drViewButton('查看决定', 'action', 'decisions')) + '</div>' : '')
-    + '<div class="flow-actions">'
-    + (hideReview ? '' : '<button type="button" class="mini-btn'
-      + (adoptPrimary ? '' : ' primary') + '" data-flow-review-plan="' + esc(planTurnId) + '"'
-      + (route && !route.primary.ok ? ' disabled' : '') + '>'
-      + (retryReview ? '重新送审' : '送方案审阅') + '</button>')
-    + (blocked ? '' : '<button type="button" class="mini-btn' + (adoptPrimary ? ' primary' : '')
-    + '" data-flow-plan="' + esc(planTurnId) + '">' + (adoptPrimary ? '拍板并开始开发' : '直接拍板并开发')
-    + '</button>') + drViewButton('查看规划会话', 'agents', '', session.id) + '</div>'
-    + '<div class="flow-options">'
-    + (hideReview ? '' : '<label class="chk"><input type="checkbox" id="drStrongReview"'
+    + mdToHtml(String(syn.peer_text || '')) + '</div></details></div>' : '';
+  const pending = Number(t.open_decision_count || 0);
+  const missing = route && !route.primary.ok;
+  const title = pending ? '还有 ' + pending + ' 项决定未处理' : pr?.stale ? '共识已更新，请重新送审' : stateText
+    || (rawPr ? '规划已更新，请重新送审' : '方案待采纳');
+  const adopt = '<button type="button" class="mini-btn' + (ready ? ' primary' : '')
+    + '" data-flow-plan="' + esc(planTurnId) + '">' + (ready ? '拍板并开始开发' : '直接拍板并开发') + '</button>';
+  const submit = '<button type="button" class="mini-btn' + (pending ? '' : ' primary')
+    + '" data-flow-review-plan="' + esc(planTurnId) + '"' + (missing ? ' disabled' : '') + '>'
+    + (retryReview || rawPr ? '重新送审' : '送方案审阅') + '</button>';
+  const next = pending ? '先确认业务口径，处理完再复核方案。'
+    : ready ? '核对方案和开发模型后，由你确认开工。'
+    : missing ? route.primary.error
+    : '先检查方案和待定口径。审阅结束后仍需你确认开发。';
+  return '<section class="dr-next flow-detail" aria-label="方案与下一步">'
+    + '<div class="dr-priority"><h4>' + esc(title) + '</h4><p>' + esc(next) + '</p>'
+    + (t.verify_blocked ? '<p>查证仍有待确认项　' + drViewButton('查看查证依据', 'materials', 'verify') + '</p>' : '')
+    + (ready && !blocked ? '<div class="flow-options">' + drFlowModel('dev') + '</div>' : '')
+    + (hideReview ? '' : '<div class="flow-options"><label class="chk"><input type="checkbox" id="drStrongReview"'
       + (route && !route.strong.ok ? ' disabled' : '') + '>'
-      + '<span class="box" aria-hidden="true"></span><span class="chk-text">复杂需求·追加强模型复核</span></label>')
-    + drFlowModel('dev') + '</div></section>';
+      + '<span class="box" aria-hidden="true"></span><span class="chk-text">复杂需求·追加强模型复核</span></label></div>')
+    + '<div class="flow-actions">'
+    + (pending ? drViewButton('处理待决定', 'action', 'decisions', decision?.id || '', true) : '')
+    + (hideReview ? (blocked ? '' : adopt) : submit)
+    + drViewButton('查看规划会话', 'agents', '', session.id) + '</div></div>'
+    + (hideReview || !route ? '' : '<details class="flow-adv"' + (missing ? ' open' : '') + '><summary>审阅设置'
+      + (route?.primary.ok ? ' · ' + esc([route.primary.model || route.primary.agent, route.primary.effort].filter(Boolean).join(' · ')) : '')
+      + '</summary>' + drReviewRoute(session) + '</details>')
+    + reviewHtml
+    + '<details class="flow-adv"><summary>' + (synActive ? '双模型盲写合成方案' : '方案全文')
+    + '</summary><div class="doc-md">' + mdToHtml(planText || '') + '</div>'
+    + (synActive && syn.heterogeneous_warning ? '<div class="hint">' + esc(syn.heterogeneous_warning) + '</div>' : '')
+    + originals + '</details>'
+    + (!blocked && !ready && !t.verify_blocked ? '<details class="flow-adv"><summary>跳过审阅，直接开发</summary>'
+      + '<div class="flow-options">' + drFlowModel('dev') + adopt + '</div></details>' : '')
+    + '</section>';
 }
 
 async function drFlowAction(btn){
