@@ -4296,6 +4296,7 @@ function createModelCombo(opts = {}){
   function pick(id){
     input.value = id;
     picked = id;
+    opts.onPick?.();
     close();
     input.focus();
   }
@@ -4382,12 +4383,12 @@ function comboMarkup(id, placeholder, extraStyle = ''){
     + '<div class="sel-menu" role="listbox" id="' + id + 'Menu"></div></div>';
 }
 
-function comboFrom(id, getAgent, signal){
+function comboFrom(id, getAgent, signal, onPick){
   return createModelCombo({
     input: document.getElementById(id),
     menu: document.getElementById(id + 'Menu'),
     toggle: document.getElementById(id + 'Toggle'),
-    getAgent, signal
+    getAgent, signal, onPick
   });
 }
 
@@ -5732,17 +5733,36 @@ function renderRoleDefaults(settings){
     const row = host.querySelector('.role-default-row[data-role="' + role + '"]');
     const agentSel = row.querySelector('select');
     row.querySelector('#c-rd-' + role).setAttribute('aria-label', ROLE_DEFAULT_LABELS[role] + ' 模型');
-    const combo = comboFrom('c-rd-' + role, () => agentSel.value || 'opencode');
+    const effortSel = row.querySelector('[data-role-effort]');
+    const combo = comboFrom('c-rd-' + role, () => agentSel.value || 'opencode', undefined, modelChanged);
     combo.setValue(rd[role]?.model);
+    let previous = combo.value();
+    let beforeMax = null;
+    effortSel.addEventListener('change', () => { beforeMax = null; });
+    function modelChanged(){
+      const model = combo.value();
+      if (model === previous) return;
+      previous = model;
+      if ((agentSel.value || 'opencode') === 'opencode' && /(^|\/)glm-5\.3-flash$/i.test(model)) {
+        beforeMax ??= effortSel.value;
+        effortSel.value = 'max';
+      } else if (beforeMax !== null) {
+        effortSel.value = beforeMax;
+        beforeMax = null;
+      }
+      selSync();
+    }
+    row.querySelector('#c-rd-' + role).addEventListener('change', modelChanged);
     combo.refresh();
     agentSel.addEventListener('change', () => {
       // 换了 Agent，旧模型 ID 的形状可能不对；清空让用户重新选，避免静默错配。
       combo.setValue('');
+      modelChanged();
       combo.refresh();
     });
     return {
       role, agentSel, combo,
-      effortSel: row.querySelector('[data-role-effort]'),
+      effortSel,
       skillInput: row.querySelector('[data-role-skill]')
     };
   });
