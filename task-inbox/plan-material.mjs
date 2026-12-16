@@ -48,6 +48,13 @@ export function planInputs({ task, context, verification, rules, previousReview 
     v.findings = { ...v.findings, questions: v.findings.questions.filter((q) => !isAnswered(keys, vqIds, q)) };
   }
 
+  // 已解决题已从待确认列表移除，复核仍需看到引用编号。仅附在发送副本中。
+  const refs = (rules || []).filter(r => r.id && /^vq_[a-f0-9]{6,16}$/i.test(r.verification_question_id || ''))
+    .map(r => '- [' + r.verification_question_id + '] → [' + r.id + '] ' + r.question);
+  if (context && refs.length) {
+    context = {...context, body:[body, '', '## 已确认查证题（勿重问，同义引用保留编号，新证据改用变更流程）', ...refs].join('\n')};
+  }
+
   // 上一轮审阅：移除过期历史摘要与 optional，只留技术必改和未被规则回答的问题，
   // 摘要槽位改为明确的增量复核指令。
   if (!previousReview) return {task:t, context, verification:v, previousReview:null};

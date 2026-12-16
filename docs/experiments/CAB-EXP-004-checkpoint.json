@@ -1,0 +1,78 @@
+{
+  "experiment": "CAB-EXP-004",
+  "mode": "offline recorded inputs, no provider",
+  "observed": {
+    "nextAfterConfirmation": {
+      "review": 8,
+      "plan": 1
+    },
+    "receipts": 13,
+    "reviewTurns": 15,
+    "failures": 3,
+    "cards": 34,
+    "resolved": 33,
+    "contexts": 10,
+    "projectedRules": [
+      5,
+      7,
+      7,
+      14,
+      19,
+      22,
+      25,
+      29,
+      32,
+      33
+    ]
+  },
+  "material": {
+    "samples": 15,
+    "beforeChars": 180310,
+    "afterChars": 160576,
+    "beforeDuplicateBrief": 12,
+    "afterDuplicateBrief": 0,
+    "beforePending": 60,
+    "afterPending": 46
+  },
+  "dispatch": {
+    "confirmedBatches": 9,
+    "answers": 33,
+    "revisionStarts": 9,
+    "followupStarts": 1,
+    "fixesCarried": 20,
+    "developmentStarts": 0
+  },
+  "checkpoint": {
+    "version": 10,
+    "rules": 33,
+    "syntheticReviews": [
+      {
+        "mode": "legacy",
+        "reviewCalls": 1,
+        "pendingInMaterial": 3,
+        "referenceVisible": true,
+        "duplicateCards": 1,
+        "newCards": 1,
+        "technicalFixes": 1
+      },
+      {
+        "mode": "linked",
+        "reviewCalls": 1,
+        "pendingInMaterial": 2,
+        "referenceVisible": true,
+        "duplicateCards": 0,
+        "newCards": 1,
+        "technicalFixes": 2
+      },
+      {
+        "mode": "missingPrefix",
+        "reviewCalls": 1,
+        "pendingInMaterial": 2,
+        "referenceVisible": true,
+        "duplicateCards": 1,
+        "newCards": 1,
+        "technicalFixes": 1
+      }
+    ]
+  }
+}

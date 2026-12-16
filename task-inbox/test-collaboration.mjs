@@ -257,6 +257,13 @@ import {parseVerificationOutput} from './verification.mjs';
   eq('按 vq_ ID 过滤改写后的查证题', filtered.verification.findings.questions.length, 1);
   eq('未关联的另一题保留', filtered.verification.findings.questions[0].id, q2.id);
 
+  const baseContext={body:'共识',version:1,structured:{plan_rules:vqRules}};
+  const linked=planInputs({context:baseContext,verification:parsedV,rules:vqRules});
+  const linkedPreview=buildMaterialPreview({...linked,role:'review',planText:'方案'});
+  ok('查证题移出待确认后仍可引用',linkedPreview.body.includes('['+q1.id+'] → [dec_vq1]'));
+  ok('已解决题不再待确认',!linkedPreview.body.includes('待确认 ['+q1.id+']'));
+  eq('引用不回写共识',baseContext.body,'共识');
+
   // 单条决策确认带 verification_question_id 时写入 plan_rules 且保留已有规则
   const tmp2 = fs.mkdtempSync(path.join(os.tmpdir(), 'ti-vq-'));
   const core2 = createCore(tmp2); core2.init();

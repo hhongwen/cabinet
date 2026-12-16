@@ -8,7 +8,8 @@ import { createCore } from '../../task-inbox/core.mjs';
 import { createAutopilot } from '../../task-inbox/autopilot.mjs';
 import { buildMaterialPreview } from '../../task-inbox/collaboration.mjs';
 import { planInputs } from '../../task-inbox/plan-material.mjs';
-import { projectLegacy } from '../../task-inbox/plan-rules.mjs';
+import { requirementHash } from '../../task-inbox/verification.mjs';
+import { projectLegacy, verificationQuestionId } from '../../task-inbox/plan-rules.mjs';
 
 const [, , file, taskId] = process.argv;
 if (!file || !taskId) throw Error('usage: node tests/experiments/replay-004.mjs <db> <task-id>');
@@ -19,9 +20,10 @@ const [task] = all('SELECT title,brief,payload FROM tasks WHERE id=?');
 task.payload = {text:JSON.parse(task.payload).text};
 const turns = all('SELECT role,t.* FROM session_turns t JOIN agent_sessions s ON s.id=t.session_id WHERE task_id=? ORDER BY t.created_at,t.rowid');
 const cards = all('SELECT * FROM decisions WHERE task_id=? ORDER BY created_at,rowid');
-const contexts = all('SELECT version,body,source,requirement_hash FROM task_context WHERE task_id=? ORDER BY version');
+const contexts = all('SELECT version,body,source,requirement_hash,structured FROM task_context WHERE task_id=? ORDER BY version').map(c=>({...c,structured:JSON.parse(c.structured || '{}')}));
 const [verification] = all('SELECT findings FROM verifications WHERE task_id=? ORDER BY created_at LIMIT 1');
 verification.findings = JSON.parse(verification.findings);
+for (const q of verification.findings.questions) q.id = verificationQuestionId(q);
 const receipts = all("SELECT id,meta FROM artifacts WHERE task_id=? AND kind='plan_review' ORDER BY created_at,rowid")
   .map(r=>({...JSON.parse(r.meta),id:r.id}));
 db.exec('ROLLBACK');
@@ -37,7 +39,7 @@ const report = {experiment:'CAB-EXP-004',mode:'offline recorded inputs, no provi
   dispatch:{confirmedBatches:0,answers:0,revisionStarts:0,followupStarts:0,fixesCarried:0,developmentStarts:0}};
 const {material,dispatch}=report;
 const prefix=s=>s.split('\n## 审阅技能')[0];
-const pending=s=>s.split('\n').filter(l=>l.startsWith('- 待确认：')).length;
+const pending=s=>s.split('\n').filter(l=>/^- 待确认(?: \[[^\]]+\])?：/.test(l)).length;
 const repeated=s=>Math.max(0,s.split(task.brief).length-2);
 // Reconstruct each input at its original version, never use an answer from a later version.
 for (const t of reviewTurns) {
@@ -124,6 +126,62 @@ try {
   }
   assert.equal(dispatch.answers,resolved.length);
   assert.equal(dispatch.developmentStarts,0);
+  // Optional fixture for the rebate checkpoint. No mappings are persisted to the source.
+  if (process.argv.includes('--checkpoint')) {
+    const latest=turns.findLast(t=>t.role==='plan' && t.status==='completed');
+    const prior=receipts.at(-1);
+    const current=projectAt(contexts.at(-1).version);
+    assert.ok(latest && latest.id!==prior.plan_turn_id && latest.user_text.includes(prior.id));
+    assert.ok(current.version===prior.context_version+1 && current.requirement_hash===prior.requirement_hash);
+    const questions=verification.findings.questions;
+    const origin=questions.find(q=>q.question.includes('审批中/草稿'));
+    const rule=current.structured.plan_rules.find(r=>r.question==='汇总页是否包含审批中/草稿结果？');
+    assert.ok(origin && rule);
+    const checkpoint={version:current.version, rules:current.structured.plan_rules.length, syntheticReviews:[]};
+    for (const mode of ['legacy','linked','missingPrefix']) {
+      const {id}=core.add({title:task.title,text:task.payload.text,project:project.name});
+      const structured=structuredClone(current.structured);
+      if(mode!=='legacy') structured.plan_rules.find(r=>r.id===rule.id).verification_question_id=origin.id;
+      const hash=requirementHash(core.getTask(id),project,{filesDir:core.filesDir,imagesDir:core.imagesDir});
+      for(const c of contexts) core.saveTaskContext(id,{body:c.version===current.version?current.body:c.body,
+        structured:c.version===current.version?structured:c.structured,source:c.source,requirementHash:hash});
+      const session=core.createSession({taskId:id,role:'plan',agent:'codex',workingDirectory:cwd,readOnly:true});
+      const insert=text=>core.finishTurn(core.startTurn(session.id,'replay').id,{status:'completed',resultText:text});
+      const old=insert(turns.find(t=>t.id===prior.plan_turn_id).result_text);
+      const latestLocal=insert(latest.result_text);
+      const meta={...prior,plan_turn_id:old.id,requirement_hash:hash};
+      const file='artifacts/'+id+'.json';
+      fs.writeFileSync(path.join(core.dataDir,file),JSON.stringify(meta));
+      core.addArtifact({taskId:id,kind:'plan_review',sourceKind:'turn',sourceId:old.id,path:file,meta});
+      const calls=[];
+      const novel='是否需要增加一种新的导出格式？';
+      const repeated='待审批与草稿状态的结果也纳入统计吗？';
+      const probe={verdict:'changes_requested',summary:'synthetic probe',must_fix:[],optional:[],
+        need_decision:[(mode==='missingPrefix'?'':'['+origin.id+'] ')+repeated,novel,rule.question]
+          .map(question=>({question,options:['是','否'],impact:'probe'}))};
+      const runner={start({sessionId,text,readOnly}){
+        calls.push({role:core.getSession(sessionId).role,text,readOnly});
+        const turn=core.startTurn(sessionId,text);
+        return {turn,done:Promise.resolve(core.finishTurn(turn.id,{status:'completed',resultText:JSON.stringify(probe)}))};
+      }};
+      const ap=createAutopilot({core,runner,currentVerification:()=>({valid:verification})});
+      await ap.reviewPlan(id,{planTurnId:latestLocal.id}).done;
+      const result=ap.planReview(id);
+      assert.ok(calls.length===1 && calls[0].role==='review' && calls[0].readOnly);
+      assert.ok(result.plan_turn_id===latestLocal.id && calls[0].text.includes(latest.result_text));
+      assert.ok(calls[0].text.includes('## 上次审阅意见') && prior.review.must_fix.every(f=>calls[0].text.includes(f.summary)));
+      assert.ok(structured.plan_rules.every(r=>calls[0].text.includes(r.answer)));
+      assert.ok(calls[0].text.includes('['+origin.id+']'),'verification reference absent from review input');
+      const opened=core.listDecisions(id).map(d=>d.question);
+      assert.ok(opened.includes(novel) && !opened.includes(rule.question));
+      assert.equal(opened.includes(repeated),mode!=='linked');
+      checkpoint.syntheticReviews.push({mode,reviewCalls:calls.length,pendingInMaterial:pending(calls[0].text),
+        referenceVisible:calls[0].text.includes(origin.id),
+        duplicateCards:Number(opened.includes(repeated)),newCards:Number(opened.includes(novel)),technicalFixes:result.review.must_fix.length});
+      ap.close();
+    }
+    report.checkpoint=checkpoint;
+  }
   console.log(JSON.stringify(report,null,2));
 } finally {
   core.close();
