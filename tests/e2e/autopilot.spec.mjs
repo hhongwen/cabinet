@@ -249,16 +249,42 @@ test('五项方案口径一起确认，重审后再开工', async ({page,request
   await expect(save).toBeDisabled();
   const rows = page.locator('#drSections .dec-row');
   await expect(rows).toHaveCount(5);
+  // 桌面视口滚到最后一项点击选项时，抽屉壳不应发生意外滚动或裁切头部。
+  await page.setViewportSize({width:1280,height:720});
+  await rows.nth(4).scrollIntoViewIfNeeded();
+  await rows.nth(4).locator('label.dec-choice').filter({hasText:'其他（自行说明）'}).click();
+  const drawerScroll = await page.evaluate(() => ({
+    drawer: document.querySelector('#drawer').scrollTop,
+    pane: document.querySelector('.dr-pane').scrollTop,
+    tabbody: document.querySelector('#drTabBody').scrollTop,
+    headTop: Math.round(document.querySelector('.dr-head').getBoundingClientRect().top)
+  }));
+  expect(drawerScroll).toEqual({ drawer: 0, pane: 0, tabbody: 0, headTop: 0 });
+  await expect(save).toBeDisabled();
+  await rows.nth(4).locator('[data-decision-note]').fill('自定义第 5 项口径');
   await page.setViewportSize({width:390,height:844});
   await expect(save).toBeVisible();
   expect(await page.locator('.dec-batch').evaluate(el=>el.scrollWidth<=el.clientWidth)).toBe(true);
-  await expect(page.locator('.dec-batch input:checked')).toHaveCount(0);
-  for(let i=0;i<5;i++) {
+  for(let i=0;i<4;i++) {
     await expect(save).toBeDisabled();
     await rows.nth(i).locator('label.dec-choice').first().click();
   }
+  await rows.nth(0).locator('[data-decision-note]').fill('第 1 项附加说明');
+  await expect(save).toBeEnabled();
   await save.click();
   await expect(ov.locator('[data-flow-plan]')).toHaveCount(0);
-  await ov.getByRole('button',{name:'重新送审'}).click();
+  const ctx = (await (await request.get(base + '/context')).json()).context;
+  expect(ctx.body).toContain('第 1 项附加说明');
+  expect(ctx.body).toContain('自定义第 5 项口径');
+  expect(ctx.structured.plan_rules).toHaveLength(5);
   await expect(ov.getByRole('button',{name:'拍板并开始开发'})).toBeVisible({timeout:12000});
+  const detail = await (await request.get(base)).json();
+  await ov.getByText('已确认口径 · 5 项',{exact:true}).click();
+  await expect(ov.locator('details[open]').filter({has:page.getByText('已确认口径 · 5 项',{exact:true})})).toContainText('自定义第 5 项口径');
+  expect(detail.plan_review.revised_from).toBeTruthy();
+  expect(detail.plan_review.plan_turn_id).not.toEqual(detail.plan_review.revised_from);
+  expect(detail.task.open_decision_count).toBe(0);
+  const sessions = (await (await request.get(base+'/sessions')).json()).sessions;
+  expect(sessions.some(s=>s.role==='dev')).toBe(false);
+  expect(sessions.find(s=>s.role==='plan').last_turn.user_text).toContain('自定义第 5 项口径');
 });

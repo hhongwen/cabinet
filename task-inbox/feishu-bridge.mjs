@@ -1260,7 +1260,7 @@ export function createFeishuBridge({ core, queue, autopilot, services, runner,
     const binding = core.getFeishuBinding(chatId);
     const thread = core.getFeishuThread(chatId, [messageId]);
     const task = core.getTask(value.taskId);
-    if (!binding || binding.role === 'ignored' || (binding.role === 'personal'
+    if (!binding || ['ignored', 'chat'].includes(binding.role) || (binding.role === 'personal'
       && (!cfg.dm_enabled || !isPrivileged(cfg, openId) || binding.dm_open_id !== openId))
       || thread?.task_id !== value.taskId || !inScope(task, binding)) return toast('当前会话无法操作这张任务。', 'error');
     const restriction = restrictMessage(cfg, binding, openId);
@@ -1273,7 +1273,9 @@ export function createFeishuBridge({ core, queue, autopilot, services, runner,
 
     const refresh = (text, type = 'info') => {
       const decision = value.decisionId && core.getDecision(value.decisionId);
-      const selected = decision?.options.find(option => option.id === decision.selected_option_id);
+      const selected = decision?.selected_option_id === '__custom__'
+        ? { label: '其他（自行说明）' }
+        : decision?.options.find(option => option.id === decision.selected_option_id);
       const lines = [task.project, text, decision?.question, selected && '已选：' + selected.label];
       const updated = card('处理结果 · ' + taskLabel(task), lines);
       // ACK 必须先于 token 更新，也不能等待外网 PATCH。

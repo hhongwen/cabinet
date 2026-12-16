@@ -183,5 +183,43 @@ console.log('\n=== 4. 落库 ===');
   core.close(); fs.rmSync(tmp, { recursive: true, force: true });
 }
 
+import {ruleKey,mergeRules,routeReview,projectLegacy} from './plan-rules.mjs';
+import {planInputs} from './plan-material.mjs';
+
+{
+  const rules = mergeRules([], [{id:'d1',question:'一、按月汇总？',answer:'是',version:1}]);
+  eq('明确题号不重复',rules[0].key,ruleKey('按月汇总?'));
+  ok('小数含义不同',ruleKey('1.5%')!==ruleKey('2.5%'));
+  const ask = (question,impact='') => ({question,options:['是','否'],impact});
+  const review = {must_fix:[],need_decision:[
+    ask('[查证] 字段是否存在'),ask('按月汇总'),ask('[变更:d1] 改为季度？'),
+    ask('[变更:d1] 改为季度？','结算周期已调整'),ask('是否归档'),ask('是否归档？')
+  ]};
+  const routed = routeReview(review,rules);
+  eq('查证、重复、无依据变更转回规划',routed.must_fix.length,3);
+  eq('保留有据变更和新的业务取舍',routed.need_decision.length,2);
+  eq('保留原始回执',review.need_decision.length,6);
+  const next = mergeRules(rules,[{id:'d2',key:routed.need_decision[0].rule_key,question:'改为季度？',answer:'是',version:2}]);
+  eq('变更引用旧规则',next[0].supersedes[0],'d1');
+  eq('重复合并幂等',mergeRules(next,next).length,1);
+  const first = planInputs({task:{title:'示例'}});
+  ok('首轮不虚构材料', !first.previousReview && !first.verification && !first.context);
+  const evidence = {findings:{facts:[{claim:'存在'}],questions:[ask('按月汇总'),ask('是否归档')],unverified:['未实测']}};
+  const material = planInputs({task:{brief:'目标',payload:{text:'目标'}},context:{body:'目标'},verification:evidence,rules,
+    previousReview:{summary:'旧摘要',must_fix:[{summary:'补测'}],need_decision:evidence.findings.questions}});
+  eq('查证只过滤已回答项',material.verification.findings.questions.length,1);
+  eq('不修改证据',evidence.findings.questions.length,2);
+  eq('未知风险仍保留',material.verification.findings.unverified[0],'未实测');
+  eq('复核保留必改',material.previousReview.must_fix[0].summary,'补测');
+  eq('复核保留未决',material.previousReview.need_decision[0].question,'是否归档');
+  ok('正文没有重复目标',!material.task.brief && !material.task.payload.text);
+  const previous = {version:1,requirement_hash:'a',structured:{plan_rules:rules}};
+  const rewrite = {source:'consensus',version:2,body:'新正文',requirement_hash:'a'};
+  const project = c => projectLegacy(c,[],[previous,c]);
+  eq('同指纹 AI 整理保留决定',project(rewrite).structured.plan_rules.length,1);
+  ok('新需求不继承',!project({...rewrite,requirement_hash:'b'}).structured);
+  ok('手工修改不猜测',!project({...rewrite,source:'manual'}).structured);
+}
+
 console.log('\n结果: ' + pass + ' 通过, ' + fail + ' 失败');
 process.exit(fail ? 1 : 0);

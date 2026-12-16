@@ -1,0 +1,54 @@
+// plan-material.mjs — Cabinet P0 增量审阅：整备 buildMaterialPreview 输入的纯函数。
+// 只浅拷贝并替换被去重/过滤的字段，不改写任何入参对象。
+import { ruleKey } from './plan-rules.mjs';
+
+const str = (v) => (typeof v === 'string' ? v : '');
+
+// 规则命中键集：问题原文经 ruleKey 确定性归一后精确比对，不同问法不猜测；
+// rule.key 与 ruleKey(rule.question) 同为该规则的既定键，一并纳入。
+const ruleKeySet = (rules) => {
+  const keys = new Set();
+  for (const r of Array.isArray(rules) ? rules : []) {
+    const q = str(r?.question);
+    for (const k of [q ? ruleKey(q) : '', str(r?.key)]) if (k) keys.add(k);
+  }
+  return keys;
+};
+
+// 兼容字符串或 {question,...} 两种条目形态；空问题不参与比对。
+const isAnswered = (keys, item) => {
+  const raw = str(typeof item === 'string' ? item : item?.question);
+  if (!raw) return false;
+  const k = ruleKey(raw);
+  return !!k && keys.has(k);
+};
+
+export function planInputs({ task, context, verification, rules, previousReview } = {}) {
+  const t = { ...(task || {}) };
+  const v = verification && {...verification};
+  const body = str(context?.body);
+  const brief = str(t.brief).trim();
+  const payload = str(t.payload?.text).trim();
+  if (brief && (body.includes(brief) || payload === brief)) t.brief = '';
+  if (payload && (body.includes(payload) || t.brief?.includes(payload))) {
+    t.payload = {...t.payload, text:''};
+  }
+
+  // 已被规则回答的问题移出 findings.questions；facts / unverified 等其余字段原样保留。
+  const keys = ruleKeySet(rules);
+  if (keys.size && Array.isArray(v?.findings?.questions)) {
+    v.findings = { ...v.findings, questions: v.findings.questions.filter((q) => !isAnswered(keys, q)) };
+  }
+
+  // 上一轮审阅：移除过期历史摘要与 optional，只留技术必改和未被规则回答的问题，
+  // 摘要槽位改为明确的增量复核指令。
+  if (!previousReview) return {task:t, context, verification:v, previousReview:null};
+  const p = {...previousReview};
+  delete p.optional;
+  p.must_fix = Array.isArray(p.must_fix) ? p.must_fix : [];
+  p.need_decision = (Array.isArray(p.need_decision) ? p.need_decision : [])
+    .filter((q) => !isAnswered(keys, q));
+  p.summary = '增量复核：检查本轮变化、未关闭的必改项、未回答问题与回归影响。';
+
+  return { task: t, context, verification: v, previousReview: p };
+}

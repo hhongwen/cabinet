@@ -43,6 +43,13 @@ const adapter = kind => ({
       reviewRounds.set(reviewKey, n);
       if (text.includes('【双方案逐条合成】')) {
         resultText = '强模型合成方案：逐条对比 A / B 后合并，仍需人拍板的分歧已标注。';
+      } else if (text.includes('plan-delta') && session.slot === 'design_review') {
+        resultText = JSON.stringify(n === 1 ? {
+          verdict:'changes_requested',summary:'业务与技术都有问题',
+          must_fix:[{file:'example',summary:'补齐缺失条件'}],
+          need_decision:[{question:'按月汇总吗？',options:['是','否']},
+            {question:'[查证] 查证字段是否存在',options:[]}],optional:[]
+        } : {verdict:'pass',summary:'通过',must_fix:[],need_decision:[],optional:[]});
       } else if (text.includes('plan-need') && session.slot === 'design_review') {
         resultText = JSON.stringify({
           verdict: 'changes_requested', summary: '业务取舍待拍板',
@@ -424,12 +431,60 @@ try {
   await assert.rejects(submit([...answers.slice(0,-1), answers[0]]), /核对选项/);
   assert.equal(rt.core.getTask(planNeed.id).open_decision_count, 5);
   const saved = await submit(answers);
+  assert.equal(saved.queued,false);
   assert.equal(saved.version, needDecision.context_version + 1);
   assert.equal(rt.core.getTask(planNeed.id).open_decision_count, 0);
   for (const d of cards) assert.ok(rt.core.getTaskContext(planNeed.id).body.includes(d.question + '：' + d.options[0].label));
   await assert.rejects(submit(answers), /依据已变化/);
   await assert.rejects(call('POST',planNeed.route+'/dispatch',{fastTrack:true}),/尚未通过审阅/);
   assert.equal(launches.length,beforeBlocked);
+
+  // 提交前关闭接力，旧页面即使仍请求自动修订也只保存。重新开启后显式续办。
+  const paused = await fixture('plan-delta-paused');
+  await call('POST', paused.route + '/dispatch', {role:'plan'});
+  await waitFor(paused,r=>r.task.pending_plan && !r.task.live_state);
+  await call('POST',paused.route+'/review-plan',{});
+  const pausedReview = (await waitFor(paused,r=>r.plan_review?.state==='needs_decision')).plan_review;
+  const [pausedCard] = rt.core.listDecisions(paused.id);
+  await call('PATCH',paused.route,{autopilot:false});
+  const countBeforePause = launches.length;
+  const pausedResult = await call('POST',paused.route+'/plan-choices',{reviewId:pausedReview.id,resume:true,
+    answers:[{id:pausedCard.id,optionId:pausedCard.options[0].id}]});
+  assert.equal(pausedResult.queued,false);
+  assert.equal(launches.length,countBeforePause);
+  await call('PATCH',paused.route,{autopilot:true});
+  await call('POST',paused.route+'/review-plan',{planTurnId:pausedReview.plan_turn_id});
+  await waitFor(paused,r=>r.plan_review?.state==='ready');
+  assert.deepEqual(launches.slice(countBeforePause).map(x=>x.session.role),['plan','review']);
+
+  // 一道业务题也走统一入口。混合回执的技术项随修订带回，复核通过不能自动开工。
+  const delta = await fixture('plan-delta');
+  await call('POST', delta.route + '/dispatch', {role:'plan'});
+  await waitFor(delta,r=>r.task.pending_plan && !r.task.live_state);
+  await call('POST',delta.route+'/review-plan',{});
+  const firstDelta = (await waitFor(delta,r=>r.plan_review?.state==='needs_decision')).plan_review;
+  const deltaCards = rt.core.listDecisions(delta.id);
+  assert.equal(deltaCards.length,1);
+  const deltaBody = {reviewId:firstDelta.id,resume:true,
+    answers:[{id:deltaCards[0].id,optionId:'__custom__',note:'每月末汇总'}]};
+  const offsetDelta = launches.length;
+  const savedDelta = await call('POST',delta.route+'/plan-choices',deltaBody);
+  assert.equal(savedDelta.queued,true);
+  await assert.rejects(call('POST',delta.route+'/plan-choices',deltaBody),/依据已变化/);
+  const reviewedDelta = await waitFor(delta,r=>r.plan_review?.state==='ready');
+  assert.notEqual(reviewedDelta.plan_review.plan_turn_id,firstDelta.plan_turn_id);
+  const deltaTurns = launches.slice(offsetDelta);
+  assert.deepEqual(deltaTurns.map(x=>x.session.role),['plan','review']);
+  assert.ok(deltaTurns.every(x=>x.session.read_only));
+  for(const item of deltaTurns) {
+    assert.match(item.text,/每月末汇总/);
+    assert.match(item.text,/补齐缺失条件/);
+    assert.match(item.text,/查证字段是否存在/);
+  }
+  assert.match(deltaTurns[1].text,/上次审阅意见/);
+  assert.doesNotMatch(deltaTurns[1].text,/待决：按月汇总/);
+  assert.equal(rt.core.listSessions(delta.id).some(s=>s.role==='dev'),false);
+  await assert.rejects(call('POST',delta.route+'/dispatch',{role:'dev',planTurnId:firstDelta.plan_turn_id}),/版本不一致/);
 
   // 方案审阅达到上限后停在 changes_requested，显式重审可以继续
   await call('POST', '/api/settings', { auto_rework_rounds: 1 });

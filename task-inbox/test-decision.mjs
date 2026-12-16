@@ -319,6 +319,79 @@ console.log('确认时才选定会话，结案后不能再发出已创建的交�
   eq('未发出的决定结案后不能抢占',core.claimHandoff(result.handoff.id),false);
 }
 
+console.log('\n=== 14. 自定义决定（__custom__）与预设项补充说明 ===');
+{
+  const customTask = core.add({ title: '自定义口径', project: 'Cabinet' });
+  const session = core.createSession({ taskId: customTask.id, role: 'plan', agent: 'opencode', workingDirectory: tmp });
+  const d1 = core.createDecision({
+    taskId: customTask.id, question: '历史折算规则如何处理？',
+    options: [{ id: 'a', label: '全按税前' }, { id: 'b', label: '全按税后' }],
+    targetSessionId: session.id
+  });
+  let emptyCustomErr = null;
+  try { core.confirmDecision(d1.id, { optionId: '__custom__', note: '   ' }); } catch (e) { emptyCustomErr = e; }
+  ok('选其他但未填说明被拒绝', !!emptyCustomErr && /补充说明/.test(emptyCustomErr.message));
+  eq('拒绝后仍为 pending', core.getDecision(d1.id).status, 'pending');
+
+  const r1 = core.confirmDecision(d1.id, { optionId: '__custom__', note: '2025 年前按原逻辑，2026 年起按财务新表' });
+  eq('自定义确认写入 __custom__', r1.decision.selected_option_id, '__custom__');
+  eq('自定义内容落 decision_note', r1.decision.decision_note, '2025 年前按原逻辑，2026 年起按财务新表');
+  ok('自定义内容进入共识', r1.context.body.includes('- 选择：2025 年前按原逻辑，2026 年起按财务新表'));
+  ok('交接材料包含自定义方案与依据',
+    r1.handoff.body.includes('其他（自行说明）') && r1.handoff.body.includes('2025 年前按原逻辑，2026 年起按财务新表'));
+
+  const d2 = core.createDecision({
+    taskId: customTask.id, question: '导出文件名格式？',
+    options: [{ id: 'a', label: '按月' }, { id: 'b', label: '按季度' }]
+  });
+  const r2 = core.confirmDecision(d2.id, { optionId: 'a', note: '附带渠道编码后缀' });
+  eq('预设项补充说明落库', r2.decision.decision_note, '附带渠道编码后缀');
+  ok('预设项与补充说明均写入共识',
+    r2.context.body.includes('- 选择：按月') && r2.context.body.includes('- 依据：附带渠道编码后缀'));
+
+  // 同轮多项集中确认：支持预设+补充 与 自定义混用
+  const batchTask = core.add({ title: '同轮自定义批量确认', project: 'Cabinet' });
+  const ctx = core.saveTaskContext(batchTask.id, { body: '初始需求', source: 'test' });
+  const reviewArt = core.addArtifact({
+    taskId: batchTask.id, sourceKind: 'turn', sourceId: 'turn_rev_custom', kind: 'plan_review',
+    path: (() => {
+      const rel = 'artifacts/plan_review_custom.json';
+      fs.mkdirSync(path.join(tmp, 'artifacts'), { recursive: true });
+      fs.writeFileSync(path.join(tmp, rel), '{}');
+      return rel;
+    })(),
+    mediaType: 'application/json',
+    meta: { state: 'needs_decision', context_version: ctx.version, requirement_hash: 'h_custom' }
+  });
+  const b1 = core.createDecision({
+    taskId: batchTask.id, question: '问题一', options: [{ id: 'a', label: '方案一' }, { id: 'b', label: '备选一' }],
+    evidence: { plan_review_artifact_id: reviewArt.id }, requirementHash: 'h_custom'
+  });
+  const b2 = core.createDecision({
+    taskId: batchTask.id, question: '问题二', options: [{ id: 'a', label: '方案二' }, { id: 'b', label: '备选二' }],
+    evidence: { plan_review_artifact_id: reviewArt.id }, requirementHash: 'h_custom'
+  });
+  let batchEmptyErr = null;
+  try {
+    core.confirmPlanChoices(batchTask.id, reviewArt.id, [
+      { id: b1.id, optionId: 'a', note: '优先兼容老数据' },
+      { id: b2.id, optionId: '__custom__', note: '' }
+    ]);
+  } catch (e) { batchEmptyErr = e; }
+  ok('批量确认选其他未填说明被拒绝', !!batchEmptyErr && /自定义说明/.test(batchEmptyErr.message));
+  eq('批量失败整事务回滚', core.getDecision(b1.id).status, 'pending');
+
+  const batchCtx = core.confirmPlanChoices(batchTask.id, reviewArt.id, [
+    { id: b1.id, optionId: 'a', note: '优先兼容老数据' },
+    { id: b2.id, optionId: '__custom__', note: '按客户主数据口径单独汇总' }
+  ]);
+  ok('批量确认写入预设补充说明', batchCtx.body.includes('- 问题一：方案一（补充：优先兼容老数据）'));
+  ok('批量确认写入自定义决定', batchCtx.body.includes('- 问题二：按客户主数据口径单独汇总'));
+  eq('批量确认保存 b1 note', core.getDecision(b1.id).decision_note, '优先兼容老数据');
+  eq('批量确认保存 b2 custom', core.getDecision(b2.id).selected_option_id, '__custom__');
+  eq('批量确认保存 b2 note', core.getDecision(b2.id).decision_note, '按客户主数据口径单独汇总');
+}
+
 core.close();
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log('\n结果: ' + pass + ' 通过, ' + fail + ' 失败');

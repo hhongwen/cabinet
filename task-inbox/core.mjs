@@ -1,3 +1,4 @@
+import { mergeRules, ruleKey, projectLegacy, renderRules } from './plan-rules.mjs';
 // core.mjs —— 任务存储的纯逻辑层
 //
 // 这里不碰 http、不碰任何外部 API，只做一件事：把任务存进 SQLite、读出来、改掉。
@@ -16,7 +17,7 @@ import crypto from 'node:crypto';
 
 import { openSqlite, applySchema, migrateFromJson } from './storage.mjs';
 import { bundleReferences } from './backup.mjs';
-import { ROLES, ROLE_PROMPTS, buildDecisionMaterial } from './collaboration.mjs';
+import { ROLES, ROLE_PROMPTS, CUSTOM_DECISION_OPTION_ID, buildDecisionMaterial } from './collaboration.mjs';
 import { clearReadOnlyMirror } from './readonly-workspace.mjs';
 
 export const STATUSES = ['todo', 'doing', 'done'];
@@ -3877,8 +3878,12 @@ export function createCore(dataDir) {
 
   function getTaskContext(taskId) {
     if (!taskId) return null;
-    return rowToContext(conn().get(
+    const context = rowToContext(conn().get(
       'SELECT * FROM task_context WHERE task_id = ? ORDER BY version DESC LIMIT 1', [taskId]));
+    if (!context || context.structured?.plan_rules || !/^(decision:|plan-review:|consensus$)/.test(context.source)) return context;
+    const cards = conn().all("SELECT * FROM decisions WHERE task_id=? AND status='resolved' AND context_version < ? ORDER BY context_version, rowid",
+      [taskId,context.version]).map(rowToDecision);
+    return cards.length ? projectLegacy(context,cards,listTaskContext(taskId,200)) : context;
   }
 
   function listTaskContext(taskId, limit = 50) {
@@ -3905,9 +3910,15 @@ export function createCore(dataDir) {
       throw err;
     }
     const version = currentVersion + 1;
-    const body = String(input.body || '').slice(0, 60000);
-    const structured = input.structured && typeof input.structured === 'object'
+    let body = String(input.body || '').slice(0, 60000);
+    let structured = input.structured && typeof input.structured === 'object'
       ? input.structured : {};
+    if (['consensus','brief'].includes(input.source) && input.requirementHash && current?.requirement_hash === input.requirementHash
+        && current.structured?.plan_rules?.length) {
+      structured = {...structured, plan_base:body, plan_rules:current.structured.plan_rules};
+      body = renderRules(body,structured.plan_rules);
+      if (body.length > 60000) throw new Error('整理结果与已确认口径过长，请精简后重试');
+    }
     const now = nowIso();
     d.run(
       `INSERT INTO task_context
@@ -4421,6 +4432,20 @@ export function createCore(dataDir) {
     });
   }
 
+  function resolveDecisionOption(cur, rawOptionId, rawNote) {
+    const optionId = String(rawOptionId || '');
+    const note = String(rawNote || '');
+    const trimmed = note.trim();
+    if (trimmed.length > 4000) throw new Error('补充说明不能超过 4000 字');
+    if (optionId === CUSTOM_DECISION_OPTION_ID) {
+      if (!trimmed) throw new Error('选择「其他」时请填写补充说明');
+      return { id: CUSTOM_DECISION_OPTION_ID, label: '其他（自行说明）', custom: true, note: trimmed };
+    }
+    const option = (cur.options || []).find((x) => x.id === optionId);
+    if (!option) throw new Error('选项不存在: ' + rawOptionId);
+    return { id: option.id, label: option.label, custom: false, note: note.slice(0, 4000) };
+  }
+
   function resolveDecision(id, input = {}) {
     const cur = getDecision(id);
     if (!cur) throw new Error('决策不存在: ' + id);
@@ -4434,14 +4459,13 @@ export function createCore(dataDir) {
     if (!OPEN_DECISION_STATES.includes(cur.status)) {
       throw new Error('当前状态不能确认: ' + cur.status);
     }
-    const option = (cur.options || []).find((x) => x.id === String(input.optionId || ''));
-    if (!option) throw new Error('选项不存在: ' + input.optionId);
+    const option = resolveDecisionOption(cur, input.optionId, input.note);
     const now = nowIso();
     const result = conn().run(
       `UPDATE decisions SET status = 'resolved', selected_option_id = ?, decision_note = ?,
         handoff_id = ?, target_session_id = COALESCE(target_session_id, ?),
         decided_at = ?, updated_at = ? WHERE id = ? AND status IN ${OPEN_DECISION_SQL}`,
-      [option.id, String(input.note || '').slice(0, 4000), input.handoffId || null,
+      [option.id, option.note, input.handoffId || null,
         input.targetSessionId || null, now, now, id]
     );
     if (!result.changes) throw new Error('决策已结束，请刷新后核对');
@@ -4464,23 +4488,35 @@ export function createCore(dataDir) {
         throw new Error('审阅或任务已变化，请刷新后核对');
       }
       const cards = listDecisions(taskId, 200).filter(d => OPEN_DECISION_STATES.includes(d.status));
-      if (cards.length < 2 || cards.length !== task.open_decision_count || cards.some(d =>
+      if (!cards.length || cards.length !== task.open_decision_count || cards.some(d =>
           d.evidence.plan_review_artifact_id !== reviewId || d.context_version !== version
           || d.requirement_hash !== review.meta.requirement_hash || d.status !== 'pending')) {
         throw new Error('只可一起确认同轮、待处理的方案决定');
       }
       if (!Array.isArray(answers) || answers.length !== cards.length) throw new Error('请答完全部问题');
-      const body = [ctx?.body || task.brief || task.payload?.text || task.title, '', '## 方案审阅决定'];
+      const additions = [];
       for (const card of cards) {
         const answer = answers.find(a => a?.id === card.id);
-        const option = card.options.find(o => o.id === answer?.optionId);
-        if (!option) throw new Error('请核对选项：' + card.question);
-        body.push('- ' + card.question + '：' + option.label);
-        resolveDecision(card.id, {optionId:option.id});
+        if (!answer || !answer.optionId) throw new Error('请核对选项：' + card.question);
+        if (answer.optionId === CUSTOM_DECISION_OPTION_ID && !String(answer.note || '').trim()) {
+          throw new Error('请填写自定义说明：' + card.question);
+        }
+        const choice = resolveDecisionOption(card, answer.optionId, String(answer.note || '').trim());
+        const label = choice.custom ? choice.note
+          : choice.label + (choice.note.trim() ? '（补充：' + choice.note.trim() + '）' : '');
+        const key = card.evidence.rule_key || ruleKey(card.question) || card.id;
+        if (additions.some(item => item.key === key)) throw new Error('同一口径有不同问题，请先核对');
+        additions.push({id:card.id, key, question:card.question, answer:label, version:version + 1, reviewId});
+        resolveDecision(card.id, {optionId:choice.id, note:choice.note});
       }
-      const text = body.join('\n').trim();
+      // 只替换本模块生成的口径段。历史共识按版本保留，手工改写的正文不裁剪。
+      const previous = ctx?.structured || {};
+      const rules = mergeRules(previous.plan_rules || [], additions);
+      const base = previous.plan_base ?? (ctx?.body || task.brief || task.payload?.text || task.title);
+      const text = renderRules(base, rules);
       if (text.length > 60000) throw new Error('共识过长，请先整理后重审');
-      const context = saveTaskContext(taskId, {body:text, structured:ctx?.structured,
+      const context = saveTaskContext(taskId, {body:text,
+        structured:{...previous, plan_base:base, plan_rules:rules},
         source:'plan-review:' + reviewId, expectedVersion:version, requirementHash:review.meta.requirement_hash});
       db.exec('COMMIT');
       return context;
@@ -4524,8 +4560,7 @@ export function createCore(dataDir) {
     if (!OPEN_DECISION_STATES.includes(cur.status)) {
       throw new Error('当前状态不能确认: ' + cur.status);
     }
-    const option = (cur.options || []).find((x) => x.id === String(input.optionId || ''));
-    if (!option) throw new Error('选项不存在: ' + input.optionId);
+    const option = resolveDecisionOption(cur, input.optionId, input.note);
     const task = getTask(cur.task_id);
     if (!task) throw new Error('任务不存在');
 
@@ -4562,7 +4597,7 @@ export function createCore(dataDir) {
       }
     }
 
-    const chosen = { ...cur, selected_option_id: option.id, decision_note: String(input.note || '') };
+    const chosen = { ...cur, selected_option_id: option.id, decision_note: option.note };
     const material = buildDecisionMaterial({ task, decision: chosen });
     const key = crypto.createHash('sha256').update([
       'decision', cur.id, option.id, String(cur.context_version),
@@ -4576,7 +4611,7 @@ export function createCore(dataDir) {
       throw err;
     }
     if (existing && existing.status === 'delivered' && existing.role === target.role) {
-      resolveDecision(id, { optionId: option.id, note: input.note || '', handoffId: existing.id, targetSessionId: targetId });
+      resolveDecision(id, { optionId: option.id, note: option.note, handoffId: existing.id, targetSessionId: targetId });
       return { decision: getDecision(id), handoff: existing, context: ctx, created: false };
     }
     const d = conn();
@@ -4594,7 +4629,8 @@ export function createCore(dataDir) {
         });
       }
       const nextBody = [ctx?.body || '', '', '## 决策 ' + cur.id, '- 问题：' + cur.question,
-        '- 选择：' + option.label, input.note ? '- 依据：' + input.note : '']
+        '- 选择：' + (option.custom ? option.note : option.label),
+        !option.custom && option.note.trim() ? '- 依据：' + option.note.trim() : '']
         .filter(Boolean).join('\n');
       const context = saveTaskContext(cur.task_id, {
         body: nextBody, expectedVersion: cur.context_version,
@@ -4614,7 +4650,7 @@ export function createCore(dataDir) {
           [nowIso(), cur.task_id]);
       }
       resolveDecision(id, {
-        optionId: option.id, note: input.note || '', handoffId: handoff ? handoff.id : null, targetSessionId: targetId
+        optionId: option.id, note: option.note, handoffId: handoff ? handoff.id : null, targetSessionId: targetId
       });
       d.exec('COMMIT');
       return {

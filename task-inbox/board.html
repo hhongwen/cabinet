@@ -592,7 +592,7 @@ h1{
 .dlg select, .dlg input[type=number], .dlg input[type=text], .dlg input[type=password], .dlg input:not([type]), .dlg textarea,
 .rel-dlg input, .rel-dlg select,
 .pick-bar input, .dir-row input, .dr-title-in, .sect-edit, .picker-in, .rel-split,
-.tbl-in {
+.dec-note, .tbl-in {
   color:var(--ink);
   background:var(--ctl-inset);
   border:1px solid rgba(120,136,142,.26);
@@ -605,13 +605,13 @@ h1{
 .dlg select:focus, .dlg input:focus, .dlg textarea:focus,
 .rel-dlg input:focus, .rel-dlg select:focus,
 .pick-bar input:focus, .dir-row input:focus, .dr-title-in:focus, .sect-edit:focus,
-.picker-in:focus, .rel-split:focus, .tbl-in:focus {
+.picker-in:focus, .rel-split:focus, .dec-note:focus, .tbl-in:focus {
   background:var(--table-bg);
   outline:2px solid var(--focus);outline-offset:1px;
   box-shadow:var(--ctl-inset-shadow),var(--ctl-focus-ring);
 }
 .dock textarea::placeholder, .dr-foot textarea::placeholder,
-.dlg input::placeholder, .rel-dlg input::placeholder, .combo input::placeholder {color:var(--text-4)}
+.dlg input::placeholder, .rel-dlg input::placeholder, .combo input::placeholder, .dec-note::placeholder {color:var(--text-4)}
 
 /* ---------- 筛选条：一个整体工具条，每段都是自定义下拉 ---------- */
 .filters{
@@ -1764,6 +1764,9 @@ body.col-resizing .drawer{transition:none}
 .dec-choice-main{display:flex;flex-direction:column;gap:2px;min-width:0}
 .dec-choice-label{font:14px/1.5 var(--font-ui);color:var(--text-1);overflow-wrap:anywhere}
 .dec-choice-impact{font:12px/1.5 var(--font-ui);color:var(--text-3);overflow-wrap:anywhere}
+.dec-note{width:100%;min-height:54px;margin:6px 0 8px;padding:7px 9px;resize:vertical;font:13px/1.55 var(--font-ui)}
+.dec-batch .dec-note{margin:6px 0 0;min-height:46px}
+.dec-note-saved{margin:4px 0 0;font-size:12.5px;line-height:1.6;color:var(--text-2);white-space:pre-wrap;overflow-wrap:anywhere}
 .review-box{display:flex;flex-direction:column;gap:6px}
 .auto-review{display:flex;flex-direction:column;gap:6px;margin-bottom:8px}
 .dec-inbox{display:flex;flex-direction:column;gap:6px}
@@ -6322,7 +6325,9 @@ let drMaterials = [];
 let drMaterial = null;
 let drDecisions = [];
 // 抽屉会因轮询/操作重绘；用户还没提交的选项与去向要跨重绘保留。
+const CUSTOM_DECISION_ID = '__custom__';
 const decisionOptionDrafts = new Map();
+const decisionNoteDrafts = new Map();
 const decisionDestDrafts = new Map();
 let drReviews = { latest: null, cases: [], policies: [] };
 let drActiveSessionId = null;
@@ -7600,7 +7605,8 @@ function drFlowPlan(session, t){
   const planTurnId = synActive ? syn.synthesis_turn_id : turn.id;
   const rawPr = t?.plan_review || null;
   const pr = rawPr && String(rawPr.plan_turn_id) === String(planTurnId) ? rawPr : null;
-  const review = pr?.review || null;
+  const savedChoices = pr?.state === 'needs_decision' && drEvidence.context?.source === 'plan-review:' + pr.id;
+  const review = savedChoices ? null : pr?.review || null;
   const ready = pr?.state === 'ready' && !pr.stale && Number(pr.context_version || 0) === Number(drEvidence.context?.version || 0);
   const route = drSessions.review_options?.[session.id];
   const blocked = t.open_decision_count > 0 || (rawPr && !ready);
@@ -7642,13 +7648,13 @@ function drFlowPlan(session, t){
     + mdToHtml(String(syn.peer_text || '')) + '</div></details></div>' : '';
   const pending = Number(t.open_decision_count || 0);
   const missing = route && !route.primary.ok;
-  const title = pending ? '还有 ' + pending + ' 项决定未处理' : pr?.stale ? '共识已更新，请重新送审' : stateText
+  const title = pending ? '还有 ' + pending + ' 项决定未处理' : savedChoices ? '已保存决定，待修订方案' : pr?.stale ? '共识已更新，请重新送审' : stateText
     || (rawPr ? '规划已更新，请重新送审' : '方案待采纳');
   const adopt = '<button type="button" class="mini-btn' + (ready ? ' primary' : '')
     + '" data-flow-plan="' + esc(planTurnId) + '">' + (ready ? '拍板并开始开发' : '直接拍板并开发') + '</button>';
   const submit = '<button type="button" class="mini-btn' + (pending ? '' : ' primary')
     + '" data-flow-review-plan="' + esc(planTurnId) + '"' + (missing ? ' disabled' : '') + '>'
-    + (retryReview || rawPr ? '重新送审' : '送方案审阅') + '</button>';
+    + (savedChoices ? '修订并复核' : retryReview || rawPr ? '重新送审' : '送方案审阅') + '</button>';
   const next = pending ? '先确认业务口径，处理完再复核方案。'
     : ready ? '核对方案和开发模型后，由你确认开工。'
     : missing ? route.primary.error
@@ -7757,12 +7763,15 @@ function drConsensusBlock(t){
     ? esc(text.length > 320 ? text.slice(0, 320) + '…' : text)
     : '';
   const accept = extractAcceptanceItems(text);
+  const rules = ctx?.structured?.plan_rules || [];
   return '<section class="dr-consensus"><h3>需求共识'
     + (ctx ? ' · v' + ctx.version : '') + '</h3>'
     + (text ? '<div class="dr-consensus-body">' + excerpt.replace(/\n/g, '<br>') + '</div>'
       : '<div class="hint">交办时会保存需求共识。</div>')
     + (accept.length ? '<div class="dr-accept-h">验收标准</div><ul class="ver-list">'
       + accept.slice(0, 6).map(x => '<li>' + esc(x) + '</li>').join('') + '</ul>' : '')
+    + (rules.length ? '<details><summary>已确认口径 · ' + rules.length + ' 项</summary><ul class="ver-list">'
+      + rules.map(r => '<li>' + esc(r.question) + '<br><strong>' + esc(r.answer) + '</strong></li>').join('') + '</ul></details>' : '')
     + '<div class="rel-act">' + drViewButton('查看完整需求', 'materials', 'brief')
     + drViewButton('编辑共识', 'materials', 'context')
     + ((t.merged_into || t.archived_at || t.status === 'done') ? ''
@@ -8065,13 +8074,14 @@ function decisionsSection(t){
   const pending = drDecisions.filter(d => ['pending','needs_evidence','deferred'].includes(d.status));
   const batch = review?.state === 'needs_decision' && !review.stale && t.runtime_state === 'active'
     && !t.archived_at && !t.merged_into && t.status !== 'done'
-    && pending.length > 1 && pending.length === t.open_decision_count
+    && pending.length > 0 && pending.length === t.open_decision_count
     && pending.every(d => d.status === 'pending' && d.evidence?.plan_review_artifact_id === review.id)
     && (!selectedId || pending.some(d => d.id === selectedId));
   const decisions = batch ? pending : selectedId ? drDecisions.filter(d => d.id === selectedId) : drDecisions.slice(0, 20);
   if (!decisions.length) return null;
   const known = new Set(drDecisions.map(d => d.id));
   for (const id of decisionOptionDrafts.keys()) if (!known.has(id)) decisionOptionDrafts.delete(id);
+  for (const id of decisionNoteDrafts.keys()) if (!known.has(id)) decisionNoteDrafts.delete(id);
   for (const id of decisionDestDrafts.keys()) if (!known.has(id)) decisionDestDrafts.delete(id);
   const done = t.status === 'done';
   const baseEditable = !t.merged_into && !t.archived_at;
@@ -8085,10 +8095,14 @@ function decisionsSection(t){
   const rows = decisions.map(d => {
     const open = ['pending', 'needs_evidence', 'deferred'].includes(d.status);
     const options = d.options || [];
-    const selected = options.find(o => o.id === d.selected_option_id);
+    const selectedCustom = d.selected_option_id === CUSTOM_DECISION_ID;
+    const selected = selectedCustom ? { id: CUSTOM_DECISION_ID, label: '其他（自行说明）' }
+      : options.find(o => o.id === d.selected_option_id);
     const draftId = decisionOptionDrafts.get(d.id);
     const chosenId = selected ? selected.id
-      : open && options.some(o => o.id === draftId) ? draftId : '';
+      : open && (draftId === CUSTOM_DECISION_ID || options.some(o => o.id === draftId)) ? draftId : '';
+    const noteDraft = open ? (decisionNoteDrafts.has(d.id) ? decisionNoteDrafts.get(d.id) : '') : '';
+    const canConfirm = !!chosenId && (chosenId !== CUSTOM_DECISION_ID || !!noteDraft.trim());
     const impacts = options.filter(o => o.impact)
       .map(o => '<li>' + esc(o.label) + ' · ' + esc(o.impact) + '</li>').join('');
     const h = d.handoff || null;
@@ -8110,16 +8124,26 @@ function decisionsSection(t){
         + (done ? ' disabled' : '') + '>' + destOpts + '</select>'
       : '';
     const showChoices = open && baseEditable && !done;
+    const allChoices = options.concat([{
+      id: CUSTOM_DECISION_ID,
+      label: '其他（自行说明）',
+      impact: '以上选项都不符合时，在下方写明你的决定'
+    }]);
     const choices = showChoices
       ? '<div class="dec-choices" role="radiogroup" aria-label="' + esc('选择决定：' + d.question) + '">'
-        + options.map(o => '<label class="chk dec-choice">'
+        + allChoices.map(o => '<label class="chk dec-choice">'
           + '<input type="radio" name="dec-' + esc(d.id) + '" value="' + esc(o.id) + '"'
           + (o.id === chosenId ? ' checked' : '') + (done ? ' disabled' : '') + '>'
           + '<span class="box" aria-hidden="true"></span>'
           + '<span class="dec-choice-main"><span class="dec-choice-label">' + esc(o.label) + '</span>'
-          + (o.impact ? '<span class="dec-choice-impact">影响 · ' + esc(o.impact) + '</span>' : '')
+          + (o.impact ? '<span class="dec-choice-impact">'
+            + (o.id === CUSTOM_DECISION_ID ? esc(o.impact) : '影响 · ' + esc(o.impact)) + '</span>' : '')
           + '</span></label>').join('')
         + '</div>'
+        + '<textarea class="dec-note" rows="2" maxlength="4000" data-decision-note="' + esc(d.id)
+        + '" aria-label="' + esc('补充说明：' + d.question) + '" placeholder="'
+        + esc(chosenId === CUSTOM_DECISION_ID ? '请填写你的决定或口径说明（必填）' : '补充说明（可选，例如例外条件或后续要求）')
+        + '">' + esc(noteDraft) + '</textarea>'
       : '';
     const turn = [target?.running, target?.last_turn].find(turn => turn && turn.id === h?.turn_id);
     let turnStatus = turn?.status;
@@ -8135,7 +8159,8 @@ function decisionsSection(t){
       + '<div class="dec-q">' + esc(d.question) + '</div>'
       + (batch ? '' : '<div class="dec-meta">' + esc(DECISION_LABEL[d.status] || d.status) + ' · 共识 v' + d.context_version
       + (selected ? ' · 已选 ' + esc(selected.label) : '') + '</div>')
-      + (d.status === 'cancelled' && d.decision_note ? '<p>' + esc(d.decision_note) + '</p>' : '')
+      + ((d.status === 'cancelled' || d.status === 'resolved') && d.decision_note
+        ? '<p class="dec-note-saved">' + (d.status === 'resolved' ? '说明：' : '') + esc(d.decision_note) + '</p>' : '')
       + (d.recommendation ? '<p>' + esc(d.recommendation) + '</p>' : '')
       + (!showChoices && impacts ? '<ul class="ver-list">' + impacts + '</ul>' : '')
       + (batch ? '' : target ? '<div class="dec-meta">续办对象 · ' + esc(sessionLabel(target)) + '</div>'
@@ -8151,8 +8176,8 @@ function decisionsSection(t){
       + (done && open ? '<div class="dec-meta">任务已完成，无法续办</div>' : '')
       + choices
       + (batch ? '' : showChoices ? '<div class="dec-act">' + dest
-        + '<button class="mini-btn' + (chosenId && !done ? ' primary' : '') + '" data-decision-resolve="'
-        + esc(d.id) + '"' + (!chosenId || done ? ' disabled' : '') + '>'
+        + '<button class="mini-btn' + (canConfirm && !done ? ' primary' : '') + '" data-decision-resolve="'
+        + esc(d.id) + '"' + (!canConfirm || done ? ' disabled' : '') + '>'
         + esc(decisionResolveLabel(d, destValue)) + '</button>'
         + (d.status === 'pending'
           ? '<button class="mini-btn" data-decision-action="needs_evidence" data-id="' + esc(d.id) + '">需要补证</button>'
@@ -8164,9 +8189,10 @@ function decisionsSection(t){
       + '</div>';
   }).join('');
   if (batch) return {key:'decisions', title:'确认方案口径 · ' + pending.length + ' 项',
-    body:'<p class="dr-consensus-body">全部选定后一起写入需求共识。保存后请重新送审，不会自动开发。</p>'
+    body:'<p class="dr-consensus-body">选定后写入共识。' + (t.autopilot === false ? '此任务已关闭自动接力。' : '可自动修订并复核，开发前仍需你确认。') + '</p>'
       + '<div class="dec-list dec-batch">' + rows + '</div><button class="mini-btn primary" data-plan-choices="'
-      + esc(review.id) + '">确认并写入共识</button>'};
+      + esc(review.id) + '">确认并写入共识</button>'
+      + (t.autopilot === false ? '' : '<button class="mini-btn" data-plan-save-only>只保存，稍后复核</button>')};
   return { key: 'decisions', title: selectedId ? '决定与续办' : '决策记录 ' + drDecisions.length,
     body: '<div class="dec-list">' + rows + '</div>' };
 }
@@ -9236,46 +9262,89 @@ function drRenderDetail(t){
     });
   });
 
-  // 平铺单选：只有用户主动选中才启用确认；重绘后从草稿恢复。
+  // 平铺单选与补充说明：选预设项可附补充说明，选「其他」须填说明后才启用确认；重绘后从草稿恢复。
+  const decisionRowAnswer = (row) => {
+    const chosen = row?.querySelector('.dec-choice input[type=radio]:checked');
+    const noteEl = row?.querySelector('[data-decision-note]');
+    const optionId = chosen?.value || '';
+    const note = String(noteEl?.value || '').trim();
+    const ready = !!optionId && (optionId !== CUSTOM_DECISION_ID || !!note);
+    return { optionId, note, ready, noteEl };
+  };
+  const syncDecisionRow = (row) => {
+    if (!row) return;
+    const { optionId, ready, noteEl } = decisionRowAnswer(row);
+    if (noteEl) {
+      noteEl.placeholder = optionId === CUSTOM_DECISION_ID
+        ? '请填写你的决定或口径说明（必填）'
+        : '补充说明（可选，例如例外条件或后续要求）';
+    }
+    const btn = row.querySelector('[data-decision-resolve]');
+    if (btn && row.dataset.decisionDone !== '1') {
+      btn.disabled = !ready;
+      btn.classList.toggle('primary', ready);
+    }
+  };
   host.querySelectorAll('.dec-choice input[type=radio]').forEach(input => {
     input.addEventListener('change', () => {
       const row = input.closest('.dec-row');
       const id = row?.dataset.decisionId;
       if (!id || !input.checked) return;
       decisionOptionDrafts.set(id, input.value);
-      const btn = row.querySelector('[data-decision-resolve]');
-      if (btn && row.dataset.decisionDone !== '1') {
-        btn.disabled = false;
-        btn.classList.add('primary');
-      }
+      syncDecisionRow(row);
+      if (input.value === CUSTOM_DECISION_ID) row.querySelector('[data-decision-note]')?.focus();
+    });
+  });
+  host.querySelectorAll('[data-decision-note]').forEach(noteEl => {
+    noteEl.addEventListener('input', () => {
+      const row = noteEl.closest('.dec-row');
+      const id = row?.dataset.decisionId;
+      if (!id) return;
+      if (noteEl.value) decisionNoteDrafts.set(id, noteEl.value);
+      else decisionNoteDrafts.delete(id);
+      syncDecisionRow(row);
     });
   });
 
   const saveChoices = host.querySelector('[data-plan-choices]');
   if (saveChoices) {
     const id = drTaskId;
-    const rows = [...host.querySelectorAll('.dec-row[data-decision-id]')];
+    const saveOnly = host.querySelector('[data-plan-save-only]');
+    const rows = [...host.querySelectorAll('.dec-batch .dec-row[data-decision-id]')];
     const update = () => {
-      const n = rows.filter(row => row.querySelector('input:checked')).length;
+      const n = rows.filter(row => decisionRowAnswer(row).ready).length;
       saveChoices.disabled = n !== rows.length || !n;
-      saveChoices.textContent = '确认并写入共识 · ' + n + '/' + rows.length;
+      if (saveOnly) saveOnly.disabled = saveChoices.disabled;
+      saveChoices.textContent = (saveOnly ? '确认并自动修订复核 · ' : '确认并写入共识 · ') + n + '/' + rows.length;
     };
-    rows.forEach(row => row.addEventListener('change', update));
+    rows.forEach(row => {
+      row.addEventListener('change', update);
+      row.addEventListener('input', update);
+    });
     update();
-    saveChoices.addEventListener('click', async () => {
+    const submitChoices = async resume => {
       if (drBusy || id !== drTaskId) return;
-      const answers = rows.map(row => ({id:row.dataset.decisionId, optionId:row.querySelector('input:checked')?.value}));
+      const answers = rows.map(row => {
+        const { optionId, note } = decisionRowAnswer(row);
+        return { id: row.dataset.decisionId, optionId, ...(note ? { note } : {}) };
+      });
       drBusy = saveChoices.disabled = true;
       try {
-        await api('POST', '/api/tasks/' + encodeURIComponent(id) + '/plan-choices',
-          {reviewId:saveChoices.dataset.planChoices, answers});
-        answers.forEach(answer => decisionOptionDrafts.delete(answer.id));
+        if (saveOnly) saveOnly.disabled = true;
+        const result = await api('POST', '/api/tasks/' + encodeURIComponent(id) + '/plan-choices',
+          {reviewId:saveChoices.dataset.planChoices, answers, resume});
+        answers.forEach(answer => {
+          decisionOptionDrafts.delete(answer.id);
+          decisionNoteDrafts.delete(answer.id);
+        });
         if (id === drTaskId) { drShow('req'); await drLoad(); }
         await syncAfterDecision();
-        toast('已写入共识，请重新送审');
+        toast(result.queued ? '决定已保存，正在修订方案并复核' : '决定已保存，' + (result.reason || '可稍后复核'));
       } catch (err) { update(); toast(err.message); }
       finally { drBusy = false; }
-    });
+    };
+    saveChoices.addEventListener('click', () => submitChoices(!!saveOnly));
+    saveOnly?.addEventListener('click', () => submitChoices(false));
   }
 
   // 去向改变时，确认按钮同步写清会投到哪里。
@@ -9298,9 +9367,10 @@ function drRenderDetail(t){
       const id = decResolve.dataset.decisionResolve;
       const d = drDecisions.find(x => x.id === id);
       const row = decResolve.closest('.dec-row');
-      const chosen = row?.querySelector('.dec-choice input[type=radio]:checked');
+      const { optionId, note, ready } = decisionRowAnswer(row);
       const destSel = row?.querySelector('.dec-dest');
-      if (!d || !chosen) { toast('先选择一个选项'); return; }
+      if (!d || !optionId) { toast('先选择一个选项'); return; }
+      if (!ready) { toast('选择「其他」时请先填写补充说明'); row?.querySelector('[data-decision-note]')?.focus(); return; }
       if (drTask?.status === 'done') { toast('任务已完成，无法续办'); return; }
       decResolve.disabled = true;
       try {
@@ -9321,9 +9391,10 @@ function drRenderDetail(t){
           }
         }
         const r = await api('POST', '/api/decisions/' + encodeURIComponent(id) + '/resolve', {
-          optionId: chosen.value, ...(targetSessionId ? { targetSessionId } : {})
+          optionId, ...(note ? { note } : {}), ...(targetSessionId ? { targetSessionId } : {})
         });
         decisionOptionDrafts.delete(id);
+        decisionNoteDrafts.delete(id);
         decisionDestDrafts.delete(id);
         toast(r.queued ? '已确认，正在投递'
           : targetSessionId ? '决策已确认并记录' : '决策已确认，写入需求共识');
@@ -9348,7 +9419,7 @@ function drRenderDetail(t){
       btn.textContent = '重试中…';
       try {
         const r = await api('POST', '/api/decisions/' + encodeURIComponent(id) + '/resolve', {
-          optionId: d.selected_option_id, targetSessionId: d.target_session_id
+          optionId: d.selected_option_id, ...(d.decision_note ? { note: d.decision_note } : {}), targetSessionId: d.target_session_id
         });
         toast(r.queued ? '已重新发送到原 Session' : (r.handoff ? '续办状态：' + r.handoff.status : '决策已确认'));
         await drLoad();
@@ -9371,7 +9442,10 @@ function drRenderDetail(t){
         await api('POST', '/api/decisions/' + encodeURIComponent(id) + '/transition',
           { action });
         decisionDestDrafts.delete(id);
-        if (['cancel', 'supersede'].includes(action)) decisionOptionDrafts.delete(id);
+        if (['cancel', 'supersede'].includes(action)) {
+          decisionOptionDrafts.delete(id);
+          decisionNoteDrafts.delete(id);
+        }
         await drLoad();
         await syncAfterDecision();
         toast('决策状态已更新');

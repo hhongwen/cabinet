@@ -284,7 +284,7 @@ export function buildMaterialPreview(input = {}) {
   if (task.payload?.text && task.brief) lines.push('\n原始需求：\n' + clip(task.payload.text, 4000));
   if (context?.body) {
     lines.push('\n## 当前共识 v' + context.version + '（' + (context.source || 'manual') + '）',
-      clip(context.body, 8000));
+      input.planText && context.structured?.plan_rules?.length ? context.body : clip(context.body, 8000));
   }
   if (verification) {
     lines.push('\n## 仓库查证（当前有效）');
@@ -359,13 +359,16 @@ export function buildMaterialPreview(input = {}) {
   return { role, body, refs, hash: refsHash(body, refs) };
 }
 
+export const CUSTOM_DECISION_OPTION_ID = '__custom__';
+
 /**
  * 1C-2：决策确认后交给原 Session 的固定材料。
  */
 export function buildDecisionMaterial(input = {}) {
   const task = input.task || {};
   const dec = input.decision || {};
-  const chosen = (dec.options || []).find((x) => x.id === dec.selected_option_id);
+  const isCustom = dec.selected_option_id === CUSTOM_DECISION_OPTION_ID;
+  const chosen = isCustom ? null : (dec.options || []).find((x) => x.id === dec.selected_option_id);
   const lines = [
     '# 已确认决策：' + String(task.title || ''),
     '',
@@ -373,7 +376,7 @@ export function buildDecisionMaterial(input = {}) {
     String(dec.question || ''),
     '',
     '## 已选方案',
-    chosen ? chosen.label : String(dec.selected_option_id || ''),
+    isCustom ? '其他（自行说明）' : (chosen ? chosen.label : String(dec.selected_option_id || '')),
     chosen?.impact ? '影响：' + chosen.impact : '',
     '',
     '## 选择依据',

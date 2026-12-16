@@ -1332,14 +1332,25 @@ export function createHandler(core, opts = {}) {
         const batch = p.match(/^\/api\/tasks\/([^/]+)\/plan-choices$/);
         if (batch && req.method === 'POST') {
           const id = decodeURIComponent(batch[1]);
-          const {reviewId, answers} = await readBody(req);
+          const {reviewId, answers, resume} = await readBody(req);
           const review = autopilot?.planReview(id);
           if (!review || review.stale || review.id !== reviewId) {
             return json(res, 409, {error:'审阅依据已变化，请重新送审'});
           }
           try {
+            if (autopilot.busy(id)) throw new Error('任务正在执行，请稍后再确认');
             const context = core.confirmPlanChoices(id, reviewId, answers);
-            return json(res, 200, {version:context.version});
+            // 保存已经提交。接力准备失败要明确告诉用户答案已保存，不能诱导重复提交。
+            if (resume === true && core.getTask(id).autopilot !== false) {
+              try {
+                autopilot.reviewPlan(id, {planTurnId:review.plan_turn_id, strongReview:review.strong_review,
+                  defaultReviewEffort:review.default_review_effort, resumeReviewId:reviewId});
+                return json(res, 202, {version:context.version, queued:true});
+              } catch (e) {
+                return json(res, 200, {version:context.version, queued:false, reason:e.message});
+              }
+            }
+            return json(res, 200, {version:context.version, queued:false});
           } catch (e) {
             return json(res, 409, {error:e.message});
           }

@@ -1,3 +1,5 @@
+import { routeReview } from './plan-rules.mjs';
+import { planInputs } from './plan-material.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -446,13 +448,12 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
 
   function planReviewMaterial(task, planTurn, reviewer, previousReview = null) {
     const skill = skillText(reviewer.skill || 'design-review', '');
+    const context = core.getTaskContext(task.id);
+    const rules = context?.structured?.plan_rules || [];
     const preview = buildMaterialPreview({
-      task, role: 'review',
-      context: core.getTaskContext(task.id),
-      verification: currentVerification(task).valid || null,
-      lastTurn: null,
+      ...planInputs({task, context, rules, previousReview, verification:currentVerification(task).valid || null}),
+      role:'review', lastTurn:null,
       planText: planTurn.result_text || planTurn.summary || '',
-      previousReview,
       skill: { name: skill.name, text: skill.text, fallback: skill.fallback }
     });
     return { ...preview, skill, skill_fallback: skill.fallback };
@@ -476,7 +477,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
   async function sendReview(job, task, sourceSession, reviewer, { key, preview }) {
     const target = reviewerSession(task, projectFor(task), sourceSession, reviewer);
     const decisionInstruction = reviewer.slotRole.startsWith('design_review')
-      ? '\n请逐项核对方案中明确留给业务方的未决问题。尚未确认的每项取舍分别写入 need_decision，给出具体备选项；方案建议不等于已确认的共识。'
+      ? '\n已确认口径优先，旧方案或查证与它冲突时写入 must_fix，禁止换个问法重问。代码事实、权限实现、字段是否存在由你查证，技术缺陷与待验证项归 must_fix（如必须以问题表达，以 [技术] 或 [查证] 标记），需实测的列入验收计划。仅新增且确需用户决定的业务取舍集中写入 need_decision。已有口径确因新证据必须改变时，question 使用 [变更:决策ID] 前缀，impact 写明新证据和影响。增量复核只检查变更、上轮必改及其影响，不重开无关事项。'
       : '';
     const body = preview.body + decisionInstruction + '\n\n' + REVIEW_OUTPUT;
     let schemaPath = '';
@@ -529,16 +530,20 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
   }
 
   async function sendPlanRework(job, task, planSession, planTurn, review, round, reviewTurnId = '') {
-    const body = '设计审阅要求修订方案（第 ' + (round + 1) + ' 轮）：\n\n'
-      + findingsText(review) + '\n\n请只修订方案，不要修改代码；修订后等待再次审阅。';
+    const context = core.getTaskContext(task.id);
+    const body = ['设计审阅要求修订方案（第 ' + (round + 1) + ' 轮）：',
+      '按当前共识消解旧文冲突，移除已回答的问题，逐项修复技术缺陷并同步更新验收标准。只返回完整新版方案，不改代码，不启动开发。',
+      '## 当前共识', context?.body || task.brief || task.payload?.text || task.title,
+      '## 上轮必改项', findingsText({...review, summary:''}) || '按新确认口径修订',
+      '## 待修订原文', planTurn.result_text || planTurn.summary].join('\n');
     const delivered = await deliverHandoff(job, {
       taskId: task.id, role: 'plan', targetSession: planSession, body,
-      key: 'autopilot-plan-rework:' + planTurn.id + ':r' + (round + 1),
+      key: 'autopilot-plan-rework:' + planTurn.id + ':v' + (context?.version || 0) + ':r' + (round + 1) + ':' + reviewTurnId,
       refs: {
         slot: 'plan', plan_turn_id: planTurn.id, review_turn_id: reviewTurnId || null,
         round: round + 1
       },
-      options: { raw: true, reworkReason: '方案退回' },
+      options: { raw: true, readOnly:true, reworkReason: '方案退回' },
       claimMessage: '方案修订材料已发送，待核对该会话',
       failureMessage: '方案修订未完成'
     });
@@ -575,7 +580,8 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
       if (existing) { out.push(existing); continue; }
       out.push(core.createDecision({
         taskId, question, options: ensureDecisionOptions(item.options),
-        evidence, recommendation: item.impact || '', targetSessionId,
+        evidence: item.rule_key ? {...evidence, rule_key:item.rule_key} : evidence,
+        recommendation: item.impact || '', targetSessionId,
         requirementHash: hash(task, projectFor(task))
       }));
     }
@@ -649,6 +655,21 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     if (core.listSessions(id).some(session => core.openTurn(session.id))) {
       throw new Error('任务已有会话正在执行');
     }
+    const previous = planReview(id);
+    const context = core.getTaskContext(id);
+    const confirmed = previous?.state === 'needs_decision' && context?.source === 'plan-review:' + previous.id
+      && context.version === previous.context_version + 1;
+    const retryRevision = previous?.state === 'blocked' && previous.revised_from === previous.plan_turn_id
+      && !previous.stale && previous.review;
+    const resume = (confirmed || retryRevision) && previous.requirement_hash === hash(task,project)
+      && !task.open_decision_count;
+    if (input.resumeReviewId && (!confirmed || !resume || previous.id !== input.resumeReviewId
+        || previous.requirement_hash !== hash(task, project) || task.autopilot === false)) {
+      throw new Error('自动修订条件已变化，请核对最新方案');
+    }
+    if (previous?.state === 'needs_decision' && task.open_decision_count && !previous.stale) {
+      throw new Error('请先处理当前审阅决定');
+    }
     let picked = null;
     if (input.planTurnId) {
       const turn = core.getTurn(input.planTurnId);
@@ -660,7 +681,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
           || leadSession.task_id !== id || leadSession.role !== 'plan') {
           throw new Error('请选择本任务已完成的规划');
         }
-        if (Number(synthesis.context_version || 0)
+        if (!(resume && previous.plan_turn_id === turn.id) && Number(synthesis.context_version || 0)
           !== Number(core.getTaskContext(id)?.version || 0)) {
           throw new Error('方案合成基于旧共识，请重新盲写或审阅');
         }
@@ -676,6 +697,9 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
       picked = latestPlanTurn(id);
     }
     if (!picked) throw new Error('还没有已完成的规划，先让规划会话出方案');
+    const revise = resume && previous.plan_turn_id === picked.turn.id;
+    if (input.resumeReviewId && (!revise || (!synthesisForTurn(id, picked.turn.id)
+        && latestPlanTurn(id)?.turn.id !== picked.turn.id))) throw new Error('规划已更新，请核对新版本');
     const primary = reviewerFor(task, project, picked.session, 'design_review', { required: true });
     const strong = input.strongReview
       ? reviewerFor(task, project, picked.session, 'design_review_strong', { required: true })
@@ -693,24 +717,34 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
       .filter(item => String(item.meta?.plan_turn_id) === String(picked.turn.id)).length;
     const jobDone = begin(id, async job => {
       job.chain = true;
-      const contextVersion = core.getTaskContext(id)?.version || 0;
+      const contextVersion = context?.version || 0;
       const requirementVersion = hash(task, project);
       let planTurn = picked.turn;
       let round = 0;
       let reviewer = primary;
       let strongUsed = false;
-      let lastReview = null;
+      let lastReview = previous?.review && previous.requirement_hash === requirementVersion && (revise || previous.plan_turn_id !== picked.turn.id
+        || previous.state === 'changes_requested') ? previous.review : null;
       let lastReviewTurn = null;
       let state = 'blocked';
       let note = '';
       let skillFallback = false;
       const history = [];
+      const checkBasis = () => {
+        const current = checkJob(id, job, {chain:true});
+        if ((core.getTaskContext(id)?.version || 0) !== contextVersion
+            || hash(current, projectFor(current)) !== requirementVersion) throw new Error('需求共识已变化，请重新发起方案审阅');
+        return current;
+      };
       try {
+        if (revise) {
+          const current = checkBasis();
+          setJobLive(id, job, 'planning', '正在把已确认口径和必改项写入新版方案');
+          planTurn = await sendPlanRework(job, current, picked.session, planTurn, lastReview, 0, previous.review_turn_id || previous.id);
+          // 用户明确请求的修订不占用后续自动打回次数。
+        }
         while (true) {
-          const current = checkJob(id, job, { chain: true });
-          if ((core.getTaskContext(id)?.version || 0) !== contextVersion) {
-            throw new Error('需求共识已变化，请重新发起方案审阅');
-          }
+          const current = checkBasis();
           const roundText = maxRounds
             ? '第 ' + Math.min(round + 1, maxRounds) + '/' + maxRounds + ' 轮'
             : '未开启自动打回';
@@ -723,10 +757,8 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
               + ':r' + round + ':' + reviewer.slotRole,
             preview
           });
-          if ((core.getTaskContext(id)?.version || 0) !== contextVersion) {
-            throw new Error('需求共识已变化，请重新发起方案审阅');
-          }
-          lastReview = sent.review;
+          checkBasis();
+          lastReview = routeReview(sent.review, context?.structured?.plan_rules || []);
           lastReviewTurn = sent.turn;
           history.push({
             round: round + 1, stage: 'plan_review', slot: reviewer.slotRole,
@@ -785,7 +817,8 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
           reviewer_fallback: reviewer.fallback, reviewer_agent: reviewer.agent,
           reviewer_model: reviewer.model, effort: reviewer.effort, skill: reviewer.skill,
           round: round, rounds: round, max_rounds: maxRounds, review_attempt: attempt,
-          strong_review: !!input.strongReview, history,
+          strong_review: !!input.strongReview, default_review_effort:input.defaultReviewEffort === true, history,
+          previous_review_id:previous?.id || null, revised_from:revise ? picked.turn.id : null,
           review: lastReview, heterogeneous_warning: reviewer.warning || '',
           skill_fallback: skillFallback,
           context_version: contextVersion, requirement_hash: requirementVersion

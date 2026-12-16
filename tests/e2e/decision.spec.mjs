@@ -51,9 +51,10 @@ test('决策卡：平铺选项不默认选中，主动选择后确认并续办',
   const choices = sect.locator('.dec-choice');
   const radios = sect.locator('.dec-choice input[type=radio]');
   const resolve = sect.locator('[data-decision-resolve]');
-  await expect(choices).toHaveCount(2);
+  await expect(choices).toHaveCount(3);
   await expect(radios.nth(0)).not.toBeChecked();
   await expect(radios.nth(1)).not.toBeChecked();
+  await expect(radios.nth(2)).not.toBeChecked();
   await expect(resolve).toBeDisabled();
   await expect(resolve).toHaveText(/确认并投递给 OpenCode · 开发/);
 
@@ -111,7 +112,7 @@ test('决策卡：未绑会话时按钮说明去向，投递给已选会话', as
 
   const sect = await openDecisions(page, task.id);
   const resolve = sect.locator('[data-decision-resolve]');
-  await expect(sect.locator('.dec-choice')).toHaveCount(3);
+  await expect(sect.locator('.dec-choice')).toHaveCount(4);
   await expect(resolve).toBeDisabled();
   await expect(resolve).toHaveText('确认并写入需求共识');
 
@@ -209,4 +210,35 @@ test('决策卡：任务完成后禁止继续续办', async ({ page, request }) 
   const got = await (await request.get('/api/decisions/' + decision.id)).json();
   expect(got.decision.status).toBe('cancelled');
   expect(got.decision.handoff_id).toBeFalsy();
+});
+
+test('决策卡：支持选其他自行填写与预设项补充说明', async ({ page, request }) => {
+  const name = title('p-decision-custom');
+  await request.post('/api/projects', { data: { name } });
+  const task = await (await request.post('/api/tasks', {
+    data: { classify: false, project: name, title: title('自定义决定与补充'), category: '开发' }
+  })).json();
+  const d1 = (await (await request.post('/api/tasks/' + task.id + '/decisions', {
+    data: {
+      question: '所有选项都不适用怎么办？',
+      options: [{ id: 'a', label: '方案甲' }, { id: 'b', label: '方案乙' }]
+    }
+  })).json()).decision;
+
+  const sect = await openDecisions(page, task.id);
+  const resolve = sect.locator('[data-decision-resolve]');
+  const noteInput = sect.locator('[data-decision-note]');
+  await sect.locator('.dec-choice').filter({ hasText: '其他（自行说明）' }).click();
+  await expect(resolve).toBeDisabled();
+  await noteInput.fill('改为走财务确认的新折算口径');
+  await expect(resolve).toBeEnabled();
+  await resolve.click();
+
+  await expect(sect).toContainText('已确认');
+  await expect(sect).toContainText('已选 其他（自行说明）');
+  await expect(sect).toContainText('说明：改为走财务确认的新折算口径');
+
+  const got = await (await request.get('/api/decisions/' + d1.id)).json();
+  expect(got.decision.selected_option_id).toBe('__custom__');
+  expect(got.decision.decision_note).toBe('改为走财务确认的新折算口径');
 });
