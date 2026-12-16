@@ -1,0 +1,604 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Cabinet 工作台</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1024 1024'%3E%3Crect x='28' y='28' width='968' height='968' rx='150' fill='%23D9DEE5'/%3E%3Cg fill='%23111A24'%3E%3Crect x='270' y='154' width='580' height='86'/%3E%3Crect x='142' y='262' width='126' height='518'/%3E%3Crect x='206' y='218' width='64' height='44'/%3E%3Crect x='270' y='196' width='66' height='44'/%3E%3Crect x='268' y='240' width='64' height='72'/%3E%3Crect x='270' y='782' width='550' height='86'/%3E%3Crect x='206' y='738' width='64' height='44'/%3E%3Crect x='270' y='694' width='66' height='44'/%3E%3C/g%3E%3Cg fill='%238E99A8'%3E%3Crect x='460' y='350' width='390' height='72'/%3E%3Crect x='460' y='524' width='390' height='72'/%3E%3Crect x='458' y='702' width='254' height='72'/%3E%3C/g%3E%3Crect x='760' y='690' width='162' height='162' fill='%23FF5A14'/%3E%3C/svg%3E">
+<style>
+/* @INJECT_CSS */
+</style>
+</head>
+<body>
+
+<div class="app" id="app">
+
+  <aside class="sidebar" id="sidebar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 1024 1024" role="img" aria-label="Cabinet">
+          <rect class="lg-bg" x="28" y="28" width="968" height="968" rx="150" fill="#D9DEE5"/>
+          <g class="lg-c" fill="#111A24">
+            <rect x="270" y="154" width="580" height="86"/>
+            <rect x="142" y="262" width="126" height="518"/>
+            <rect x="206" y="218" width="64" height="44"/>
+            <rect x="270" y="196" width="66" height="44"/>
+            <rect x="268" y="240" width="64" height="72"/>
+            <rect x="270" y="782" width="550" height="86"/>
+            <rect x="206" y="738" width="64" height="44"/>
+            <rect x="270" y="694" width="66" height="44"/>
+          </g>
+          <g class="lg-line" fill="#8E99A8">
+            <rect x="460" y="350" width="390" height="72"/>
+            <rect x="460" y="524" width="390" height="72"/>
+            <rect x="458" y="702" width="254" height="72"/>
+          </g>
+          <rect x="760" y="690" width="162" height="162" fill="#FF5A14"/>
+        </svg>
+      </div>
+      <div style="flex:1;min-width:0">
+        <div class="brand-name">Cabinet</div>
+        <div class="brand-sub">个人协作工作台</div>
+      </div>
+    </div>
+
+    <div class="side-scroll">
+    <div class="section-title">任务</div>
+    <div class="menu" id="navMenu">
+      <button type="button" class="nav-link" data-view="home" aria-label="工作台" title="工作台">
+        <span class="name"><svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M3 10 12 3l9 7v11h-6v-7H9v7H3Z"/></svg>
+          <span class="ico-text">工作台</span></span>
+      </button>
+      <div class="nav-link" data-filter="all">
+        <span class="name">
+          <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+          <span class="ico-text">全部任务</span>
+        </span>
+        <span class="cnt" id="cntAll">0</span>
+      </div>
+      <!-- 流水线第一道关卡。永远显示（0 也显示）：它的存在本身提醒「还有东西没澄清」 -->
+      <div class="nav-link nav-link--draft" data-view="clarify" title="需求还不够开工的任务，先在这里澄清">
+        <span class="name">
+          <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 1 0 18 9 9 0 0 1 0-18z"/><path d="M9.6 9.4a2.5 2.5 0 1 1 3.4 2.3c-.7.3-1 .9-1 1.6v.4"/><path d="M12 17.2h.01"/></svg>
+          <span class="ico-text">待澄清</span>
+        </span>
+        <span class="cnt" id="cntDraft">0</span>
+      </div>
+      <div class="nav-link" id="navDecisions" role="button" tabindex="0" title="跨任务聚合的待决定事项">
+        <span class="name">
+          <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M12 3l9 16H3z"/><path d="M12 9v4"/><path d="M12 16h.01"/></svg>
+          <span class="ico-text">待决定</span>
+        </span>
+        <span class="cnt" id="cntDecisions">—</span>
+      </div>
+      <div class="nav-link" data-filter="todo">
+        <span class="name">
+          <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+          <span class="ico-text">未开始</span>
+        </span>
+        <span class="cnt" id="cntTodo">0</span>
+      </div>
+      <div class="nav-link" data-filter="doing">
+        <span class="name">
+          <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M2 12h4l3-7 5 14 3-7h5"/></svg>
+          <span class="ico-text">进行中</span>
+        </span>
+        <span class="cnt" id="cntDoing">0</span>
+      </div>
+      <div class="nav-link" data-filter="done">
+        <span class="name">
+          <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5"/></svg>
+          <span class="ico-text">已完成</span>
+        </span>
+        <span class="cnt" id="cntDone">0</span>
+      </div>
+      <button type="button" class="nav-link" id="cntArch" aria-label="已归档任务" aria-pressed="false" title="已归档任务">
+        <span class="name">
+          <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h16v12H4zM3 4h18v4H3zM10 12h4"/></svg>
+          <span class="ico-text">已归档</span>
+        </span>
+        <span class="cnt" id="cntArchNum">0</span>
+      </button>
+    </div>
+
+    <!-- 项目区的标题右侧常驻一个「+」：新建入口不能只藏在设置弹窗里。
+         它指向已有的 openProjectEditor(null)，不新开一套流程。 -->
+    <div class="section-head">
+      <div class="section-title" style="margin-top:10px">项目</div>
+      <button type="button" class="side-add" id="sideNewProj" title="新建项目" aria-label="新建项目">+</button>
+    </div>
+    <div class="menu" id="navProjects"></div>
+    </div><!-- /.side-scroll -->
+
+    <div class="sidebar-bottom">
+      <div class="sysbar">
+        <span class="sys-online" id="sysState">READY</span>
+        <span class="sys-sum" id="sysSum">收件箱就绪</span>
+        <button class="icon-btn side-gear" id="settingsBtn" title="设置" aria-label="设置">
+          <!-- 8 齿齿轮。之前这里是「圆 + 八根等长射线」，那是亮度/太阳的画法，
+               在 13px 下看着就是一盏小灯（UI-5）。齿高 1.9px 是 13px 下还能
+               分辨齿形的下限，再矮就糊成一圈。 -->
+          <svg fill="none" stroke="currentColor" viewBox="0 0 24 24" stroke-linejoin="round"><path d="M10.62 5.24L10.46 1.71L13.54 1.71L13.38 5.24L14.64 5.63L15.81 6.25L18.19 3.64L20.36 5.81L17.75 8.19L18.37 9.36L18.76 10.62L22.29 10.46L22.29 13.54L18.76 13.38L18.37 14.64L17.75 15.81L20.36 18.19L18.19 20.36L15.81 17.75L14.64 18.37L13.38 18.76L13.54 22.29L10.46 22.29L10.62 18.76L9.36 18.37L8.19 17.75L5.81 20.36L3.64 18.19L6.25 15.81L5.63 14.64L5.24 13.38L1.71 13.54L1.71 10.46L5.24 10.62L5.63 9.36L6.25 8.19L3.64 5.81L5.81 3.64L8.19 6.25L9.36 5.63Z"/><circle cx="12" cy="12" r="3.4"/></svg>
+        </button>
+      </div>
+    </div>
+    <!-- 只显示版本号：任务条数在导航行上已经有了，存储类型是实现细节，
+         两样都不该占用户一眼就能看到的位置（版本号倒是排查问题的第一个线索） -->
+    <div class="sidebar-foot" id="sideFoot">
+      <div id="sideFootPath">v—</div>
+    </div>
+  </aside>
+
+  <main class="main">
+
+    <div class="topbar">
+      <button class="rail-toggle" id="sideToggle" title="收起侧栏" aria-label="收起侧栏">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"
+             stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="4" width="18" height="16" rx="3"/>
+          <path d="M9 4v16"/>
+        </svg>
+      </button>
+      <div class="breadcrumb">
+        Cabinet <span>/</span> <b id="crumbView">工作台</b>
+      </div>
+      <div class="top-actions">
+        <span class="signal"><span id="signalText">正在同步</span></span>
+      </div>
+    </div>
+
+    <div class="board-area">
+      <section id="workspace" class="workspace" aria-label="工作台" hidden></section>
+      <header class="top">
+        <div class="top-line">
+          <h1>全部任务</h1>
+          <span class="count" id="total"></span>
+          <!-- 视图切换：同一份数据的两种渲染（不是新页面）。筛选/项目/视图
+               两边共用 visibleTasks()，所以切换只是换画法，状态不会对不上。
+               放在标题右侧、筛选条左边 —— 它改的是「这一屏怎么排」，
+               和筛选条改「看哪些」是两件事，位置也该分开。 -->
+          <div class="view-switch" id="viewSwitch" role="group" aria-label="视图切换">
+            <button type="button" class="mini-btn" data-view="board" title="看板视图">看板</button>
+            <button type="button" class="mini-btn" data-view="table" title="表格视图">表格</button>
+          </div>
+          <span class="spacer"></span>
+          <!-- 筛选条挂在标题行右侧：它单独占一行要白扔 47px 纵向空间（UI-4）。
+               < 1100px 时靠 CSS 让它自己换行铺满，标题不受影响。 -->
+          <div class="filters">
+            <span class="filters-ico" aria-hidden="true">
+              <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4"/></svg>
+            </span>
+            <select id="project" class="sel-native"><option value="">全部项目</option></select>
+            <select id="priority" class="sel-native">
+              <option value="">全部优先级</option>
+              <option value="p0">P0 阻塞</option>
+              <option value="p1">P1 紧急</option>
+              <option value="p2">P2 常规</option>
+              <option value="p3">P3 低</option>
+              <option value="p4">P4 待定</option>
+            </select>
+            <select id="category" class="sel-native"><option value="">全部类别</option></select>
+            <button class="flt-reset" id="fltReset" type="button" hidden>清空</button>
+          </div>
+        </div>
+      </header>
+
+      <div class="board-scroll">
+        <div class="board" id="board"></div>
+      </div>
+    </div>
+
+    <div class="dock-stub" id="dockStub">
+      <span>随手记已收起，点这里展开</span>
+    </div>
+
+    <footer class="dock" id="dock">
+      <div class="grow">
+        <textarea id="text" rows="1"
+          aria-label="记录任务" placeholder="写下任务，或粘贴截图"></textarea>
+        <div class="thumbs" id="thumbs"></div>
+        <div class="cap-msg" id="msg"></div>
+      </div>
+      <div class="side">
+        <button class="icon-btn" id="attachBtn" title="添加附件">
+          <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M21 12.5l-8.5 8.5a5.5 5.5 0 0 1-7.8-7.8l8.5-8.5a3.7 3.7 0 0 1 5.2 5.2l-8.5 8.5a1.8 1.8 0 0 1-2.6-2.6l7.8-7.8"/></svg>
+        </button>
+        <button class="go" id="go" disabled>存下</button>
+        <button type="button" class="mini-btn" id="fastGo" hidden disabled>直通开发</button>
+        <button class="icon-btn" id="collapseBtn" title="收起底栏">
+          <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>
+        </button>
+      </div>
+      <input type="file" id="fileInput" multiple hidden>
+    </footer>
+  </main>
+</div>
+
+<dialog id="cfg" aria-labelledby="cfgTitle">
+  <form class="dlg" id="cfgForm" method="dialog">
+    <h2 id="cfgTitle">设置</h2>
+    <div class="cfg-tabs" role="tablist" aria-label="设置分类">
+      <button type="button" class="doc-tab on" role="tab" data-cfg-tab="general" id="cfg-tab-general" aria-controls="cfg-general" aria-selected="true" autofocus>常规与模型</button>
+      <button type="button" class="doc-tab" role="tab" data-cfg-tab="roles" id="cfg-tab-roles" aria-controls="cfg-roles" aria-selected="false" tabindex="-1">角色与 Prompt</button>
+      <button type="button" class="doc-tab" role="tab" data-cfg-tab="feishu" id="cfg-tab-feishu" aria-controls="cfg-feishu" aria-selected="false" tabindex="-1">飞书接入</button>
+      <button type="button" class="doc-tab" role="tab" data-cfg-tab="projects" id="cfg-tab-projects" aria-controls="cfg-projects" aria-selected="false" tabindex="-1">项目管理</button>
+    </div>
+    <div class="dlg-content">
+      <section id="cfg-general" role="tabpanel" aria-labelledby="cfg-tab-general">
+        <div class="field">
+          <label for="c-backend">模型通道</label>
+          <select id="c-backend" class="sel-native" data-sel="field">
+            <option value="auto">自动（magpie → cli）</option>
+            <option value="magpie">magpie 网关</option>
+            <option value="opencode">opencode CLI</option>
+            <option value="codex">codex CLI</option>
+          </select>
+          <div class="hint" id="backendHint"></div>
+        </div>
+
+        <div class="field">
+          <label for="c-model">模型</label>
+          <div class="combo" id="modelCombo">
+            <input id="c-model" placeholder="auto/deepseek-v4.1-flash" autocomplete="off" spellcheck="false"
+                   role="combobox" aria-expanded="false" aria-controls="modelMenu">
+            <button type="button" class="combo-toggle" id="modelToggle" aria-label="展开模型清单">
+              <svg viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2.6 4.6L6 8l3.4-3.4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+            <div class="sel-menu" role="listbox" id="modelMenu"></div>
+          </div>
+          <div class="hint" id="modelHint"></div>
+        </div>
+
+        <div class="field">
+          <label class="chk">
+            <input type="checkbox" id="c-classify">
+            <span class="box" aria-hidden="true"></span>
+            <span class="chk-text">收下时自动判断类型和优先级</span>
+          </label>
+        </div>
+        <div class="field">
+          <label for="c-rework-rounds">自动互搏轮数（0–3）</label>
+          <select id="c-rework-rounds" class="sel-native" data-sel="field">
+            <option value="0">0 · 关闭自动打回</option>
+            <option value="1">1 轮</option>
+            <option value="2">2 轮（默认）</option>
+            <option value="3">3 轮</option>
+          </select>
+          <div class="hint">方案审阅与开发/实现审阅默认最多自动往返 2 轮；0 = 只由人点击退回。</div>
+        </div>
+
+        <div class="cfg-card">
+          <h3>Agent 能力登记（只读诊断）</h3>
+          <div id="c-capabilities" class="cap-list"></div>
+        </div>
+      </section>
+      <section id="cfg-roles" role="tabpanel" aria-labelledby="cfg-tab-roles" hidden>
+        <div class="field">
+          <h3>角色默认模型</h3>
+          <p class="hint">优先级：本次启动手选 &gt; 项目默认 &gt; 这里 &gt; CLI 默认。留空即不指定。</p>
+          <div id="roleDefaults">
+            <h3>核心角色</h3>
+            <div id="cfg-role-core"></div>
+            <details class="cfg-role-more">
+              <summary></summary>
+              <div id="cfg-role-advanced"></div>
+            </details>
+          </div>
+        </div>
+        <div class="field cfg-card">
+          <h3>角色 Prompt（版本化）</h3>
+          <p class="hint">独立保存为新版本，无需点击底部保存。</p>
+          <label for="c-role">角色</label>
+          <select id="c-role" class="sel-native" data-sel="field"></select>
+          <textarea id="c-role-prompt" aria-label="角色职责说明" rows="4" placeholder="角色职责、输入、交付和禁止事项"></textarea>
+          <div class="row-inline"><button type="button" class="mini" id="c-role-save">保存新版本</button>
+            <span class="hint" id="c-role-hint"></span></div>
+        </div>
+      </section>
+
+      <section id="cfg-feishu" role="tabpanel" aria-labelledby="cfg-tab-feishu" hidden>
+        <div class="field">
+          <label class="chk">
+            <input type="checkbox" id="f-enabled">
+            <span class="box" aria-hidden="true"></span>
+            <span class="chk-text">启用飞书机器人</span>
+          </label>
+          <div class="hint" id="f-status" role="status"></div>
+        </div>
+        <div class="field">
+          <label for="f-app-id">App ID</label>
+          <input id="f-app-id" autocomplete="off" spellcheck="false">
+        </div>
+        <div class="field">
+          <label for="f-app-secret">App Secret</label>
+          <input id="f-app-secret" type="password" autocomplete="new-password">
+        </div>
+        <div class="field">
+          <label for="f-domain">服务域名</label>
+          <select id="f-domain" class="sel-native" data-sel="field">
+            <option value="feishu">飞书</option>
+            <option value="lark">Lark</option>
+          </select>
+          <div class="row-inline">
+            <button type="button" id="f-test">测试连接</button>
+            <span class="hint" id="f-test-result" role="status"></span>
+          </div>
+        </div>
+        <details class="field">
+          <summary>开放平台权限清单</summary>
+          <ol class="hint">
+            <li>创建企业自建应用，启用机器人，复制 App ID 和 App Secret。</li>
+            <li>申请应用权限 <code>im:message</code>、<code>im:message:send_as_bot</code>、
+              <code>im:message.p2p_msg:readonly</code>、<code>im:message.group_at_msg:readonly</code>、
+              <code>im:resource</code>、<code>im:chat:readonly</code>。可选 <code>im:message.group_msg</code> 用于被 @ 时读取新增群历史，未开通仍可正常对话。</li>
+            <li>可选 <code>im:chat.members:read</code>，用于读取群成员名单、识别发言人和 @ 群成员。</li>
+            <li>事件订阅选择长连接，加入 <code>im.message.receive_v1</code>。回调配置也选长连接，加入 <code>card.action.trigger</code>。</li>
+            <li>发布应用版本，把机器人加入要绑定的群。</li>
+          </ol>
+        </details>
+        <div class="field">
+          <label class="chk">
+            <input type="checkbox" id="f-dm">
+            <span class="box" aria-hidden="true"></span>
+            <span class="chk-text">接收私聊消息</span>
+          </label>
+          <label class="chk">
+            <input type="checkbox" id="f-usage-footer">
+            <span class="box" aria-hidden="true"></span>
+            <span class="chk-text">回复末尾显示本条 Token 用量</span>
+          </label>
+        </div>
+        <div class="field">
+          <label for="f-level">推送级别</label>
+          <select id="f-level" class="sel-native" data-sel="field">
+            <option value="action">仅需人介入</option>
+            <option value="all">全流程</option>
+            <option value="off">关闭</option>
+          </select>
+        </div>
+        <details class="field">
+          <summary>高级选项</summary>
+          <div class="field">
+            <label for="f-owner">主人 open_id</label>
+            <input id="f-owner" autocomplete="off" placeholder="私聊需预先配置主人或白名单">
+          </div>
+          <div class="field">
+            <label for="f-owner-name">负责人姓名</label>
+            <input id="f-owner-name" maxlength="40" autocomplete="off" placeholder="已配置主人时，可留空自动识别">
+          </div>
+          <div class="field">
+            <label for="f-allowed">可操作的 open_id</label>
+            <input id="f-allowed" autocomplete="off" placeholder="多个 ID 用逗号分隔，私聊默认仅主人可用">
+          </div>
+        </details>
+        <div class="field cfg-card">
+          <h3>默认对话</h3>
+          <div id="f-default-chat"></div>
+          <p class="hint">为 OpenCode 设置档位时，请同时选择一个模型。</p>
+        </div>
+        <div class="field cfg-card">
+          <h3>飞书对话用量统计</h3>
+          <div class="row-inline">
+            <div class="hint row-inline" id="f-usage-totals"></div>
+            <button type="button" id="f-usage-refresh">刷新用量</button>
+          </div>
+          <p class="hint" id="f-usage-status" role="status" hidden></p>
+          <div id="f-usage-details" hidden>
+            <details><summary>按会话</summary><ul class="hint" id="f-usage-chat"></ul></details>
+            <details><summary>按模型</summary><ul class="hint" id="f-usage-model"></ul></details>
+            <details><summary>按发言人</summary><ul class="hint" id="f-usage-sender"></ul></details>
+          </div>
+        </div>
+        <div class="field cfg-card">
+          <h3>私聊与群会话</h3>
+          <p class="hint">会话配置按行保存。群内 @机器人 后才会回复。保存应用凭据后可刷新群列表。</p>
+          <button type="button" id="f-refresh">刷新群列表</button>
+          <p class="hint" id="f-chats-status" role="status"></p>
+          <div id="f-chats"></div>
+        </div>
+      </section>
+
+      <section id="cfg-projects" role="tabpanel" aria-labelledby="cfg-tab-projects" hidden>
+        <div class="field">
+          <div class="proj-list" id="projList"></div>
+          <button type="button" class="mini" id="newProjectBtn">+ 新建项目</button>
+        </div>
+      </section>
+    </div>
+    <div class="dlg-foot">
+      <button type="button" id="cfgCancel">取消</button>
+      <button type="submit" class="primary" id="cfgSave" disabled>保存</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="projDlg" aria-labelledby="projTitle">
+  <form class="dlg" id="projForm" method="dialog">
+    <h2 id="projTitle">项目</h2>
+    <div class="dlg-content">
+      <div class="field">
+        <label for="p-name">名称</label>
+        <input id="p-name" placeholder="诺华-数据分析平台" autocomplete="off" required autofocus>
+      </div>
+
+      <div class="field">
+        <label for="p-aliases">别名（逗号分隔，用于自动判断）</label>
+        <input id="p-aliases" placeholder="诺华, novartis, NVRP" autocomplete="off">
+      </div>
+
+      <div class="field">
+        <label for="p-agent">默认 Agent（新会话没指定时用这个）</label>
+        <select id="p-agent" class="sel-native" data-sel="field">
+          <option value="">不指定</option>
+          <option value="opencode">OpenCode</option>
+          <option value="codex">Codex</option>
+        </select>
+      </div>
+
+      <div class="field">
+        <label for="p-model">默认模型（留空 = 用角色默认 / Agent 默认）</label>
+        <div id="p-modelSlot"></div>
+      </div>
+
+      <div class="field">
+        <label for="p-test-command">本地测试命令（选填）</label>
+        <input id="p-test-command" placeholder="npm test" autocomplete="off" maxlength="2000">
+        <div class="hint">从任务发起测试时，Cabinet 在该项目对应的源目录执行这条命令。</div>
+      </div>
+
+      <div class="field">
+        <label>项目查证授权（只读分析，旧项目默认关闭）</label>
+        <label class="chk">
+          <input type="checkbox" id="p-verify">
+          <span class="box" aria-hidden="true"></span>
+          <span class="chk-text">允许对这个项目的源目录发起只读查证</span>
+        </label>
+        <div class="hint">开启后，自动查证和手动「查仓库」可只读分析此项目的源目录。</div>
+      </div>
+
+      <div class="field" id="p-verify-model-field">
+        <label for="p-verify-model">查证模型（选填）</label>
+        <div id="p-verify-modelSlot"></div>
+      </div>
+
+      <div class="field" id="p-feishu" hidden>
+        <div class="hint" id="p-feishu-binding"></div>
+      </div>
+
+      <div class="field">
+        <label>源目录</label>
+        <div class="dir-list" id="dirList"></div>
+        <button type="button" class="mini" id="addDir">+ 添加目录</button>
+      </div>
+    </div>
+    <div class="dlg-foot">
+      <div class="proj-actions">
+        <button type="button" id="projArchive" style="display:none">归档项目</button>
+        <button type="button" id="projDelete" class="btn--danger">删除</button>
+      </div>
+      <div class="proj-actions">
+        <button type="button" id="projCancel">取消</button>
+        <button type="submit" class="primary">保存</button>
+      </div>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="decDlg" aria-labelledby="decTitle">
+  <div class="dlg">
+    <h2 id="decTitle">全局待决定</h2>
+    <div class="dlg-content">
+      <div class="hint" style="margin-bottom:8px">汇总所有任务中待确认的决策与审理事项，点击任意一条跳转处理。</div>
+      <div id="decInbox" class="dec-inbox"></div>
+    </div>
+    <div class="dlg-foot"><button type="button" id="decClose">关闭</button></div>
+  </div>
+</dialog>
+
+<dialog id="pickDlg" aria-labelledby="pickTitle">
+  <div class="dlg">
+    <h2 id="pickTitle">选择目录</h2>
+    <div class="dlg-content">
+      <div class="pick-bar">
+        <button type="button" id="pickUp" title="上一级">↑</button>
+        <input id="pickPath" aria-label="当前目录" readonly>
+      </div>
+      <div class="pick-list" id="pickList"></div>
+    </div>
+    <div class="dlg-foot">
+      <button type="button" id="pickCancel">取消</button>
+      <button type="button" class="primary" id="pickOk">选这个目录</button>
+    </div>
+  </div>
+</dialog>
+
+<aside class="drawer" id="drawer" aria-labelledby="drTitle" inert>
+  <!-- 抽屉左边缘的拖拽把手：没有它，详情区的宽度在界面上无从调整 -->
+  <div class="dr-grip" id="drGrip" role="separator" aria-orientation="vertical"
+       aria-label="拖动调整抽屉宽度" title="拖动调整宽度"></div>
+  <div class="dr-pane">
+    <div class="dr-head">
+      <div class="ttl">
+        <b id="drTitle" title="点一下改标题"></b>
+        <div class="dr-meta" id="drMeta"><div class="dr-fields" id="drFields"></div></div>
+        <!-- 被合并的卡在这里说明「为什么改不动」。空的时候不占位 -->
+        <div class="dr-lock" id="drLock"></div>
+      </div>
+      <div class="dr-ctl">
+        <details id="drMore" class="dr-more">
+          <summary class="icon-btn" aria-label="更多操作">···</summary>
+          <div class="dr-more-menu"><div class="dr-more-options">
+            <button type="button" class="mini-btn" data-dr-go="more">关系与管理</button>
+            <button type="button" class="mini-btn" data-dr-go="more" data-dr-section="auto-review">自动送审设置</button>
+            <button type="button" class="mini-btn" id="drAutopilotToggle" hidden></button>
+            <button type="button" class="mini-btn" data-dr-go="more" data-dr-section="verify-auto">自动查证覆盖</button>
+            <button type="button" class="mini-btn" data-dr-go="more" data-dr-section="runtime">运行与接管</button>
+            <button type="button" class="mini-btn" data-dr-go="more" data-dr-section="materials">角色材料预览</button>
+          </div></div>
+        </details>
+        <button type="button" class="icon-btn" id="drClose" aria-label="关闭任务详情">✕</button>
+      </div>
+    </div>
+    <nav class="dr-tabs" id="drTabs" aria-label="任务详情视图">
+      <button type="button" class="doc-tab on" data-dr-tab="req" aria-pressed="true">概览</button>
+      <button type="button" class="doc-tab" data-dr-tab="agents" aria-pressed="false">会话<span class="dr-tab-dot" id="drAgentDot" aria-hidden="true"></span><span class="dr-tab-cnt" id="drAgentsCnt"></span></button>
+      <button type="button" class="doc-tab" data-dr-tab="materials" aria-pressed="false">资料与验收</button>
+    </nav>
+    <div class="dr-tabbody" id="drTabBody" data-tab="req">
+      <button type="button" class="mini-btn dr-back" id="drBack" data-dr-go="req" hidden>← 返回概览</button>
+      <div class="dr-detail" id="drDetail" tabindex="-1">
+        <div class="dr-overview" id="drOverview"></div>
+        <div class="dec-act" id="drManage" hidden>
+          <button type="button" class="mini-btn" id="drUnmerge" hidden>撤销合并</button>
+          <button type="button" class="mini-btn" id="drDelete">删除任务</button>
+        </div>
+        <div class="dr-sections" id="drSections"></div>
+      </div>
+      <div class="dr-agents" id="drAgents" hidden>
+        <div class="agent-quick" id="agentQuick"></div>
+        <div id="agentList"></div>
+      </div>
+    </div>
+    <div class="dr-foot" id="drFoot" hidden>
+      <div class="dr-thumbs" id="drThumbs"></div>
+      <label id="drRecipient" for="drInput">Cabinet · 快捷澄清</label>
+      <textarea id="drInput" rows="1" placeholder="写一条消息…"></textarea>
+      <div class="dr-row">
+        <!-- 独立的 input，不跟底栏共用 #fileInput：两处的待发送状态会串 -->
+        <button class="icon-btn" id="drAttachBtn" title="添加附件">
+          <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M21 12.5l-8.5 8.5a5.5 5.5 0 0 1-7.8-7.8l8.5-8.5a3.7 3.7 0 0 1 5.2 5.2l-8.5 8.5a1.8 1.8 0 0 1-2.6-2.6l7.8-7.8"/></svg>
+        </button>
+        <span class="hint">Enter 发送 · Shift+Enter 换行 · 可贴图 / 拖文件</span>
+        <button id="drClear" title="清空对话">清空</button>
+        <button class="primary" id="drSend">发送</button>
+      </div>
+      <input type="file" id="drFileInput" multiple hidden>
+    </div>
+  </div>
+  <div class="dr-split" id="drSplit" role="separator" aria-orientation="vertical"
+       aria-label="拖动调整文档宽度"></div>
+  <section class="dr-doc" id="drDoc" aria-label="文档预览">
+    <div class="dr-doc-h">
+      <div class="dr-doc-tabs" id="drDocTabs">
+        <button type="button" class="doc-tab on" data-doc="brief">需求说明</button>
+        <button type="button" class="doc-tab" data-doc="raw">原始描述</button>
+        <button type="button" class="doc-tab" data-doc="diff" hidden>文件变更</button>
+      </div>
+      <button class="mini-btn" id="drDocCopy">复制</button>
+      <button class="icon-btn" id="drDocClose" title="收起预览">✕</button>
+    </div>
+    <div class="dr-doc-b" id="drDocBody"></div>
+  </section>
+</aside>
+
+<div id="lightbox"><img alt=""></div>
+<div class="drop" id="drop">松手就收进来</div>
+<div class="toast" id="toast"></div>
+
+<script>
+/* @INJECT_JS */
+</script>
+
+
+</body>
+</html>

@@ -1,0 +1,786 @@
+/* ---------- 外壳：侧栏 + 主区 ---------- */
+.app{
+  display:grid; grid-template-columns:236px minmax(0,1fr);
+  height:100vh; overflow:hidden;
+  transition:grid-template-columns .22s cubic-bezier(.2,0,0,1);
+}
+.app.side-collapsed{grid-template-columns:68px minmax(0,1fr)}
+.app.collapsed .dock{display:none}
+
+.sidebar{
+  min-height:0; position:relative; display:flex; flex-direction:column;
+  /* 整条侧栏不滚动：滚动只发生在 .side-scroll 里。否则项目和状态共用一条
+     滚动条 —— 项目一多，标题和底部状态块就被一起推出去了 */
+  padding:18px 12px 12px; overflow:hidden;
+  border-right:1px solid rgba(120,136,142,.28);
+  background:linear-gradient(180deg,var(--side-top) 0%,var(--side-mid) 72%,var(--side-bot) 100%);
+  box-shadow:var(--raise-hi),var(--shadow-1);
+}
+/* 侧栏横向拉丝：拟态金属的那层"纹理记忆" */
+.sidebar:before{
+  content:"";position:absolute;inset:0;pointer-events:none;opacity:.35;
+  background:repeating-linear-gradient(180deg,
+    rgba(255,255,255,.30) 0 1px, rgba(255,255,255,0) 1px 4px);
+  mix-blend-mode:overlay;
+}
+.sidebar > *{position:relative}
+/* 中段单独滚动：品牌和底部状态条钉住不动。
+   项目一多，滑动的只有这一条 —— 用户不用滚到顶才知道自己在哪个视图，
+   齿轮也不会被挤出屏幕 */
+.side-scroll{
+  flex:1; min-height:0; display:flex; flex-direction:column;
+  overflow-y:auto; overflow-x:hidden;
+  /* 滚动条压在行右侧留白里，不占宽度 */
+  margin:0 -4px; padding:0 4px;
+}
+.brand{display:flex; gap:9px; align-items:center; padding:2px 2px 14px; flex:0 0 auto}
+.brand-mark{width:34px;height:34px;flex:0 0 auto;display:block;line-height:0}
+.brand-mark svg{width:100%;height:100%;display:block;border-radius:var(--radius-sm)}
+.brand-mark svg rect{shape-rendering:crispEdges}
+/* 深色沿用同一组语义变量，覆盖常驻页面、抽屉和顶层弹窗。 */
+@media (prefers-color-scheme:dark){
+  :root{
+    color-scheme:dark;
+    --ink:#F0F3F4; --slate-700:#BBC5CA; --text-2:#D2DADF; --text-3:#BBC5CA; --text-4:#A7B5BE;
+    --silver-00:#30393F; --silver-50:#252D32; --silver-200:#45535D;
+    --hair:#48565F; --line:#71828C; --line-strong:#8799A3; --rail-line:#71828C;
+    --accent-text:#FFB099; --accent-text-hi:#FFC0AB; --danger-text:#FFAFA7;
+    --orange-soft:#492E28; --orange-soft-hi:#53352C; --orange-soft-edge:#815548; --orange-soft-edge-hi:#AD7361;
+    --ok-text:#98DEC9; --warn-text:#F9CF91; --busy-text:#F9CF91; --danger-edge:#815548; --danger-edge-hi:#BC7C71;
+    --banner-bad-bg:#492E28; --banner-bad-ink:#FFC0AB; --banner-bad-edge:#815548;
+    --banner-warn-bg:#40351F; --banner-warn-ink:#F9CF91; --banner-warn-edge:#816A3F;
+    --draft-ink:#DED2F5; --draft-bg:#3E354B; --draft-edge:#736386;
+    --neutral-ink:#CCD7DD; --neutral-bg:#39464D;
+    --merge-ink:#AFD5F3; --merge-bg:#233B4B; --merge-edge:#567690;
+    --split-ink:#D0C9FA; --split-bg:#38344C; --split-edge:#746B97;
+    --dep-ink:#A5DEDC; --dep-bg:#263E43; --dep-edge:#50767B;
+    --ctl-edge:#657681; --ctl-edge-hi:#94A5AF;
+    --ctl-raise:linear-gradient(180deg,#3A454D,#30383F);
+    --ctl-inset:#252B30; --ctl-inset-shadow:inset 0 1px 3px rgba(0,0,0,.38);
+    --focus:#FFB099; --ctl-focus-ring:0 0 0 3px rgba(255,176,153,.28);
+    --table-bg:#293137; --table-head:#333E45; --table-row-hi:#354047; --table-edge:#657681;
+    --p0:#FFC0AB; --p0-soft:#492E28; --p1:#F9CF91; --p1-soft:#40351F;
+    --p2:#BAD6E4; --p2-soft:#30424C; --p3:#CCD7DD; --p3-soft:#354249;
+    --p4:#C3CBD1; --p4-soft:#394148;
+    --lg-bg:#111A24; --lg-c:#F2F4F7; --lg-line:#B7C0CC;
+    --side-top:#2D363C; --side-mid:#293137; --side-bot:#252D32;
+    --solid-topbar:#2D363C; --solid-filters:#293137; --solid-col:#303A41;
+    --solid-float:#2D353B; --solid-menu:#2D353B; --card-hover-bg:#323D44;
+    --num-edge:#657681; --num-todo-bg:#492E28; --num-todo-edge:#815548;
+    --num-doing-bg:#40351F; --num-doing-edge:#816A3F; --num-done-bg:#253E37; --num-done-edge:#537B6E;
+    --main-top:#2C353C; --main-mid:#252D32; --main-bot:#20272C;
+    --main-glow-a:#39464E; --main-glow-b:#303D45; --grid-line:#7E96A31A;
+    --sect-h-a:#353F46; --sect-h-b:#313B42;
+    --glass-strong-a:#37434A; --glass-hair:rgba(153,171,182,.28);
+    --raise-hi:inset 0 1px 0 rgba(255,255,255,.13);
+    --shadow-1:0 1px 2px rgba(0,0,0,.26); --shadow-2:0 12px 32px rgba(0,0,0,.30);
+  }
+  .sidebar::before{display:none}
+}
+.lg-bg{fill:var(--lg-bg)}
+.lg-c rect{fill:var(--lg-c)}
+.lg-line rect{fill:var(--lg-line)}
+.brand-name{font-size:14.5px;line-height:1;font-weight:800;letter-spacing:-.4px}
+.brand-name span{font-weight:350;color:var(--slate-700)}
+.brand-sub{font:10px var(--font-mono);color:var(--text-3);margin-top:5px;letter-spacing:.8px}
+
+.section-title{
+  font:10.5px var(--font-mono); color:var(--text-3); letter-spacing:1.5px;
+  padding:11px 11px 6px; text-transform:uppercase;
+}
+/* 分区头：标题 + 右侧的「+」。项目一多，新建入口必须常驻在标题旁，
+   而不是藏在设置弹窗里（点三次才到） */
+.section-head{
+  display:flex; align-items:center; gap:4px; padding-right:6px;
+}
+.section-head .section-title{flex:1;padding-right:0}
+.side-add{
+  flex:0 0 auto; width:20px; height:20px; padding:0;
+  font:600 13px/1 var(--font-ui); color:var(--text-3);
+  /* 材质来自「按钮总则」，这里只写尺寸和"更弱一档"的差量：
+     它是标题旁的附属动作，不该和顶部筛选条抢视觉 */
+  border-color:transparent; background:transparent; box-shadow:none;
+}
+.side-add:hover{color:var(--ink);background:var(--silver-00);border-color:rgba(120,136,142,.30)}
+.side-add:focus-visible{outline:2px solid var(--focus);outline-offset:1px;box-shadow:var(--ctl-focus-ring)}
+.menu{display:flex; flex-direction:column; gap:3px}
+.nav-link{
+  background:transparent;font-family:var(--font-ui);text-align:left;display:flex; align-items:center; gap:9px; justify-content:space-between;
+  border:1px solid transparent; padding:8px 10px; border-radius:var(--radius-sm);
+  font-size:13px; color:var(--text-2); cursor:pointer;
+  transition:background .16s, border-color .16s, color .16s;
+  position:relative;
+}
+.nav-link::before{
+  content:""; position:absolute; left:0; top:50%; transform:translateY(-50%);
+  width:2px; height:0; border-radius:var(--radius-2); background:var(--orange);
+  transition:height .18s cubic-bezier(.2,0,0,1);
+}
+.nav-link.active::before{height:16px}
+/* 选中项：从侧栏面板上"凸起来"的一块 */
+.nav-link.active{
+  border-color:rgba(120,136,142,.34); color:var(--text-1); font-weight:700;
+  background:var(--ctl-raise);
+  box-shadow:
+    var(--raise-hi),
+    inset 0 -1px 0 rgba(120,136,142,.10),
+    0 1px 2px rgba(40,58,66,.06), 0 8px 18px -12px rgba(40,58,66,.42);
+}
+.nav-link .name{display:flex;align-items:center;gap:9px;min-width:0}
+.nav-link svg{width:14px;height:14px;stroke-width:1.6;flex:0 0 auto;opacity:.85;
+  stroke-linecap:round;stroke-linejoin:round}
+.ico-text{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ico-initial{
+  display:none;width:18px;height:18px;line-height:18px;text-align:center;
+  font:600 10.5px var(--font-mono);color:var(--text-2);
+  background:var(--silver-00);border:1px solid var(--line);border-radius:var(--radius-xs);
+  flex:0 0 auto;
+}
+.nav-link.active .ico-initial{background:var(--orange-cta);border-color:var(--orange-cta-deep);color:#fff}
+.nav-link .cnt{
+  font:10.5px/15px var(--font-mono); color:var(--text-3); min-width:19px; text-align:center;
+  padding:0 5px; border-radius:999px; background:var(--silver-00);
+  border:1px solid transparent; transition:.16s;
+}
+.nav-link:hover{border-color:var(--ctl-edge);background:var(--silver-00)}
+.nav-link.active .cnt{background:var(--orange-cta);color:#fff;border-color:var(--orange-cta-deep)}
+
+/* 「待澄清」是流水线的第一道关卡：图标走淡紫，跟橙（要做）/ 绿（做完）都不撞 */
+.nav-link--draft svg{color:var(--draft-ink);opacity:1}
+.nav-link:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
+/* 「默认」不是普通项目，是未分配收件筐：名字后面淡写一句，图标也换掉 */
+/* 侧栏里的最弱一级不能用全局 --text-4：
+   侧栏底是银灰渐变（最暗端 #dde3e5），--text-4 在那里只有 3.56。
+   这里改用 --text-3 的档位 —— 侧栏本身已经"淡"，再压一档就真的读不出。 */
+.nav-sub{font:10px var(--font-mono);color:var(--text-3);letter-spacing:.2px;flex:0 0 auto}
+/* 项目拖拽排序：落点只画一条 2px 插线。整行换底在 30px 高的行上根本看不出插在哪 */
+.nav-link.proj-drop::after{
+  content:"";position:absolute;left:7px;right:7px;height:2px;border-radius:var(--radius-2);
+  background:var(--orange);pointer-events:none;
+}
+.nav-link.proj-drop[data-drop="before"]::after{top:-2px}
+.nav-link.proj-drop[data-drop="after"]::after{bottom:-2px}
+.nav-link.proj-drag{opacity:.45}
+/* 「默认」永远在最上面：拖它、拖到它上面都不生效，光标也要说清楚 */
+.nav-link--inbox{cursor:pointer}
+.nav-link.proj-fixed{cursor:not-allowed}
+
+.sidebar-bottom{margin-top:auto; padding:12px 2px 0; flex:0 0 auto}
+/* 底部状态条：原来的 systembox 是个 150px 高的卡片，里面「6 待办 · 2 进行中」
+   和上方导航行里的数字是同一份数据，进度条也没人看，设置按钮还占满一整行。
+   收敛成一条：状态灯 + 一句话汇总 + 齿轮。侧栏因此省下约 110px 纵向空间。 */
+.sysbar{
+  display:flex; align-items:center; gap:7px;
+  padding:7px 8px; border-radius:var(--radius-sm);
+  border:1px solid rgba(120,136,142,.26);
+  background:var(--solid-topbar);
+  box-shadow:var(--raise-hi),var(--shadow-1);
+}
+.sys-online{display:flex;align-items:center;gap:5px;font:10px var(--font-mono);color:var(--text-2);letter-spacing:.4px}
+.sys-online:before{
+  content:"";width:6px;height:6px;border-radius:50%;flex:0 0 auto;
+  background:var(--ok);box-shadow:var(--shadow-halo);
+}
+.sys-sum{
+  flex:1; min-width:0; font:10.5px var(--font-mono); color:var(--text-2);
+  overflow:hidden; text-overflow:ellipsis; white-space:nowrap;
+}
+/* 尺寸用 .sysbar 前缀把特异性提上来：.icon-btn 的 32px 写在后面（同一份总则），
+   不带前缀的话它会把这里覆盖掉 —— 侧栏里要的是 22px 的小齿轮 */
+.sysbar .side-gear{width:22px;height:22px;flex:0 0 auto;border-radius:var(--radius-sm)}
+.sysbar .side-gear svg{width:12px;height:12px}
+/* 同上：脚注压在侧栏最暗的一段，用 --text-3 才够 4.56 */
+.sidebar-foot{
+  font:10px/1.6 var(--font-mono); letter-spacing:.7px; color:var(--text-3);
+  padding:7px 6px 0;
+}
+
+/* 侧栏开关的尺寸与配色见下方「方形图标按钮」；材质见「按钮」总则 */
+
+/* ---------- 主区 ---------- */
+/* ---------- 窄轨：只留图标，仍可点击 ---------- */
+.app.side-collapsed .sidebar{padding:16px 8px 14px;align-items:center}
+.app.side-collapsed .brand{justify-content:center;padding:2px 0 18px;gap:0}
+.app.side-collapsed .brand > div:nth-child(2){display:none}
+.app.side-collapsed .brand-mark{width:32px;height:32px}
+.app.side-collapsed .section-title{
+  font-size:0;padding:0;width:100%;height:1px;background:var(--rail-line);
+  margin:10px 0 12px;opacity:.6;
+}
+.app.side-collapsed .menu{gap:6px;width:100%;align-items:center}
+.app.side-collapsed .nav-link{
+  width:46px;height:44px;padding:0;justify-content:center;border-radius:var(--radius-md);
+  white-space:nowrap;overflow:hidden;
+}
+.app.side-collapsed .nav-link .name{gap:0;justify-content:center}
+.app.side-collapsed .nav-link .ico-text{display:none}
+.app.side-collapsed .nav-link .name > span:not(.ico-initial){display:none}
+.app.side-collapsed .nav-link .ico-folder{display:none}
+/* 窄轨里的首字胶囊：放大到 26px、13px 字号，一眼能认 */
+.app.side-collapsed .nav-link .ico-initial{
+  display:grid;place-items:center;
+  width:26px;height:26px;line-height:1;
+  font:700 13px/1 var(--font-ui);letter-spacing:0;
+  border-radius:var(--radius-sm);
+  background:var(--silver-00);border:1px solid rgba(120,136,142,.28);
+  color:var(--text-1);
+  box-shadow:var(--raise-hi), 0 1px 2px rgba(40,58,66,.06);
+}
+.app.side-collapsed .nav-link:hover .ico-initial{border-color:rgba(120,136,142,.44);color:var(--text-1)}
+.app.side-collapsed .nav-link.active .ico-initial{
+  background:linear-gradient(180deg,var(--orange-cta-hi),var(--orange-cta));border-color:var(--orange-cta-deep);color:#fff;
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.28), 0 2px 6px -2px rgba(201,58,12,.5);
+}
+.app.side-collapsed .nav-link .cnt{display:none}
+/* 窄轨隐藏项目后缀。 */
+.app.side-collapsed .nav-sub{display:none}
+.app.side-collapsed .nav-link svg{width:18px;height:18px}
+.app.side-collapsed .nav-link::before{left:-6px}
+.app.side-collapsed .nav-link.active::before{height:20px}
+.app.side-collapsed .sidebar-bottom{width:100%;padding:8px 0 0}
+/* 窄轨里底部只留齿轮：状态灯和汇总都放不下，硬塞会折成两行 */
+.app.side-collapsed .sysbar{
+  padding:6px;justify-content:center;
+  background:transparent;border-color:transparent;box-shadow:none;
+}
+.app.side-collapsed .sys-online,
+.app.side-collapsed .sys-sum{display:none}
+.app.side-collapsed .side-gear{width:40px;height:38px;border-radius:var(--radius-sm)}
+.app.side-collapsed .side-gear svg{width:18px;height:18px}
+.app.side-collapsed .side-scroll{width:100%;align-items:center}
+.app.side-collapsed .section-head{width:100%;justify-content:center;padding:0}
+.app.side-collapsed .side-add{display:none}
+.app.side-collapsed .sidebar-foot{display:none}
+
+.main{
+  min-width:0; min-height:0; width:100%;
+  display:flex; flex-direction:column; overflow:hidden;
+  position:relative;
+  background:
+    radial-gradient(1100px 520px at 12% -8%, var(--main-glow-a) 0%, transparent 62%),
+    radial-gradient(900px 460px at 96% 4%, var(--main-glow-b) 0%, transparent 58%),
+    linear-gradient(180deg,var(--main-top) 0%,var(--main-mid) 62%,var(--main-bot) 100%);
+}
+/* 主区的低对比度网格刻度 */
+.main:before{
+  content:"";position:absolute;inset:0;pointer-events:none;opacity:.5;
+  background-image:linear-gradient(var(--grid-line) 1px,transparent 1px),
+                   linear-gradient(90deg,var(--grid-line) 1px,transparent 1px);
+  background-size:40px 40px;
+  mask-image:linear-gradient(to bottom,#000,transparent 62%);
+}
+.topbar{
+  height:56px; flex:0 0 auto; display:flex; align-items:center; justify-content:flex-start; gap:12px;
+  padding:0 24px; position:relative; z-index:3;
+  border-bottom:1px solid var(--glass-hair);
+  background:var(--solid-topbar);
+  box-shadow:var(--raise-hi), 0 1px 0 rgba(120,136,142,.06), 0 6px 18px -12px rgba(40,58,66,.3);
+}
+.breadcrumb{display:flex;gap:9px;align-items:center;font:13px var(--font-ui);letter-spacing:.2px;color:var(--text-3)}
+.breadcrumb b{color:var(--text-1)}
+.top-actions{display:flex;gap:11px;align-items:center;margin-left:auto}
+.signal{font:12px var(--font-ui);color:var(--text-2);display:flex;align-items:center;gap:7px}
+/* ---------- 看板头部 ---------- */
+header.top{
+  flex:0 0 auto; position:relative;
+  /* 必须高于 .board-area，否则筛选下拉弹出来会被看板整块盖住 */
+  z-index:5;
+  /* 筛选条并进标题行之后，上下各留的 20/12 各收一点，纵向省一行（UI-4） */
+  padding:16px 24px 12px;
+}
+.top-line{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+/* 标题和计数不收缩，筛选条自己决定换不换行 */
+.top-line h1,.top-line .count{flex:0 0 auto}
+.top-line .filters{flex:0 1 auto}
+/* 窗口窄下来时筛选条整行换到第二行铺满，标题不会被压 */
+@media (max-width: 1100px){
+  .top-line .filters{flex:1 0 100%;margin-top:8px}
+}
+h1{
+  font-size:24px; margin:0; font-weight:800; letter-spacing:-.5px;
+}
+/* 顶栏这枚计数其实压在银灰（--silver-50）上，不是白底：
+   --text-4 在那里 4.14，差一点点。用 --text-3（5.31）。 */
+.count{font:10px var(--font-mono);color:var(--text-3);letter-spacing:.4px}
+.spacer{flex:1}
+/* ==========================================================================
+   按钮：整个页面只有这一套底
+   --------------------------------------------------------------------------
+   规则（改按钮只看这里）：
+     · 形状/材质/描边/过渡 —— 全部来自下面这条共享规则，组件里只写差量
+     · 主动作（一屏一个） → .primary     深橙实心 + 白字
+     · 普通动作           → 默认        凸起白瓷
+     · 增量动作           → .mini       虚线边框、无底
+     · 危险动作           → .btn--danger 橙字
+   历史类名（.icon-btn / .dr-row button …）保留，但只写"差量"。
+   规范全文见 STYLE.md 第三节。
+   ========================================================================== */
+.icon-btn, .rail-toggle, .side-add,
+.mini, .mini-btn, .flt-reset, .dir-row .pick,
+.dlg button, .dr-row button, .pick-bar button, .dock .go, .doc-tab,
+.dr-cta button, .card-act, .ws-row,
+/* 浮层/抽屉里的对话框页脚。这两个上下文以前**不在**池里：
+   "挂一个 Agent 会话"的「挂上」只从主按钮那条规则拿到橙色渐变，
+   形状（圆角/内边距/边框宽度）全落回浏览器默认 —— 实测圆角 0px、
+   边框 2px、padding 1px 6px，和旁边「取消」的 9px/1px 并排就是两种按钮。 */
+.rel-dlg button, .agent-act button {
+  display:inline-flex;align-items:center;justify-content:center;
+  font-family:var(--font-ui);
+  color:var(--text-2);
+  border:1px solid var(--ctl-edge);
+  border-radius:var(--radius-sm);
+  background:var(--ctl-raise);
+  box-shadow:var(--raise-hi), var(--shadow-1);
+  transition:border-color .16s, background .16s, box-shadow .16s,
+             transform .12s cubic-bezier(.2,0,0,1), color .16s;
+}
+.icon-btn:hover, .rail-toggle:hover,
+.mini-btn:hover, .dir-row .pick:hover,
+.dlg button:hover, .dr-row button:hover, .pick-bar button:hover,
+.doc-tab:hover, .dr-cta button:hover,
+.rel-dlg button:hover, .agent-act button:hover {
+  border-color:var(--ctl-edge-hi); color:var(--ink);
+  box-shadow:var(--raise-hi), var(--shadow-2);
+}
+.icon-btn:active, .rail-toggle:active,
+.dlg button:active, .dr-row button:active, .pick-bar button:active,
+.doc-tab:active, .rel-dlg button:active, .agent-act button:active {
+  transform:translateY(.5px); box-shadow:inset 0 2px 4px rgba(120,136,142,.22);
+}
+.icon-btn:focus-visible, .rail-toggle:focus-visible,
+.mini:focus-visible, .mini-btn:focus-visible,
+.dlg button:focus-visible, .dr-row button:focus-visible,
+.pick-bar button:focus-visible, .dock .go:focus-visible,
+.doc-tab:focus-visible, .rel-dlg button:focus-visible,
+.agent-act button:focus-visible {
+  outline:2px solid var(--focus);outline-offset:1px;box-shadow:var(--ctl-focus-ring);
+}
+.icon-btn:disabled, .mini-btn:disabled, .mini:disabled,
+.dlg button:disabled, .dr-row button:disabled,
+.rel-dlg button:disabled, .agent-act button:disabled {
+  opacity:.45; cursor:default; transform:none; box-shadow:none;
+}
+
+/* 主按钮：深橙底 + 白字。不要换回 --orange（3.53:1，不过 AA） */
+.dlg button.primary, .dr-row button.primary, .dock .go:not(:disabled), .mini-btn.primary,
+.dr-cta button.primary, .rel-dlg button.primary, .agent-act button.primary {
+  color:#fff; font-weight:750;
+  border-color:var(--orange-cta-deep);
+  background:linear-gradient(180deg,var(--orange-cta-hi),var(--orange-cta));
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.22), 0 2px 8px -2px rgba(191,58,15,.42);
+}
+.dlg button.primary:hover, .dr-row button.primary:hover, .dock .go:hover:not(:disabled), .mini-btn.primary:hover,
+.dr-cta button.primary:hover, .rel-dlg button.primary:hover, .agent-act button.primary:hover {
+  color:#fff;
+  background:linear-gradient(180deg,var(--orange-cta-hover-hi),var(--orange-cta-hover));
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.26), 0 4px 12px -3px rgba(191,58,15,.5);
+}
+
+/* 方形图标按钮：尺寸各写各的，不共用 width，否则后一条会盖掉前一条 */
+.icon-btn{width:32px;height:32px;padding:0}
+.icon-btn svg{width:15px;height:15px;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.rail-toggle{flex:0 0 auto;padding:0;width:30px;height:30px;color:var(--text-2)}
+.rail-toggle svg{width:16px;height:16px}
+
+/* ==========================================================================
+   输入框：内凹材质，和按钮的"凸起"成对
+   --------------------------------------------------------------------------
+   规则：所有 textarea / input / select 的材质只在这里定义一次，
+   组件里只写宽高、内边距和字号。新增输入框时直接沿用选择器列表。
+   ========================================================================== */
+.dock textarea, .dr-foot textarea,
+.dlg select, .dlg input[type=number], .dlg input[type=text], .dlg input[type=password], .dlg input:not([type]), .dlg textarea,
+.rel-dlg input, .rel-dlg select,
+.pick-bar input, .dir-row input, .dr-title-in, .sect-edit, .picker-in, .rel-split,
+.dec-note, .tbl-in {
+  color:var(--ink);
+  background:var(--ctl-inset);
+  border:1px solid rgba(120,136,142,.26);
+  border-radius:var(--radius-sm);
+  outline:none;
+  box-shadow:var(--ctl-inset-shadow);
+  transition:border-color .16s, background .16s, box-shadow .16s;
+}
+.dock textarea:focus, .dr-foot textarea:focus,
+.dlg select:focus, .dlg input:focus, .dlg textarea:focus,
+.rel-dlg input:focus, .rel-dlg select:focus,
+.pick-bar input:focus, .dir-row input:focus, .dr-title-in:focus, .sect-edit:focus,
+.picker-in:focus, .rel-split:focus, .dec-note:focus, .tbl-in:focus {
+  background:var(--table-bg);
+  outline:2px solid var(--focus);outline-offset:1px;
+  box-shadow:var(--ctl-inset-shadow),var(--ctl-focus-ring);
+}
+.dock textarea::placeholder, .dr-foot textarea::placeholder,
+.dlg input::placeholder, .rel-dlg input::placeholder, .combo input::placeholder, .dec-note::placeholder {color:var(--text-4)}
+
+/* ---------- 筛选条：一个整体工具条，每段都是自定义下拉 ---------- */
+.filters{
+  display:inline-flex;align-items:center;gap:2px;flex-wrap:wrap;
+  /* 挪进 .top-line 之后不再需要自己往下顶 13px —— 那一截是给「单独一行」留的 */
+  padding:3px 3px 3px 10px;
+  border:1px solid var(--glass-hair);border-radius:var(--radius-sm);
+  background:var(--solid-filters);
+  box-shadow:
+    var(--raise-hi),
+    inset 0 -1px 0 rgba(120,136,142,.08),
+    var(--shadow-1);
+  transition:border-color .16s, background .16s, box-shadow .16s;
+}
+.filters:hover{border-color:var(--ctl-edge-hi);background:var(--table-row-hi)}
+.filters-ico{display:grid;place-items:center;width:13px;height:13px;color:var(--text-3);margin-right:5px;flex:0 0 auto}
+.filters-ico svg{width:13px;height:13px;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+
+/* 原生 select 只留作状态源，视觉交给 .sel（筛选条和弹窗共用）。
+   前面加 body 是为了压过后面 .dlg select 之类按标签写的尺寸规则。 */
+body select.sel-native:not(.sel-fallback){
+  position:absolute;width:1px;height:1px;opacity:0;pointer-events:none;
+  left:-9999px;top:auto;padding:0;border:0;
+}
+select.sel-fallback{max-width:100%;min-height:36px;color:var(--ink);background:var(--ctl-inset);
+  border:1px solid var(--ctl-edge);border-radius:var(--radius-sm);padding:0 8px}
+
+/* ---------- 自定义下拉：两档尺寸 ----------
+   .sel            紧凑档，给筛选条（26px 高，无边框融进工具条）
+   .sel--field     表单档，给弹窗（36px 高，独立描边，跟输入框同材质）
+   两档共用 .sel-menu / .sel-opt，所以菜单只写一份。 */
+.sel{position:relative;display:inline-flex}
+.sel-btn{
+  display:inline-flex;align-items:center;gap:6px;
+  height:26px;padding:0 9px;border-radius:var(--radius-sm);cursor:pointer;
+  font:500 11.5px/1 var(--font-ui);color:var(--text-2);white-space:nowrap;
+  border:1px solid transparent;background:transparent;
+  transition:background-color .16s, border-color .16s, color .16s, box-shadow .16s;
+}
+.sel-btn .lbl{max-width:132px;overflow:hidden;text-overflow:ellipsis}
+.sel-btn .carw{width:11px;height:11px;flex:0 0 auto;opacity:.72;transition:transform .18s cubic-bezier(.2,0,0,1)}
+.sel.open .sel-btn .carw{transform:rotate(180deg)}
+.sel-btn:hover{background:var(--table-row-hi);border-color:var(--line)}
+.sel-btn:focus-visible{outline:2px solid var(--focus);outline-offset:1px}
+.sel.on .sel-btn{
+  color:var(--accent-text);font-weight:600;background:var(--orange-soft);border-color:var(--orange-soft-edge);
+}
+.sel.on .sel-btn .carw{opacity:.95}
+.sel.on .sel-btn:hover{background:var(--orange-soft-hi);border-color:var(--orange-soft-edge-hi)}
+
+/* 行内小号：目录行里那个「主要 / 副」 */
+.sel--inline{flex:0 0 auto}
+.sel--inline .sel-btn{
+  height:32px;padding:0 8px;border-radius:var(--radius-sm);
+  font-size:11.5px;font-weight:400;color:var(--text-1);
+  border-color:rgba(120,136,142,.26);
+  background:var(--ctl-inset);
+  box-shadow:var(--ctl-inset-shadow);
+}
+.sel--inline .sel-btn .lbl{max-width:56px}
+.sel--inline .sel-btn:hover{border-color:rgba(120,136,142,.46)}
+.sel--inline.open .sel-btn{border-color:var(--orange);background:var(--table-bg)}
+.sel--inline .sel-menu{min-width:104px;width:max-content}
+
+/* 表单档：材质对齐「输入框」总则，只差在右侧要放箭头 */
+.sel--field{display:flex;width:100%}
+.sel--field .sel-btn{
+  width:100%;height:36px;padding:0 11px;justify-content:space-between;
+  font-size:12.5px;font-weight:400;color:var(--text-1);
+  border-radius:var(--radius-sm);border-color:rgba(120,136,142,.26);
+  background:var(--ctl-inset);
+  box-shadow:var(--ctl-inset-shadow);
+}
+.sel--field .sel-btn .lbl{max-width:none}
+.sel--field .sel-btn .carw{width:12px;height:12px;opacity:.6}
+.sel--field .sel-btn:hover{
+  border-color:rgba(120,136,142,.46);
+  box-shadow:var(--ctl-inset-shadow);
+}
+.sel--field.open .sel-btn,
+.sel--field .sel-btn:focus-visible{
+  outline:2px solid var(--focus);outline-offset:1px;background:var(--table-bg);
+  box-shadow:var(--ctl-inset-shadow), var(--ctl-focus-ring);
+}
+
+.sel-menu{
+  position:absolute;left:0;top:calc(100% + 7px);z-index:60;
+  /* 按内容撑开，至少跟触发按钮一样宽；项目名长的不会被挤成两行 */
+  min-width:max(100%,172px);width:max-content;max-width:340px;
+  max-height:288px;overflow:auto;
+  padding:4px;border-radius:var(--radius-md);
+  border:1px solid var(--ctl-edge);
+  /* 选项文字必须压得住背景：菜单是"可读层"，不做低透明度玻璃 */
+  background:var(--solid-menu);
+  box-shadow:
+    var(--raise-hi),
+    inset 0 0 0 1px rgba(120,136,142,.16),
+    0 8px 18px -10px rgba(40,58,66,.30), 0 26px 46px -22px rgba(27,39,43,.40);
+  opacity:0;transform:translateY(-5px) scale(.985);pointer-events:none;
+  transform-origin:top left;
+  transition:opacity .15s, transform .15s cubic-bezier(.2,0,0,1);
+}
+/* 表单档的菜单跟按钮同宽，长模型名靠 option 自身省略 */
+.sel--field .sel-menu{min-width:100%;width:100%;max-width:none;max-height:320px}
+.sel.open .sel-menu,.sel--field.open .sel-menu,
+.sel--inline.open .sel-menu,.combo.open .sel-menu{
+  opacity:1;transform:none;pointer-events:auto;
+}
+.sel-menu[popover]{
+  position:fixed;inset:auto;margin:0;min-width:0;max-width:calc(100vw - 16px);
+  width:max-content;background:var(--solid-menu);border-color:var(--ctl-edge);
+  box-shadow:var(--shadow-2);transition:none
+}
+.sel-opt{
+  display:flex;align-items:center;gap:7px;
+  padding:7px 9px;border-radius:var(--radius-sm);cursor:pointer;
+  font-size:12px;color:var(--text-2);line-height:1.35;
+  white-space:nowrap;
+  transition:background-color .12s, color .12s;
+}
+.sel--field .sel-opt{padding:8px 10px;font-size:12.5px;color:var(--text-1)}
+.sel-opt > span{overflow:hidden;text-overflow:ellipsis}
+.sel-opt .sub{
+  flex:0 0 auto;margin-left:auto;padding-left:10px;
+  font:10px var(--font-mono);color:var(--text-3);
+}
+.sel-opt:hover{background:var(--table-row-hi)}
+.sel-opt.hot{background:var(--table-row-hi);outline:1px solid var(--focus);outline-offset:-1px}
+.sel-opt[aria-disabled="true"]{opacity:.55;cursor:default}
+.sel-opt[aria-selected="true"]{color:var(--accent-text-hi);font-weight:700;background:var(--orange-soft)}
+.sel-opt[aria-selected="true"] .sub{color:var(--accent-text-hi)}
+.sel-opt[aria-selected="true"]::after{
+  content:"";margin-left:8px;width:10px;height:10px;flex:0 0 auto;
+  background:no-repeat center/10px url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2 6.4l2.6 2.6L10 3.4' fill='none' stroke='%23FA4616' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+.sel-empty{padding:9px;font:11px var(--font-mono);color:var(--text-3);text-align:center}
+
+/* ---------- 项目选择浮层 ----------
+   挂在 body 上（脱离卡片），所以位置要自己算，材质和 .sel-menu 同一套。
+   它不是 .sel 的子元素，拿不到 .sel.open 那个显示开关，得自带一份。 */
+.picker{
+  position:fixed;left:0;top:0;z-index:72;   /* 要盖得住抽屉（71）：从抽屉里点徽章也得看得见 */
+  width:min(232px,84vw);max-height:320px;display:flex;flex-direction:column;
+  opacity:1;transform:none;pointer-events:auto;
+  /* .sel-menu 的 min-width:max(100%,172px) 在这里会解析成「视口宽度」——
+     position:fixed 的百分比基准是视口，不是父元素。不压掉的话浮层会横铺满屏。 */
+  min-width:0;max-width:min(232px,84vw);
+}
+.picker .picker-in{width:100%;height:30px;font-size:12px;padding:0 9px;margin-bottom:4px;flex:0 0 auto}
+.picker .picker-list{overflow:auto;min-height:0;flex:1}
+.picker-new > span{color:var(--accent-text)}
+
+/* ---------- 关系浮层（【合】/【拆】徽章点开的那块）----------
+   材质和层级完全复用 .picker：它也是从卡片上弹出来的、也要盖住抽屉，
+   所以 body 上挂、z-index 72、.sel-menu 的实底。这里只写差量：
+   比项目浮层宽一点（标题长），不需要搜索框。 */
+.links-pick{
+  position:fixed;left:0;top:0;z-index:72;
+  width:min(330px,88vw);max-height:360px;display:flex;flex-direction:column;
+  opacity:1;transform:none;pointer-events:auto;
+  /* 同 .picker：position:fixed 下 min-width:max(100%,…) 会解析成视口宽度 */
+  min-width:0;max-width:min(330px,88vw);
+}
+.links-pick .link-list{overflow:auto;min-height:0;flex:1}
+/* 分组标题：合并来源 / 拆出去的。它只是分隔，不做成可点的行 */
+.link-cap{
+  padding:7px 9px 3px;font:10px var(--font-mono);letter-spacing:.5px;
+  color:var(--text-3);text-transform:uppercase;
+}
+.link-cap:first-child{padding-top:3px}
+/* 关系行：复用 .sel-opt 的排版，只把状态挪到右侧小字 */
+.links-pick .sel-opt .sub{color:var(--text-4)}
+
+/* 抽屉里的「关系」区：内容层，实底，逐条列。
+   用 div+role=button 而不是 <button>：这些行没有独立瓷底，
+   硬挂按钮总则会在 .sect-b 里长出一排白方块（.tag-retry 同一个理由）。 */
+.rel-list{display:flex;flex-direction:column;gap:4px}
+.rel-row{
+  display:flex;align-items:center;gap:7px;width:100%;
+  padding:6px 9px;border-radius:var(--radius-sm);cursor:pointer;
+  border:1px solid var(--ctl-edge);background:var(--ctl-inset);
+  font-size:12px;color:var(--text-1);text-align:left;
+  white-space:nowrap;overflow:hidden;
+  transition:border-color .16s, background .16s;
+}
+.rel-row > span:first-child{overflow:hidden;text-overflow:ellipsis}
+.rel-row .sub{margin-left:auto;flex:0 0 auto;font:10px var(--font-mono);color:var(--text-4)}
+.rel-row:hover{border-color:var(--ctl-edge-hi);background:var(--table-bg)}
+.rel-row:focus-visible{outline:none;box-shadow:var(--ctl-focus-ring)}
+.rel-cap{font:10px var(--font-mono);color:var(--text-3);letter-spacing:.4px;margin:7px 0 2px}
+.rel-cap:first-child{margin-top:0}
+.rel-act{display:flex;gap:6px;flex-wrap:wrap;margin-top:9px}
+/* 关系区空态：一行极小的说明。它不是错误，也不该抢注意力 */
+.rel-empty{font:11px/1.6 var(--font-mono);color:var(--text-4)}
+/* 依赖行的「取消」：14px 的方形热点，贴在行尾。它比 ✕ 关抽屉那个按钮小一号 ——
+   这是行内动作，不是页面级动作，视觉重量要区分开。 */
+.rel-x{
+  flex:0 0 auto;width:18px;height:18px;padding:0;margin-left:2px;
+  display:inline-flex;align-items:center;justify-content:center;
+  font:10px/1 var(--font-mono);color:var(--text-4);
+  background:transparent;border:1px solid transparent;border-radius:var(--radius-xs);
+  cursor:pointer;transition:color .16s, background .16s, border-color .16s;
+}
+.rel-x:hover{color:var(--dep-ink);background:var(--dep-bg);border-color:var(--dep-edge)}
+/* 前置断了的警告条：一块小实底，不是报错红 —— 它不是错误，是一句待确认的话 */
+.rel-warn{
+  display:flex;align-items:flex-start;gap:8px;
+  padding:7px 9px;margin-bottom:7px;border-radius:var(--radius-sm);
+  background:var(--dep-bg);box-shadow:inset 0 0 0 1px var(--dep-edge);
+  font:10.5px/1.6 var(--font-mono);color:var(--dep-ink);
+}
+.rel-warn > span{flex:1;min-width:0}
+.rel-warn .mini-btn{flex:0 0 auto;padding:2px 7px;font-size:10px}
+/* 关系表单里的勾选列表使用实底和独立滚动。 */
+.rel-picks{
+  display:flex;flex-direction:column;gap:3px;
+  max-height:190px;overflow:auto;padding:3px 0;
+}
+.rel-pick{
+  position:relative;
+  display:flex;flex:none;align-items:center;gap:7px;cursor:pointer;
+  padding:5px 7px;border-radius:var(--radius-sm);border:1px solid transparent;
+  font-size:12px;color:var(--text-1);
+  white-space:nowrap;overflow:hidden;
+  transition:background .16s, border-color .16s;
+}
+.rel-pick[hidden]{display:none}
+.rel-pick:hover{background:var(--table-bg);border-color:var(--ctl-edge)}
+/* 标题是唯一可伸缩的那一段（.sub 靠右固定），别用 :first-of-type —— 加了
+   自绘方块之后第一个 span 就是 .box 了，省略号会落到方块上。 */
+.rel-pick .pick-name{overflow:hidden;text-overflow:ellipsis}
+/* 右侧项目名使用说明文字色。 */
+.rel-pick .sub{margin-left:auto;flex:none;max-width:45%;overflow:hidden;text-overflow:ellipsis;font:10px var(--font-mono);color:var(--text-3)}
+/* 原生控件的隐藏与 .box 的画法在「复选框 / 单选」那一节，和 .chk 共用一套 ——
+   这里不再自己写一遍（写两遍必然改一处忘一处）。 */
+/* 拆分输入：内凹材质走「输入框总则」，这里只写尺寸 */
+.rel-split{
+  width:100%;min-height:96px;resize:vertical;font-size:12.5px;
+  padding:7px 9px;border-radius:var(--radius-sm);
+}
+/* ---------- Agent 会话（阶段 1A） ----------
+   会话列表是内容层：实底、不用玻璃。状态只用左侧圆点和文字，
+   不在卡片里再堆一套进度条 —— CLI 没有可信的百分比。 */
+.agent-list{display:flex;flex-direction:column;gap:6px}
+.agent-row{
+  display:flex;align-items:center;gap:7px;padding:7px 8px;
+  border:1px solid var(--ctl-edge);border-radius:var(--radius-sm);background:var(--silver-00);
+}
+.agent-row.open{border-color:var(--ctl-edge-hi);background:var(--ctl-inset)}
+.agent-row .mini-btn{flex:0 0 auto}
+.agent-dot{width:7px;height:7px;border-radius:50%;background:var(--text-4);flex:0 0 auto}
+.agent-dot.idle{background:var(--done)}
+.agent-dot.busy{background:var(--doing)}
+.agent-dot.unknown{background:var(--p1)}
+.agent-dot.unavailable{background:var(--text-4)}
+.agent-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.agent-name{font:11.5px/1.45 var(--font-mono);color:var(--text-1);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.agent-sub{font:10px/1.45 var(--font-mono);color:var(--text-3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.agent-body{margin-top:8px;padding-top:8px;border-top:1px solid var(--hair)}
+.agent-result{
+  margin:6px 0 0;padding:7px 8px;background:var(--silver-00);
+  border:1px solid var(--hair);border-radius:var(--radius-sm);
+  font:11px/1.55 var(--font-mono);white-space:pre-wrap;word-break:break-word;
+  max-height:180px;overflow:auto;color:var(--text-1);
+}
+.agent-error{font:10.5px/1.55 var(--font-mono);color:var(--danger-text);margin-top:5px}
+.agent-hint{font:10px/1.55 var(--font-mono);color:var(--text-3);margin-top:6px}
+.agent-hint code{
+  font:10px var(--font-mono);color:var(--text-2);background:var(--silver-00);
+  border:1px solid var(--hair);padding:0 3px;border-radius:var(--radius-4);
+}
+.agent-act{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
+.agent-empty{font:11px/1.65 var(--font-mono);color:var(--text-4)}
+/* 表单字段：标签一档、控件一档，和 .dlg .field 同一套节奏。
+   ⚠️ 这里的 label 用 `font:` 简写会**连带把字号传给里面的控件** ——
+   顶部有一条全局 `input,select,textarea{font:inherit}`，所以 label 写
+   10px 等宽，输入框里的路径就变成 10px 等宽。实测过：路径框是
+   10px/padding 1px 2px（浏览器默认），一行字挤在 38px 高的框里。
+   所以 label 只给字号，控件各自写自己的尺寸。 */
+.agent-form{display:flex;flex-direction:column;gap:9px}
+.agent-form > div{display:grid;gap:4px}
+.agent-form label{display:flex;flex-direction:column;gap:4px;font-size:10.5px;color:var(--text-3);letter-spacing:.3px}
+/* 36px 是「表单字段」那一档（.sel--field 也是 36px）。
+   同一个表单里下拉 36、输入框 32 会被看成"两个控件类型"，不是同一行。 */
+.agent-dir-row{display:flex;gap:6px;align-items:center}
+.agent-dir-row input{flex:1;min-width:0;font:12px var(--font-mono);padding:0 10px;height:36px}
+.agent-dir-row .mini-btn{flex:0 0 auto;height:36px;padding:0 12px;font-size:11.5px}
+/* 被合并的卡：头部一行灰字，说清"为什么改不动"。只读闸门在后端，
+   这行只是让人别白点 —— 灰字而不是报错色，它不是错误。 */
+.dr-lock{font:11px/1.55 var(--font-mono);color:var(--text-3);margin-top:6px}
+.dr-lock:empty{display:none}
+
+/* ---------- 可搜索组合框（模型选择用） ---------- */
+.combo{position:relative;width:100%}
+.combo input{
+  width:100%;height:36px;font-size:12.5px;padding:0 34px 0 11px;
+  color:var(--text-1);
+  background:var(--ctl-inset);
+  border:1px solid rgba(120,136,142,.26);
+  border-radius:var(--radius-sm);
+  outline:none;
+  box-shadow:var(--ctl-inset-shadow);
+  transition:border-color .16s, background .16s, box-shadow .16s;
+}
+.combo input:focus{
+  background:var(--table-bg);border-color:var(--orange);
+  box-shadow:var(--ctl-inset-shadow), var(--ctl-focus-ring);
+}
+.combo .combo-toggle{
+  position:absolute;right:3px;top:3px;bottom:3px;width:28px;padding:0;
+  display:grid;place-items:center;cursor:pointer;
+  border:0;background:transparent;color:var(--text-3);
+  border-radius:var(--radius-sm);box-shadow:none;
+}
+.combo .combo-toggle:hover{background:rgba(120,136,142,.11);color:var(--text-2);box-shadow:none}
+.combo .combo-toggle svg{width:12px;height:12px;transition:transform .18s cubic-bezier(.2,0,0,1)}
+.combo.open .combo-toggle svg{transform:rotate(180deg)}
+.combo .combo-toggle[hidden]{display:none}
+.combo .sel-menu{min-width:100%;width:100%;max-width:none;max-height:300px}
+
+/* ---------- 复选框 / 单选：跟整个页面的青灰调一致 ----------
+   ⚠️ 原生 checkbox / radio 的方块和勾是**浏览器画的**，CSS 只够得着外框。
+   它们会以 13px 直角灰块出现，和整页青灰材质完全不搭（STYLE.md 第三节）。
+   标准做法：原生 input 留作状态源和焦点目标（视觉上不可见），
+   上面盖一个自己画的 .box。
+
+   两处都要用：独立字段用 .chk，勾选列表行用 .rel-pick。方块那几条规则
+   一律写成"两个选择器共用"，别再抄第二份。 */
+.chk{position:relative;display:inline-flex;align-items:flex-start;gap:9px;cursor:pointer;font-size:12.5px;color:var(--text-1)}
+.chk input, .rel-pick input{position:absolute;top:0;left:0;margin:0;opacity:0;width:1px;height:1px}
+.chk .box, .rel-pick .box{
+  width:16px;height:16px;flex:0 0 auto;margin-top:1px;
+  border-radius:var(--radius-xs);
+  border:1px solid rgba(120,136,142,.42);
+  background:var(--ctl-inset);
+  box-shadow:var(--ctl-inset-shadow);
+  display:grid;place-items:center;
+  transition:background .14s, border-color .14s, box-shadow .14s;
+}
+/* 勾选列表行是 align-items:center，方块不用基线偏移 */
+.rel-pick .box{margin-top:0}
+.chk .box::after, .rel-pick .box::after{
+  content:"";width:9px;height:9px;opacity:0;transform:scale(.6);
+  transition:opacity .14s, transform .14s cubic-bezier(.2,0,0,1);
+  background:no-repeat center/9px url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12'%3E%3Cpath d='M2 6.4l2.6 2.6L10 3.4' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+}
+.chk input:checked + .box, .rel-pick input:checked + .box{
+  background:linear-gradient(180deg,var(--orange-cta-hi),var(--orange-cta));
+  border-color:var(--orange-cta-deep);
+  box-shadow:inset 0 1px 0 rgba(255,255,255,.25);
+}
+.chk input:checked + .box::after, .rel-pick input:checked + .box::after{opacity:1;transform:none}
+.chk input:focus-visible + .box, .rel-pick input:focus-visible + .box{outline:2px solid var(--focus);outline-offset:1px;box-shadow:var(--ctl-focus-ring)}
+.chk:hover .box, .rel-pick:hover .box{border-color:rgba(120,136,142,.6)}
+.chk .chk-text{line-height:1.5}
+/* 单选：同一套方块，只是圆的和一个实心点，不用勾 */
+.rel-pick input[type=radio] + .box,
+.chk input[type=radio] + .box{border-radius:50%}
+.rel-pick input[type=radio] + .box::after,
+.chk input[type=radio] + .box::after{
+  width:8px;height:8px;border-radius:50%;
+  background:var(--orange-cta);            /* 压在深橙底上，不是白勾 */
+}
+.flt-reset{
+  height:22px;padding:0 8px;margin-left:3px;
+  font:11px/1 var(--font-ui);color:var(--text-3);
+  background:transparent;border:1px solid transparent;border-radius:var(--radius-sm);
+  transition:.16s;
+}
+.flt-reset:hover{color:var(--accent-text);background:rgba(250,70,22,.09)}
+.flt-reset[hidden]{display:none}
+

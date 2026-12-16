@@ -1,0 +1,694 @@
+/* ---------- 抽屉 ---------- */
+body:has(.drawer.on) .app{width:calc(100% - var(--dr-width))}
+@media (min-width:1100px){
+  body:has(.drawer.on) .board-scroll{container-type:inline-size}
+  body:has(.drawer.on) .board:not(.board--single,.board--table){grid-template-columns:repeat(3,minmax(160px,1fr))}
+  @container (max-width:540px){
+    body:has(.drawer.on) .board:not(.board--single,.board--table){grid-template-columns:1fr}
+  }
+}
+.drawer{
+  position:fixed;top:0;right:0;bottom:0;width:var(--dr-width);
+  transform:translateX(100%);
+  transition:transform .26s cubic-bezier(.2,0,0,1), width .22s cubic-bezier(.2,0,0,1);
+  z-index:71;display:flex;overflow:clip;
+  border-left:1px solid var(--line);
+  background:var(--ctl-inset);color:var(--ink);
+  box-shadow:var(--shadow-2);
+}
+.drawer.on{transform:none}
+/* 左边缘拖拽条：抽屉本身也能拉宽。
+   以前只有「打开文档预览」才能变宽，而且那是靠 .dr-split 分左栏/右栏 ——
+   只想把详情看宽一点的人在界面上找不到任何抓手。 */
+.dr-grip{
+  position:absolute;left:0;top:0;bottom:0;width:9px;
+  cursor:col-resize;z-index:2;touch-action:none;
+}
+.dr-grip::before{
+  content:"";position:absolute;top:0;bottom:0;left:3px;width:1px;
+  background:transparent;transition:background .16s;
+}
+.dr-grip:hover::before,.dr-grip.hot::before{background:rgba(250,70,22,.75);width:2px;left:2px}
+/* 拖拽中：整页不要跟着选中文字，光标全程保持左右箭头。
+   .drawer 的 width 过渡也必须在这期间关掉 —— 留着的话每一帧都在
+   朝"上一帧的目标"追，拖动时抽屉会像橡皮筋一样滞后半拍。 */
+body.col-resizing{cursor:col-resize;user-select:none}
+body.col-resizing *{cursor:col-resize !important}
+body.col-resizing .drawer{transition:none}
+/* 左栏（详情 + 对话）：窄抽屉时独占整个宽度 */
+.dr-pane{flex:1;min-width:0;display:flex;flex-direction:column;overflow:clip}
+
+/* ---------- 文档预览：右侧展开栏 ----------
+   .doc-on 时期望宽度 `--dr-wide-w`（JS 按视口算，见 drDocOpen）。
+   宽度来源只有一处：.drawer.doc-on{width:...}，左栏固定 var(--dr-pane-w)。
+   视口窄于 1080 时不并排，改由 .dr-doc 铺满整条抽屉（JS 切 .doc-full）。 */
+.drawer.doc-on{width:min(var(--dr-wide-w,1180px),96vw)}
+.drawer.doc-on .dr-pane{flex:0 0 auto;width:var(--dr-pane-w,460px)}
+.drawer.doc-on .dr-split{display:block}
+.drawer.doc-on .dr-doc{display:flex}
+.drawer.doc-full .dr-pane{display:none}
+.drawer.doc-full .dr-split{display:none}
+
+.dr-split{
+  display:none;flex:0 0 auto;width:11px;cursor:col-resize;
+  background:transparent;position:relative;z-index:1;
+}
+.dr-split::before{
+  content:"";position:absolute;top:0;bottom:0;left:5px;width:1px;
+  background:rgba(120,136,142,.24);
+}
+.dr-split:hover::before,.dr-split.hot::before{background:var(--orange);width:2px;left:4px}
+
+/* 文档预览是内容层：必须不透明，字压在上面不能随滚动抖 */
+.dr-doc{
+  display:none;flex:1 1 auto;min-width:0;flex-direction:column;overflow:hidden;
+  background:var(--ctl-inset);
+}
+.dr-doc-h{
+  flex:0 0 auto;display:flex;align-items:center;gap:7px;
+  padding:9px 12px 9px 14px;border-bottom:1px solid rgba(120,136,142,.20);
+  background:var(--ctl-inset);
+}
+.dr-doc-tabs{flex:1;min-width:0;display:flex;gap:4px}
+/* 只写差量：材质见「按钮」总则 */
+.doc-tab{font-size:11px;padding:4px 10px;border-radius:var(--radius-sm)}
+.doc-tab.on{
+  color:var(--accent-text);font-weight:650;
+  border-color:var(--danger-edge);background:var(--orange-soft);
+}
+.dr-doc-b{
+  flex:1;min-height:0;overflow:auto;padding:18px 24px 40px;
+  font-size:13px;line-height:1.85;color:var(--text-1);
+}
+.dr-doc-b:empty:before{
+  content:"还没有需求说明。左边点「生成需求」。";
+  color:var(--text-4);font:11px var(--font-mono);
+}
+
+/* 宽版 markdown：给预览栏用，字号比抽屉里的小卡片大一档 */
+.doc-md h2{font-size:14px;font-weight:800;margin:22px 0 8px;letter-spacing:-.1px}
+.doc-md h2:first-child{margin-top:0}
+.doc-md h3{font-size:13px;font-weight:750;margin:16px 0 6px}
+.doc-md h4{font-size:12.5px;font-weight:750;margin:13px 0 5px}
+.doc-md p{margin:8px 0}
+.doc-md ul,.doc-md ol{margin:8px 0;padding-left:22px}
+.doc-md li{margin:4px 0}
+.doc-md li::marker{color:var(--text-3)}
+.doc-md b{font-weight:750}
+.doc-md code{
+  background:var(--silver-00);border:1px solid var(--hair);padding:1px 5px;
+  border-radius:var(--radius-xs);font:12px var(--font-mono);color:var(--text-2);
+}
+.doc-md pre{
+  margin:10px 0;padding:10px 12px;overflow:auto;
+  background:var(--silver-00);border:1px solid var(--hair);border-radius:var(--radius-sm);
+}
+.doc-md pre code{background:none;border:0;padding:0;font-size:11.5px;line-height:1.65}
+.doc-md hr{border:0;border-top:1px solid var(--hair);margin:18px 0}
+.doc-md blockquote{
+  margin:10px 0;padding:2px 0 2px 12px;border-left:3px solid var(--line);
+  color:var(--text-2);
+}
+.doc-md a{color:var(--accent-text);text-decoration:none;border-bottom:1px solid rgba(250,70,22,.32)}
+.doc-md a:hover{color:var(--accent-text);border-bottom-color:var(--danger-edge)}
+/* 表格：验收标准这类对照内容就是要能对齐看 */
+.doc-md table{
+  width:100%;margin:12px 0;border-collapse:collapse;font-size:12.5px;
+  border:1px solid var(--line);border-radius:var(--radius-sm);overflow:hidden;
+}
+/* 用 tr > * 写单元格公共底，th 只写表头差量 —— 同一个选择器写两遍会被 audit 拦 */
+.doc-md tr > *{
+  padding:7px 10px;text-align:left;vertical-align:top;
+  border-bottom:1px solid var(--hair);
+}
+.doc-md th{background:var(--silver-00);font-weight:750;color:var(--text-1);font-size:11.5px;letter-spacing:.2px}
+.doc-md tr:last-child td{border-bottom:none}
+.dr-head{
+  flex:0 0 auto;padding:16px 24px 12px;
+  display:flex;align-items:flex-start;gap:9px;
+  border-bottom:1px solid var(--hair);
+  background:var(--ctl-inset);position:relative;z-index:2;
+}
+.dr-head .ttl{flex:1;min-width:0}
+.dr-head .ttl b{font-size:21px;font-weight:750;display:block;line-height:1.35;overflow-wrap:anywhere}
+/* 标题就地编辑：点一下 b 换成 input。只写差量 —— 材质走「输入框」总则 */
+.dr-head .ttl b[data-edit]{cursor:text;border-radius:var(--radius-xs);transition:background .14s, box-shadow .14s}
+.dr-head .ttl b[data-edit]:hover{background:var(--silver-00);box-shadow:inset 0 0 0 1px var(--ctl-edge)}
+.dr-title-in{
+  width:100%;font-size:13.5px;font-weight:750;line-height:1.45;letter-spacing:-.2px;
+  padding:3px 7px;
+}
+.dr-cta{display:flex;gap:7px;align-items:center;flex-wrap:wrap}
+.dr-cta button{font-size:11.5px;padding:6px 12px}
+.dr-ctl{display:flex;align-items:flex-start;gap:6px;flex-shrink:0}
+.dr-more{position:relative}
+.dr-more summary{list-style:none;cursor:pointer}
+.dr-more summary::-webkit-details-marker{display:none}
+.dr-more-menu{
+  position:absolute;right:0;top:calc(100% + 4px);min-width:132px;padding:4px;
+  border:1px solid var(--ctl-edge);border-radius:var(--radius-md);
+  background:var(--glass-strong-a);background:color-mix(in srgb,var(--glass-strong-a) 78%,transparent);
+  box-shadow:var(--shadow-2);
+  -webkit-backdrop-filter:var(--glass-blur-lite);backdrop-filter:var(--glass-blur-lite);
+}
+.dr-more-options{display:grid;gap:4px;background:var(--ctl-inset);border-radius:var(--radius-sm)}
+.dr-more-options button{justify-content:flex-start;padding:6px 8px}
+.dr-back{align-self:flex-start;margin:8px 24px 0}
+/* 「还缺这些」：内容层，实底，逐条列 */
+.dr-gaps{margin:0;padding-left:16px;font-size:12px;line-height:1.75;color:var(--text-2)}
+.dr-gaps li{margin:2px 0}
+/* 1B 需求查证：事实 / 建议 / 待确认三组。事实必须带出处，建议不能伪装成结论 */
+.ver-status{font-size:12px;color:var(--text-2);line-height:1.7}
+.ver-status b{color:var(--text-1)}
+.ver-group{margin-top:10px}
+.ver-group:first-child{margin-top:0}
+.ver-h{font-size:11px;font-weight:750;letter-spacing:.3px;color:var(--text-3);margin-bottom:4px}
+.ver-list{margin:0;padding-left:16px;font-size:12px;line-height:1.7;color:var(--text-2)}
+.ver-list li{margin:3px 0}
+.ver-src{font:10.5px var(--font-mono);color:var(--text-3);margin-left:4px;word-break:break-all}
+.ver-quote{display:block;margin-top:2px;padding-left:8px;border-left:2px solid var(--line);
+  color:var(--text-3);font:10.5px var(--font-mono);white-space:pre-wrap}
+.ver-q{font-size:12px;line-height:1.7;color:var(--text-1)}
+.ver-opt{margin:2px 0 0 14px;color:var(--text-2);font-size:11.5px}
+.ver-foot{margin-top:10px;font:10.5px var(--font-mono);color:var(--text-3);word-break:break-all}
+.ver-err{margin-top:8px;font-size:11.5px;color:var(--p0);line-height:1.6}
+.ver-decision{margin-top:12px;padding-top:10px;border-top:1px solid var(--line)}
+.ctx-wrap{display:flex;flex-direction:column;gap:6px}
+.ctx-body{width:100%;min-height:96px;resize:vertical;font:12px/1.6 var(--font-ui);padding:8px;border:1px solid var(--line);border-radius:var(--radius-sm);background:var(--silver-00);color:var(--text-1)}
+.ctx-hint{font-size:10.5px;color:var(--text-3);line-height:1.6}
+.art-list{display:flex;flex-direction:column;gap:5px}
+.art-row{display:flex;flex-direction:column;gap:2px;font-size:12px}
+.art-row a{color:var(--accent-text);text-decoration:none;font:11px var(--font-mono)}
+.art-meta{font:10.5px var(--font-mono);color:var(--text-3);word-break:break-all}
+.agent-summary{margin:8px 0;padding:8px 10px;border:1px solid var(--line);border-radius:var(--radius-sm);background:var(--silver-00)}
+.agent-summary-body{font-size:12px;line-height:1.65;color:var(--text-2)}
+.agent-summary-body h2{font-size:11px;margin:6px 0 2px}
+.mat-wrap{display:flex;flex-direction:column;gap:8px}
+.mat-role-row{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text-2)}
+.mat-meta{font:10.5px var(--font-mono);color:var(--text-3);word-break:break-all}
+.mat-body{max-height:360px;overflow:auto}
+.mat-handoff{display:flex;flex-direction:column;gap:6px;margin-top:8px;padding-top:8px;border-top:1px solid var(--line)}
+.tl-list{display:flex;flex-direction:column;gap:5px}
+.tl-row{display:grid;grid-template-columns:54px 64px 1fr;gap:6px;font-size:11.5px;line-height:1.5}
+.tl-time{color:var(--text-3);font:10.5px var(--font-mono)}
+.tl-kind{color:var(--text-3);font:10.5px var(--font-mono)}
+.tl-title{color:var(--text-1)}
+.tl-detail{grid-column:3;color:var(--text-3);word-break:break-all}
+.cap-list{display:flex;flex-direction:column;gap:5px}.cap-row{font-size:11.5px;line-height:1.55;color:var(--text-2)}
+.cap-sub{font:10.5px var(--font-mono);color:var(--text-3);word-break:break-all}
+.row-inline{display:flex;align-items:center;gap:8px;margin-top:6px}
+.role-default-line{
+  display:grid;grid-template-columns:96px 88px minmax(0,1fr) 88px 156px;
+  gap:8px;align-items:center;padding:8px;
+}
+.role-default-head{background:var(--table-head);border-radius:var(--radius-sm);font-size:11.5px;color:var(--text-2)}
+.role-default-row{border-bottom:1px solid var(--line)}
+.role-default-row > span{font-size:11.5px;color:var(--text-2);white-space:nowrap}
+.role-default-row input,.role-default-row select{width:100%;min-width:0;height:32px;font-size:11.5px}
+.role-default-row input[data-role-skill]{padding:0 8px}
+.role-default-row .sel-btn{width:100%}
+.cfg-label{display:none}
+.cfg-role-more{margin-top:12px}
+.cfg-role-more > summary{margin-bottom:8px}
+@media (width < 640px){
+  .role-default-head{display:none}
+  .role-default-row{
+    grid-template-columns:96px minmax(0,1fr) minmax(0,1.6fr);align-items:end;margin-bottom:8px;
+    border:1px solid var(--line);border-radius:var(--radius-md);
+  }
+  .role-default-row > span{align-self:center}
+  .role-default-row > div:last-child{grid-column:2/-1}
+  .cfg-label{display:block;margin-bottom:4px;font-size:10.5px;color:var(--text-3)}
+}
+.dec-list{display:flex;flex-direction:column;gap:8px}
+.dec-row{padding:14px;border:1px solid var(--line);border-radius:var(--radius-sm);background:var(--silver-00)}
+.dec-q{font-size:16px;font-weight:650;overflow-wrap:anywhere;line-height:1.55;color:var(--text-1)}
+.dec-meta{font:12px/1.55 var(--font-ui);overflow-wrap:anywhere;color:var(--text-3);margin:4px 0}
+.dec-handoff{font:10.5px var(--font-mono);color:var(--text-2);margin:4px 0 6px;word-break:break-all}
+.dec-act{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+/* 决策选项平铺成单选：2–4 项时逐条显示影响，不默认选中。
+   样式复用 .chk 的原生 radio + .box，这里只写「一行选项」的材质差量。 */
+.dec-choices{display:flex;flex-direction:column;gap:6px;margin:6px 0}
+.dec-choice{
+  display:flex;align-items:flex-start;gap:9px;width:100%;
+  padding:8px 9px;border:1px solid var(--ctl-edge);
+  border-radius:var(--radius-sm);background:var(--table-row-hi);
+  white-space:normal;cursor:pointer;
+}
+.dec-batch .dec-row{padding:10px 12px}
+.dec-batch .dec-q{font-size:14px}
+.dec-batch .dec-choices{flex-flow:row wrap;margin-bottom:0}
+.dec-batch .dec-choice{width:auto;max-width:100%;min-width:0;flex:1 1 auto}
+.dec-batch + .mini-btn{margin-top:10px;min-height:36px;width:100%}
+.dec-choice:hover{border-color:var(--ctl-edge-hi);background:var(--table-bg)}
+.dec-choice:has(input:checked){border-color:var(--orange);background:var(--orange-soft)}
+.dec-choice:has(input:disabled){opacity:.6;cursor:default}
+.dec-choice-main{display:flex;flex-direction:column;gap:2px;min-width:0}
+.dec-choice-label{font:14px/1.5 var(--font-ui);color:var(--text-1);overflow-wrap:anywhere}
+.dec-choice-impact{font:12px/1.5 var(--font-ui);color:var(--text-3);overflow-wrap:anywhere}
+.dec-note{width:100%;min-height:54px;margin:6px 0 8px;padding:7px 9px;resize:vertical;font:13px/1.55 var(--font-ui)}
+.dec-batch .dec-note{margin:6px 0 0;min-height:46px}
+.dec-note-saved{margin:4px 0 0;font-size:12.5px;line-height:1.6;color:var(--text-2);white-space:pre-wrap;overflow-wrap:anywhere}
+.review-box{display:flex;flex-direction:column;gap:6px}
+.auto-review{display:flex;flex-direction:column;gap:6px;margin-bottom:8px}
+.dec-inbox{display:flex;flex-direction:column;gap:6px}
+.dlg .dec-inbox-row{display:block;text-align:left;padding:12px;height:auto;white-space:normal;overflow-wrap:anywhere}
+.dec-inbox-row span{display:block}
+.dec-inbox-q{font-size:14px;font-weight:600;color:var(--text-1);line-height:1.55}
+.dec-inbox-meta{font:12px/1.5 var(--font-ui);color:var(--text-3);margin-top:4px}
+/* 独立加载失败时保留旧行，状态条说明「可能已过期」并给出局部重试。 */
+.dec-inbox-status{
+  display:flex;align-items:center;justify-content:space-between;gap:8px;
+  padding:6px 8px;border:1px solid var(--orange-soft-edge);
+  border-radius:var(--radius-sm);background:var(--orange-soft);
+  font:11px/1.5 var(--font-ui);color:var(--text-2);
+}
+.dec-inbox-status > span{min-width:0;overflow-wrap:anywhere}
+.dec-inbox-status .mini-btn{flex:0 0 auto}
+.dec-inbox-error{color:var(--danger-text)}
+.dec-inbox-more{display:flex;justify-content:center;padding:4px 0 2px}
+/* 原文编辑：textarea 高度自适应内容（JS 写 height），这里只给范围 */
+.sect-edit{width:100%;min-height:64px;font-size:12px;line-height:1.72;padding:8px 10px;resize:vertical}
+/* 抽屉里的待发附件：复用底栏 .thumb 的材质，只差在排布 */
+.dr-thumbs{display:flex;gap:6px;flex-wrap:wrap}
+.dr-thumbs:empty{display:none}
+/* 消息气泡里的附件：图可点开（走 #lightbox），文件是链接 */
+.dm .atts{display:flex;gap:5px;flex-wrap:wrap;margin-top:6px}
+.dm .atts img{
+  width:76px;height:76px;object-fit:cover;border-radius:var(--radius-sm);
+  border:1px solid var(--line);cursor:zoom-in;display:block;
+}
+.dm .atts img:hover{outline:1px solid var(--orange)}
+.dm .atts a{
+  font:10.5px var(--font-mono);color:var(--accent-text);text-decoration:none;
+  padding:2px 8px;border-radius:999px;border:1px solid var(--ctl-edge);
+  background:var(--table-bg);display:inline-flex;align-items:center;gap:4px;
+}
+.dm .atts a:hover{border-color:var(--danger-edge)}
+.dm.me .atts a{color:var(--on-dark);background:rgba(255,255,255,.14);border-color:rgba(255,255,255,.28)}
+#drDelete{color:var(--text-3);font-size:11px;padding:3px 8px}
+#drDelete:hover{color:var(--danger-text);border-color:var(--danger-edge);background:var(--banner-bad-bg)}
+.dr-meta{margin-top:7px}
+.dr-fields{
+  display:flex;gap:6px;flex-wrap:wrap;align-items:center;
+}
+.dr-fields .dr-lock{flex-basis:100%;margin-top:0}
+/* 抽屉里的快捷下拉：走行内档，比弹窗里的更紧凑一点 */
+.dr-fields .sel--inline .sel-btn{height:27px;font-size:11px;border-radius:var(--radius-sm)}
+.dr-fields .sel--inline .sel-btn .lbl{max-width:120px}
+/* 详情页页签：固定不滚，内容区各自滚动。页签沿用 .doc-tab 的按钮材质，
+   只在激活态加橙色底，避免又造一套 tab 样式。 */
+.dr-tabs{
+  flex:0 0 auto;display:flex;gap:6px;padding:8px 24px;overflow-x:auto;
+  border-bottom:1px solid var(--hair);
+  background:var(--ctl-inset);
+}
+.dr-tab-cnt{margin-left:4px;font:10px var(--font-mono);color:var(--text-3)}
+.doc-tab.on .dr-tab-cnt{color:var(--accent-text)}
+.dr-tab-dot{
+  display:none;width:5px;height:5px;border-radius:50%;background:var(--doing);
+  margin-left:5px;vertical-align:middle;
+}
+.dr-tabbody{flex:1;min-height:0;display:flex;flex-direction:column;overflow:clip}
+.dr-agents{
+  flex:1;min-height:0;overflow:auto;padding:13px 16px;
+  display:flex;flex-direction:column;gap:8px;
+}
+/* 会话列表的标题栏不折叠。 */
+.dr-agents-top .sect-h{cursor:default}
+.agent-quick{display:grid;grid-template-columns:92px minmax(0,1fr) auto;gap:6px;align-items:center}
+/* 讨论行固定在需求内容与聊天面板之间：聊天展开后仍能点回去收起 */
+.dr-detail{
+  flex:1;min-height:0;overflow:auto;
+  padding:16px 24px 24px;display:flex;flex-direction:column;gap:12px;
+}
+.dr-detail:empty{display:none}
+/* 这条是「内容看不全」的真凶，不是多余的保险：
+   .dr-detail 是 column flex 容器，.sect 作为子项默认 flex-shrink:1，
+   会被压进容器高度以内，再被自己的 overflow:hidden 裁掉 ——
+   scrollHeight 永远等于 clientHeight，滚动条不出现、滚轮也转不动。
+   实测：946px 的需求只剩 281px 可见，剩下的静默消失。 */
+.dr-detail > *{flex:0 0 auto}
+.dr-sections,.dr-overview{display:grid;gap:12px}
+.sect-group-h{margin:4px 0 0;font-size:12px;color:var(--text-3)}
+.drawer [hidden]{display:none!important}
+.dr-overview h3{margin:0;font-size:14.5px}
+.dr-overview p{margin:0;overflow-wrap:anywhere}
+.dr-next{display:grid;gap:6px;padding:12px;border:1px solid var(--hair);
+  border-radius:var(--radius-md);background:var(--silver-00)}
+.dr-next.attention{border-color:var(--danger-edge)}
+.dr-next-label{color:var(--text-3);font-size:12px}
+.dr-next.attention .dr-next-label{color:var(--accent-text)}
+/* 交付单里的「下一步」：先给动作，再给摘要和明细。 */
+.dr-priority{display:grid;gap:6px;padding:11px 12px;border:1px solid var(--orange-soft-edge);
+  border-radius:var(--radius-md);background:var(--orange-soft)}
+.dr-priority.alert{border-color:var(--danger-edge);background:var(--silver-00)}
+.dr-priority.is-done{border-color:var(--hair);background:var(--silver-00)}
+.dr-priority-label{font:10.5px var(--font-mono);letter-spacing:.4px;color:var(--accent-text)}
+.dr-priority.alert .dr-priority-label{color:var(--danger-text)}
+.dr-priority.is-done .dr-priority-label{color:var(--text-3)}
+.dr-priority h4{margin:0;font-size:13.5px;color:var(--text-1)}
+.dr-priority p{margin:0;font-size:12px;line-height:1.6;color:var(--text-2);overflow-wrap:anywhere}
+.dr-delivery-head{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.dr-delivery-head h3{flex:1;min-width:0}
+.dr-outcome-state{padding:2px 8px;border:1px solid var(--hair);border-radius:999px;
+  font:10.5px var(--font-mono);color:var(--text-2);background:var(--table-bg);white-space:nowrap}
+.dr-outcome-state.is-ok{color:var(--ok-text)}
+.dr-outcome-state.is-warn{color:var(--warn-text)}
+.dr-outcome-state.is-bad{color:var(--danger-text)}
+.dr-outcome{display:grid;gap:8px;padding:10px;border:1px solid var(--hair);
+  border-radius:var(--radius-md);background:var(--table-bg);min-width:0}
+.dr-outcome h4{margin:0;font-size:12.5px;font-weight:750;color:var(--text-2);letter-spacing:.2px}
+.dr-outcome-summary{margin:0;font-size:12.5px;line-height:1.6;color:var(--text-2);overflow-wrap:anywhere}
+.dr-outcome-full > summary{cursor:pointer;font-size:11px;color:var(--text-3)}
+.dr-outcome-full[open] > summary{margin-bottom:6px}
+.dr-outcome-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;min-width:0}
+.dr-stat{display:grid;gap:1px;min-width:0;padding:7px 9px;border:1px solid var(--hair);
+  border-radius:var(--radius-sm);background:var(--silver-00)}
+.dr-stat-h{font:10.5px var(--font-mono);color:var(--text-3);letter-spacing:.2px}
+.dr-stat b{font-size:12.5px;line-height:1.45;color:var(--text-1);overflow-wrap:anywhere}
+.dr-stat small{font:10.5px/1.5 var(--font-mono);color:var(--text-3);overflow-wrap:anywhere}
+.dr-stat.is-ok b{color:var(--ok-text)}
+.dr-stat.is-warn b{color:var(--warn-text)}
+.dr-stat.is-bad b{color:var(--danger-text)}
+.dr-outcome-links{display:flex;gap:7px;flex-wrap:wrap;align-items:center;
+  padding-top:7px;border-top:1px solid var(--hair)}
+.dr-outcome-links .mini-btn{font-size:11.5px;padding:5px 10px}
+.dr-outcome-k{font:10.5px var(--font-mono);color:var(--text-3);letter-spacing:.3px}
+.dr-stages{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:4px}
+.dr-stages .dr-stage{text-align:center;padding:5px 0;border-radius:var(--radius-sm)}
+@media(max-width:520px){.dr-stage-num{display:none}}
+.dr-next .flow-actions .mini-btn{min-height:34px;padding-inline:12px}
+.dr-next .dr-priority h4{font-size:15px;color:var(--text-1)}
+.dr-next .dr-priority{gap:9px}
+.dr-stage{padding:3px 8px;border:1px solid var(--hair);border-radius:999px;
+  font-size:11px;color:var(--text-3);background:var(--silver-00)}
+.dr-stage.done{color:var(--text-2)}
+.dr-stage.on{border-color:var(--orange-soft-edge);color:var(--accent-text);background:var(--orange-soft)}
+.dr-clarify-wrap{border:1px solid var(--hair);border-radius:var(--radius-md);
+  padding:10px 12px;background:var(--silver-00);display:grid;gap:8px}
+.dr-clarify-wrap > summary{cursor:pointer;font-size:12.5px;color:var(--text-2)}
+.dr-clarify-wrap[open] > summary{margin-bottom:2px}
+.dr-clarify{display:grid;gap:8px}
+.flow-questions{border:0;margin:0;padding:0;min-width:0}
+.flow-questions legend{padding:0;margin-bottom:5px;font-size:12.5px;color:var(--text-1)}
+.flow-options,.flow-actions{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+.flow-adv,.flow-detail > .flow-options{border-top:1px solid var(--hair);padding-top:8px}
+.flow-adv > summary{cursor:pointer;overflow-wrap:anywhere;padding:5px 0;font-size:12.5px;color:var(--text-2)}
+.flow-adv[open] > summary{margin-bottom:8px}
+.flow-adv .flow-options + .flow-options{margin-top:6px}
+.flow-model{display:flex;align-items:center;gap:6px;min-width:0;max-width:100%;font-size:12px;color:var(--text-2)}
+.flow-model label{flex:none}
+.flow-model .sel,.flow-model .sel-btn{min-width:0;flex:0 1 auto}
+.flow-model .sel-btn .lbl{max-width:180px}
+.flow-model .sel-fallback{min-width:0}
+.flow-option{display:inline-flex;gap:5px;align-items:center;border:1px solid var(--hair);
+  border-radius:999px;padding:4px 8px;cursor:pointer;font-size:12px}
+.flow-option:has(input:checked){border-color:var(--text-2);background:var(--orange-soft)}
+.flow-option input,.flow-check input{accent-color:var(--orange-cta);margin:0}
+.flow-input{max-width:100%;border:1px solid var(--hair);border-radius:var(--radius-sm);
+  padding:6px 8px;background:var(--glass-strong-a);color:var(--text-1);font:inherit;font-size:12px}
+.flow-custom{display:block;margin-top:6px;width:100%}
+#fastGo[hidden],#drAutopilotToggle[hidden],#drDocTabs [hidden],.flow-custom[hidden]{display:none}
+.flow-detail{display:grid;grid-template-columns:minmax(0,1fr);gap:9px}
+.flow-detail p{margin:0}
+.flow-detail h4{margin:0;font-size:12px;color:var(--text-2)}
+.flow-check{display:flex;gap:7px;align-items:baseline;margin:4px 0;font-size:12.5px}
+.flow-log{margin:5px 0;max-height:200px;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
+.card-flow{margin-top:6px;padding-top:5px;border-top:1px solid var(--hair);font-size:11.5px;
+  color:var(--text-2);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.card-flow.attention{color:var(--text-1);font-weight:600}
+.card-flow[data-tone="running"]{color:var(--text-2)}
+.card-flow[data-tone="failed"]{color:var(--danger-text)}
+.card-flow[data-tone="review"]{color:var(--warn-text)}
+.card-flow[data-tone="ready"]{color:var(--ok-text)}
+.dr-clarify-thread{display:grid;gap:5px;max-height:180px;overflow:auto}
+.dr-clarify-msg{font-size:12px;line-height:1.55;color:var(--text-2);padding:5px 8px;
+  border-radius:var(--radius-sm);background:var(--table-bg)}
+.dr-clarify-msg.me{border-left:2px solid var(--orange-soft-edge)}
+.dr-clarify-msg span{display:block;font:10px var(--font-mono);color:var(--text-3)}
+.dr-consensus{border:1px solid var(--hair);border-radius:var(--radius-md);
+  padding:10px 12px;background:var(--silver-00);display:grid;gap:7px}
+.dr-consensus-body{font-size:12.5px;line-height:1.6;color:var(--text-2);overflow-wrap:anywhere}
+.dr-accept-h{font:11px var(--font-mono);color:var(--text-3)}
+.dr-evidence{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.dr-evidence a{color:var(--accent-text)}
+.drawer .sect{background:var(--table-bg)}
+.dr-detail .sect-h{font:12.5px var(--font-ui);letter-spacing:0;flex-wrap:wrap;
+  background:var(--silver-00);box-shadow:none}
+.dr-detail .sect-h:hover{background:var(--table-row-hi)}
+.dr-detail .sect-h:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}
+.sect-toggle{all:unset;display:flex;align-items:center;gap:7px;cursor:pointer}
+.sect-toggle:focus-visible{outline:2px solid var(--focus)}
+.dr-detail .sect-b{font-size:13.5px}
+.dr-overview .tl-row{grid-template-columns:70px 1fr}
+@media (max-width:1099px){
+  body:has(.drawer.on) .app{width:auto}
+  .drawer,.drawer.doc-on{width:100vw}
+  .dr-grip{display:none}
+  .dr-head,.dr-tabs,.dr-detail{padding-left:12px;padding-right:12px}
+  .dr-back{margin-left:12px}
+}
+.sect{
+  border:1px solid rgba(120,136,142,.24);border-radius:var(--radius-md);overflow:hidden;
+  background:var(--table-bg);box-shadow:var(--shadow-0);
+}
+.sect-h{
+  display:flex;align-items:center;gap:7px;padding:8px 11px;
+  background:linear-gradient(180deg,var(--sect-h-a),var(--sect-h-b));
+  cursor:pointer;font:10px var(--font-mono);letter-spacing:.5px;color:var(--text-2);
+  user-select:none;text-transform:uppercase;
+  box-shadow:var(--raise-hi);
+}
+.sect-h:hover{color:var(--ink);background:var(--table-row-hi)}
+.sect-h .arw{font-size:10px;transition:transform .16s;display:inline-block}
+.sect.open .sect-h .arw{transform:rotate(90deg)}
+.sect-h .spacer{flex:1}
+/* 只写差量：材质见「按钮」总则 */
+.sect-h .mini-btn{
+  font:10px var(--font-mono);padding:2px 8px;border-radius:var(--radius-sm);
+  text-transform:none;
+}
+.sect-h .mini-btn:hover{color:var(--accent-text);border-color:var(--danger-edge)}
+.sect-b{
+  display:none;padding:10px 12px;font-size:12px;line-height:1.72;
+  white-space:pre-wrap;word-break:break-word;color:var(--text-2);
+}
+.sect.open .sect-b{display:block}
+.sect-b img{max-width:100%;border-radius:var(--radius-sm);margin-top:6px;display:block;border:1px solid var(--line)}
+.sect-b .md h2,.sect-b .md h3,.sect-b .md h4{font-size:12px;margin:11px 0 5px;font-weight:750;letter-spacing:.2px}
+.sect-b .md h2:first-child{margin-top:0}
+.sect-b .md ul,.sect-b .md ol{margin:4px 0;padding-left:17px}
+.sect-b .md li{margin:2px 0}
+.sect-b .md code{background:var(--silver-00);border:1px solid var(--hair);padding:0 4px;border-radius:var(--radius-4);font:11px var(--font-mono)}
+.sect-b .md p{margin:5px 0}
+.sect-b .md b{font-weight:750}
+.sect-b .files{display:flex;flex-direction:column;gap:4px}
+.sect-b .files a{color:var(--accent-text);text-decoration:none;font:11px var(--font-mono)}
+.sect-b .files a:hover{text-decoration:underline}
+
+.dr-empty{
+  color:var(--text-3);font:11px/1.9 var(--font-mono);text-align:center;padding:24px 10px;
+  border:1px dashed rgba(120,136,142,.30);border-radius:var(--radius-md);
+  background:var(--silver-00);
+}
+.dm{display:flex;flex-direction:column;gap:4px;max-width:92%}
+.dm.me{align-self:flex-end;align-items:flex-end}
+
+.dr-foot{
+  flex:0 0 auto;padding:10px 16px 13px;
+  display:flex;flex-direction:column;gap:7px;
+  border-top:1px solid rgba(120,136,142,.20);
+  background:var(--ctl-inset);
+}
+.dr-foot textarea{
+  width:100%;min-height:38px;max-height:120px;resize:none;font-size:12.5px;
+  line-height:1.55;padding:9px 12px;
+}
+/* 拖文件到对话输入框上方时给个落点提示。只描边不换底 —— 输入框本身是内凹的，
+   再叠一层底色会看不出是"被覆盖"还是"坏了" */
+.dr-foot textarea.drop-hot{
+  border-color:var(--orange);
+  box-shadow:var(--ctl-inset-shadow), var(--ctl-focus-ring);
+}
+.dr-row{display:flex;align-items:center;gap:8px}
+.dr-row .hint{flex:1;font:10.5px var(--font-mono);color:var(--text-4)}
+.dr-row button{font-size:11.5px;padding:7px 14px}
+
+/* ---------- 其他 ---------- */
+#lightbox{
+  position:fixed;inset:0;background:rgba(20,28,32,.86);display:none;
+  place-items:center;z-index:99;cursor:zoom-out;
+}
+#lightbox.on{display:grid}
+#lightbox img{max-width:92vw;max-height:92vh;border-radius:var(--radius-sm);border:1px solid var(--lightbox-edge)}
+.toast{
+  position:fixed;left:50%;bottom:22px;transform:translateX(-50%) translateY(10px);
+  background:var(--deep-2);color:var(--on-dark);border:1px solid var(--deep-line);border-radius:var(--radius-sm);
+  padding:9px 16px;font:11px var(--font-mono);opacity:0;pointer-events:none;
+  transition:.22s;z-index:80;
+}
+.toast.on{opacity:1;transform:translateX(-50%) translateY(0)}
+/* 顶部横幅：首屏连不上 / 后端是旧版本。
+   fixed 是因为 .app 是整屏 grid，往流里插一个元素会把布局挤坏；
+   出现时给 body 加 .boot-open，把 app 往下让开。
+
+   ⚠️ 让开的距离**不能写死 34px**：错误文案里带一条长路径或一段
+   校验原因（"连不上任务服务：connect ECONNREFUSED 127.0.0.1:46001 …"）
+   在窄窗口会折成两行，横幅实测 38px，而 .app 只让 34px —— 多出来的
+   4px 正好压住顶栏下沿。现在用 --boot-h，由 JS 量完实际高度写进去。 */
+/* z-index 69：横幅是**页面级**提示，要压住顶栏(3) / 看板头(5)，
+   但必须让位给抽屉和它的遮罩(70/71)。
+   原来给的是 95，比两者都高 —— 抽屉一开，横幅正好盖住抽屉标题栏那 34px，
+   右上角的「删」和「×」点不到，而且失败是静默的（看起来像抽屉没渲染完）。
+   STYLE.md 第五节的分层表已经登记这一档。 */
+.boot-bar{
+  position:fixed;top:0;left:0;right:0;z-index:69;
+  display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+  min-height:34px;padding:6px 16px;font:11.5px var(--font-ui);
+  background:var(--banner-bad-bg);color:var(--banner-bad-ink);
+  border-bottom:1px solid var(--banner-bad-edge);
+}
+.boot-bar.bad{background:var(--banner-bad-bg);color:var(--banner-bad-ink);border-bottom:1px solid var(--banner-bad-edge)}
+.boot-bar.warn{background:var(--banner-warn-bg);color:var(--banner-warn-ink);border-bottom:1px solid var(--banner-warn-edge)}
+/* 按钮必须用不透明的回声底：横幅本身就是实色，半透明白会让字透上来 */
+.boot-bar button{
+  margin-left:auto;font:11.5px var(--font-ui);padding:4px 12px;
+  border:1px solid currentColor;border-radius:var(--radius-sm);background:transparent;
+  color:inherit;cursor:pointer;opacity:1;
+}
+.boot-bar button:hover{background:rgba(255,255,255,.55)}
+body.boot-open .app{
+  margin-top:var(--boot-h,34px);
+  height:calc(100vh - var(--boot-h,34px));
+}
+.drop{
+  position:fixed;inset:0;background:rgba(250,70,22,.10);border:2px dashed var(--orange);
+  display:none;place-items:center;font:13px var(--font-mono);color:var(--ink);z-index:90;
+}
+.drop.on{display:grid}
+
+body.solo .sidebar{display:none}
+body.solo .app{grid-template-columns:minmax(0,1fr)}
+body.solo .board-area{display:none}
+body.solo .dock{border-top:none;justify-content:center}
+body.solo .dock .grow{max-width:720px}
+body.solo #collapseBtn{display:none}
+/* 屏幕真的窄的时候自动进窄轨，和手动收起长得一样。
+   ⚠️ 这一块是 .app.side-collapsed 那组的复制品（CSS 没有选择器继承），
+   改窄轨样式时两边必须一起改，否则手动收起和自动收起会长得不一样。 */
+@media (max-width:900px){
+  .app{grid-template-columns:68px minmax(0,1fr)}
+  .sidebar{padding:14px 8px 12px;align-items:center}
+  .side-scroll{width:100%;align-items:center}
+  .brand{justify-content:center;padding:2px 0 18px;gap:0}
+  .brand > div:nth-child(2){display:none}
+  .brand-mark{width:32px;height:32px}
+  .section-head{width:100%;justify-content:center;padding:0}
+  .side-add{display:none}
+  .section-title{font-size:0;padding:0;width:100%;height:1px;
+    background:var(--rail-line);margin:10px 0 12px;opacity:.6}
+  .menu{gap:6px;width:100%;align-items:center}
+  .nav-link{width:46px;height:44px;padding:0;justify-content:center;border-radius:var(--radius-md);overflow:hidden}
+  .nav-link .name{gap:0;justify-content:center}
+  .nav-link .ico-text{display:none}
+  .nav-link .name > span:not(.ico-initial){display:none}
+  .nav-link .ico-folder{display:none}
+  .nav-sub{display:none}
+  .nav-link .ico-initial{
+    display:grid;place-items:center;width:26px;height:26px;line-height:1;
+    font:700 13px/1 var(--font-ui);border-radius:var(--radius-sm);
+  }
+  .nav-link .cnt{display:none}
+  .nav-link svg{width:18px;height:18px}
+  .nav-link::before{left:-6px}
+  .nav-link.active::before{height:20px}
+  .sidebar-bottom{width:100%;padding:8px 0 0}
+  .sysbar{padding:6px;justify-content:center;background:transparent;border-color:transparent;box-shadow:none}
+  .sys-online,.sys-sum{display:none}
+  .side-gear{width:40px;height:38px;border-radius:var(--radius-sm)}
+  .side-gear svg{width:18px;height:18px}
+  .sidebar-foot{display:none}
+}
+
+/* ---------- 材质降级 & 无障碍 ---------- */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .dr-more-menu{background:var(--solid-menu)}
+}
+@media (prefers-reduced-transparency: reduce) {
+  .dr-more-menu{background:var(--solid-menu);-webkit-backdrop-filter:none;backdrop-filter:none}
+  .sidebar::before{display:none}
+}
+@media (pointer:coarse){
+  .nav-link,.icon-btn,.mini-btn,.doc-tab,.dlg button,.sel-btn,.sel-opt,.rel-pick,.chk,.pick-item,
+  .dock .go,.sect-toggle,.dr-cta button,.dr-row button,.rail-toggle{
+    min-height:44px
+  }
+  .icon-btn,.dlg button,.rail-toggle{min-width:44px}
+  .agent-form .combo-toggle{min-width:0;min-height:0}
+  .chk,.rel-pick{align-items:center}
+}
+/* 系统减少动效设置：位移、缩放和抽屉滑动全部关掉。
+   颜色与阴影的淡入淡出不产生位移，保留。 */
+@media (prefers-reduced-motion: reduce) {
+  .app,.drawer,.dr-grip::before,.dr-split::before,.nav-link::before,
+  .sel-menu,.sel-btn .carw,.combo .combo-toggle svg,.sect-h .arw,.toast,
+  .card,.card:hover,.card:active,.chk .box::after,.rel-pick .box::after{transition:none!important}
+  .card:hover{transform:none}
+  .sel.open .sel-menu{transform:none}
+}
+/* 工作台使用内容面和分隔线，强调色只标记需要操作的行。 */
+.board-area.at-home > :is(header.top,.board-scroll){display:none}
+.workspace{overflow:auto;min-height:0;flex:1;container-type:inline-size;background:var(--silver-00)}
+.ws-inner{max-width:1160px;margin:auto;padding:32px clamp(16px,4cqw,50px) 48px}
+.ws-heading{display:flex;gap:16px;align-items:center;justify-content:space-between;flex-wrap:wrap;margin-bottom:28px}
+.ws-heading h1{font-size:clamp(23px,3cqw,30px);line-height:1.35;letter-spacing:-.6px}
+.ws-heading p{color:var(--text-3);font-size:13px;line-height:1.65;margin:6px 0 0}
+.ws-heading .mini-btn{font-size:13px;padding:9px 14px}
+.ws-grid{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(250px,1fr);gap:32px}
+.ws-group{min-width:0;margin:0 0 26px}
+.ws-group h2{font-size:16px;display:flex;align-items:center;gap:9px;margin:0 0 12px}
+.ws-number{font:500 13px var(--font-mono);color:var(--text-3)}
+.ws-grid > div:first-child .ws-group:first-child .ws-number{color:var(--accent-text)}
+.ws-list{background:var(--table-bg);border:1px solid var(--hair);border-radius:var(--radius-md);overflow:hidden}
+.ws-row{border-radius:0;box-shadow:none;font:inherit;display:flex;width:100%;align-items:center;justify-content:space-between;text-align:left;gap:14px;padding:16px 18px;color:var(--text-1);background:transparent;border:0;cursor:pointer;overflow-wrap:anywhere}
+.ws-row + .ws-row{border-top:1px solid var(--hair)}
+.ws-row:hover{background:var(--table-row-hi)}
+.ws-row:focus-visible{outline:2px solid var(--focus);outline-offset:-3px}
+.ws-copy{min-width:0;display:grid;gap:4px}
+.ws-copy strong{font-size:15px;line-height:1.55;font-weight:620}
+.ws-copy small{font-size:12px;line-height:1.6;color:var(--text-3)}
+.ws-action{font-size:12px;line-height:1.6;color:var(--accent-text);flex:none;font-weight:600}
+.ws-side .ws-row{padding:13px 0}
+.ws-side .ws-list{background:none;border:0;border-radius:0;border-top:1px solid var(--line)}
+.ws-side strong{font-size:14px}
+.ws-side .ws-number{color:var(--text-3)}
+.ws-more{margin:10px 0 0}
+.ws-clear{padding:22px 18px;margin:0;font-size:14px;color:var(--text-2);line-height:1.8}
+.ws-alert{color:var(--danger-text);font-size:13px;line-height:1.8;margin-bottom:16px}
+.ws-alert button{margin-left:10px}
+.ws-first{max-width:580px;margin:clamp(30px,10vh,110px) auto;text-align:center}
+.ws-first svg{color:var(--text-2);margin-bottom:16px;width:82px}
+.ws-first h1{font-size:26px}
+.ws-first p{font-size:14px;margin:12px 0 22px;color:var(--text-2);line-height:1.7}
+.ws-first .mini-btn{font-size:14px;padding:10px 18px}
+@container (max-width:760px){
+  .ws-grid{display:block}
+  .ws-inner{padding-top:20px}
+  .ws-heading{margin-bottom:20px}
+}
+@container (max-width:420px){
+  .ws-row{align-items:flex-start;flex-direction:column;gap:6px;padding:13px}
+}
+@media(max-width:600px){
+  .topbar{padding:0 12px;gap:8px;height:46px}
+  .breadcrumb{font-size:0;gap:0;min-width:0}
+  #crumbView{font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .top-actions{flex:none}
+  .signal{font-size:11px}
+  .dock{padding:9px 12px 13px;flex-wrap:wrap}
+  .dock .side{gap:4px}
+  .dock .go{padding:0 10px}
+  .dock:has(#fastGo:not([hidden])) .grow{flex-basis:100%}
+  .dock .grow{min-width:92px}
+}

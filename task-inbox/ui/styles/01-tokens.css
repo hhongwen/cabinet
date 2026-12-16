@@ -1,0 +1,192 @@
+:root{
+  --silver-00:#F7F8F8; --silver-50:#F1F3F3; --silver-200:#CBD2D4;
+  --slate-700:#566168;
+  --ink:#151A1E; --orange:#FA4616; --orange-soft:#FFE5DC;
+  /* 选中态的浅橙底分三档：静态 / 悬停 / 边线。原来这三处各自写死
+     #ffdccf / #f1cab9 / #e9b6a4，改一处另两处就不同步。 */
+  --orange-soft-hi:#FFDCCF; --orange-soft-edge:#F1CAB9; --orange-soft-edge-hi:#E9B6A4;
+  /* 主按钮的 hover 是一档独立的深橙，和静态态同族但不是同一个值 */
+  --orange-cta-hover-hi:#CD3D13; --orange-cta-hover:#C93C10;
+  /* 白字按钮/徽章必须用深橙：#FA4616 配白字只有 3.53:1，不够 AA */
+  --orange-cta:#C93610; --orange-cta-hi:#CD3912; --orange-cta-deep:#A83209;
+  /* ---------- 圆角：一条阶梯，别再一格格加 ----------
+     原来这里有 21 种半径（2/4/5/6/7/8/9/10/11/12/13/14/19/25px…），
+     6/7/8/9/10 之间肉眼分不出，却让"改一处忘一处"变成必然。
+     现在只留 6 档，语义写死：
+
+       --radius-2   2px   贴边的小块（进度条、内联 code 的角）
+       --radius-4   4px   内嵌标签里的极小角
+       --radius-xs  5px   勾选框、行内小标签
+       --radius-sm  9px   控件：按钮、输入框、下拉触发器
+       --radius-md 12px   卡片、表格外框、区块
+       --radius-lg 19px   看板列、抽屉（大面板）
+       --radius-xl 25px   弹窗
+       999px / 50%        胶囊与圆点，语义固定，不走阶梯
+
+     新增元素先问"它和谁是同一类"，选最近的一档，不要再造 11px。 */
+  --radius-2:2px; --radius-4:4px; --radius-xs:5px;
+  --radius-sm:9px; --radius-md:12px; --radius-lg:19px; --radius-xl:25px;
+  /* 抽屉宽度：--dr-w 是没开预览栏时那档（左边缘可拖），
+     --dr-wide-w 是开了预览栏之后整条的宽度（JS 按视口重算），
+     --dr-pane-w 是预览栏形态下左栏的宽度。三个各有各的用途，别合并。 */
+  --dr-w:560px; --dr-pane-w:460px; --dr-wide-w:1180px;
+
+  /* ---------- 材质层 ---------- */
+  --glass-strong-a:#FCFDFE;
+  --glass-hair:rgba(120,136,142,.26);
+  --glass-blur-lite:saturate(1.3) blur(9px);
+  /* 拟态：左上高光 */
+  --raise-hi:inset 0 1px 0 rgba(255,255,255,.92);
+  --shadow-1:0 1px 2px rgba(40,58,66,.06), 0 4px 12px -6px rgba(40,58,66,.14);
+  --shadow-2:0 2px 4px rgba(40,58,66,.05), 0 12px 26px -12px rgba(40,58,66,.20);
+  /* 投影只有四档，别再一条规则写一个：
+       --shadow-1  静态：控件、卡片、表格（最轻）
+       --shadow-2  悬停：和 1 同一族，抬起来一格
+       --shadow-0  只有贴边的一点点"存在感"，给卡片里的次级块
+       --shadow-halo 纯外圈的环形光（状态点）——只有扩散没有位移 */
+  --shadow-0:0 1px 2px rgba(40,58,66,.05);
+  --shadow-halo:0 0 0 3px rgba(53,130,112,.14);
+
+  /* ---------- 文字层级：只有四级，别再造新的灰 ---------- */
+  /* 侧栏和看板列的弱文本优先使用 text-3。 */
+  --text-1:var(--ink);      /* 正文、标题 */
+  --text-2:#465155;         /* 次要正文 */
+  --text-3:#5A666B;         /* 说明、标签 */
+  --text-4:#5F6B70;         /* 最弱：占位符、时间戳、计数 */
+
+  /* ---------- 线与状态色 ---------- */
+  --hair:#e3e9ea;           /* 最细的分隔线 */
+  --line:#c3cccf;           /* 控件 / 缩略图描边 */
+  --line-strong:#b7c2c5;    /* 旧版描边，逐步收敛到 --line */
+  /* 橙色**当文字**只有这一个入口。--orange 直接做字色是 3.53:1，
+     正文、链接、报错、提示一律用 --accent-text（5.69）或 --danger-text。
+     STYLE.md 里"白字必须配深橙"管的是同一件事的另一半：橙色两头都不能
+     直接碰文字 —— 既不能当白字的底，也不能自己当字色。 */
+  --accent-text:#b83c13;
+  --accent-text-hi:#a8340f; /* 选中态里更重一档的橙字 */
+  --ok:#358270;             /* 成功 / 在线 */
+  --ok-text:#2c7364;        /* 成功态文字 */
+  /* 待判断 / 进行中文字。原值 #b06a1f 在白底 4.26、页底 3.83、
+     自己的 14% 浅底上 3.59，三处都不过 AA。压到 #96551A 后 5.82/5.22/4.80。 */
+  --warn-text:#96551A;
+  /* 会话徽标「执行中」的字色：--doing 是点缀色，压在徽标底上只有 2.83。 */
+  --busy-text:#96551A;
+  --danger-text:#a32d2d;    /* 报错文字 */
+  --danger-edge:#e0b6aa;    /* 危险按钮描边 */
+  --danger-edge-hi:#d99e8b;
+  /* 顶部横幅（连不上服务 / 后端是旧版本）—— 只在这一处用，但别写死在规则里 */
+  --banner-bad-bg:#fff1ee; --banner-bad-ink:#8a2c14; --banner-bad-edge:#e8c2b8;
+  --banner-warn-bg:#fff8e6; --banner-warn-ink:#7a5810; --banner-warn-edge:#e8d9a8;
+  /* 「待澄清」：淡紫。和橙（要做）/ 绿（做完）都不撞，是"卡住了等人"的意思 */
+  --draft-ink:#6d5d86; --draft-bg:rgba(120,104,158,.15); --draft-edge:rgba(120,104,158,.34);
+  /* 「默认」= 未分配收件筐：中性灰，比橙弱一档 —— 它是提示，不是待办 */
+  --neutral-ink:#5b6b71; --neutral-bg:rgba(120,136,142,.16);
+  /* 卡片关系（【合】/【拆】）：两种都是"历史事实"，不是流程状态，
+     所以刻意避开橙(要做)/绿(做完)/紫(待澄清)，用冷色 —— 看板上不抢注意力 */
+  --merge-ink:#3d6480; --merge-bg:rgba(61,100,128,.14); --merge-edge:rgba(61,100,128,.34);
+  --split-ink:#4c4585; --split-bg:rgba(76,69,133,.14); --split-edge:rgba(76,69,133,.34);
+  /* 依赖【等 N】：和【合】同族的冷色，但换成青灰 —— 它跟合并一样是"约束"，
+     不是流程状态；同色系能让人一眼看出这三个不是一个东西里的同一件事以外，
+     又不会和橙(要做)/绿(做完)/紫(待澄清)/蓝(合并)/靛(拆分)撞色 */
+  --dep-ink:#2f6b72; --dep-bg:rgba(47,107,114,.14); --dep-edge:rgba(47,107,114,.34);
+  /* 关系徽章的「当前色」：默认取中性灰，.merge / .split 各自覆盖这三个。
+     放在 :root 是为了让 var() 有声明落点 —— 只写在修饰类里的话，
+     style-audit 会判 missing-token（它不认 var() 的 fallback 参数）。 */
+  --rel-ink:var(--neutral-ink); --rel-bg:var(--neutral-bg); --rel-edge:rgba(120,136,142,.30);
+  /* 深色面（抽屉里"我说的"气泡、toast）上的文字 */
+  --on-dark:#eef3f4;
+
+  /* ---------- 控件层：所有按钮/输入框共用这一套，别各自写 ---------- */
+  --ctl-edge:rgba(120,136,142,.30);
+  --ctl-edge-hi:rgba(120,136,142,.46);
+  /* 凸起控件（按钮）与凹陷控件（输入框）是两种不同材质。
+     凹陷用纯色而非渐变：下拉框还要往 background-image 里塞箭头，
+     渐变写在 background 简写里会被那条规则整个重置掉。 */
+  --ctl-raise:linear-gradient(180deg,rgba(255,255,255,.96),rgba(238,243,244,.84));
+  --ctl-inset:#fcfdfd;
+  --dr-width:min(var(--dr-w),52vw);
+  --ctl-inset-shadow:inset 0 1px 3px rgba(120,136,142,.14), inset 0 -1px 0 rgba(255,255,255,.9);
+  --ctl-focus-ring:0 0 0 3px rgba(250,70,22,.12);
+
+  /* ---------- 表格视图（内容层，实色，不许玻璃）---------- */
+  /* 表格是"读字"的地方，整张表必须压在不透明底上：表头、行、悬停态全是实色。
+     表头还要 sticky（表格通常比视口高，滚到第 40 行时得知道每列是什么），
+     半透明的表头会让下面的行透上来，字直接糊掉。 */
+  --table-bg:#fff; --table-head:#eef2f3; --table-row-hi:#f6fafb;
+  --table-edge:rgba(120,136,142,.30);
+
+  --font-ui:Inter,"SF Pro Display","PingFang SC","Microsoft YaHei",system-ui,sans-serif;
+  --font-mono:"SFMono-Regular",Consolas,"Liberation Mono",monospace;
+
+  /* ---------- 优先级：一对 token（文字色 + 同族浅底）----------
+     卡片和抽屉里的那枚「P3 低」标签是**文字**，所以 --p0..--p4 必须是
+     能读的颜色，不能拿 --orange 那种点缀色当字色。
+       原值 #89959B / #AAB3B6 作为字只有 2.7 / 1.9，标签基本看不清；
+       左边条（--bar）没有文字，用同一组颜色仍然够重。
+     每对都是"字压在自己的浅底上 ≥ 4.5"，浅底压在卡片白上 ≈ 1.1（只做分区）。 */
+  --p0:#B8340E;            --p0-soft:#FCEDE8;   /* 字压浅底 5.21，字压白 5.94 */
+  --p1:#96551A;            --p1-soft:#FAF1E6;   /* 5.20 / 5.82 */
+  --p2:#4A6572;            --p2-soft:#ECF1F3;   /* 5.43 / 6.18 */
+  --p3:#5A666B;            --p3-soft:#EEF1F2;   /* 5.21 / 5.92 */
+  --p4:#646F74;            --p4-soft:#F2F4F5;   /* 4.68 / 5.16 */
+  --todo:var(--orange); --doing:#C77A2A; --done:#358270;
+
+  /* 品牌图标三色 */
+  --lg-bg:#D9DEE5; --lg-c:#111A24; --lg-line:#8E99A8;
+
+  /* 侧栏底色三段（提亮过一档：原来在 #cbd2d4 上文字只有 2.4:1） */
+  --side-top:#f0f3f3; --side-mid:#e7eced; --side-bot:#dde3e5;
+  /* 窄轨的分隔线 / 选区底色：都是"这片区域里唯一的一处"，但也不许写死。 */
+  --rail-line:#b9c3c6;
+  --select-bg:#F9B29E;
+
+  /* ---------- 深色面：抽屉里"我说的"气泡、toast、灯箱 ----------
+     这几处是整页唯一反过来的地方，色值必须成对出现，
+     否则改一处就变成"气泡是深灰、toast 是另一档深灰"。 */
+  --deep-2:#1E262B;
+  --deep-line:#6F8389;                  /* toast 描边 */
+  --lightbox-edge:#5A6A70;              /* 灯箱里图片的描边 */
+
+  /* ---------- 看板列计数徽章：三态各自的底 + 边 ----------
+     文字色已经在 --accent-text / --warn-text / --ok-text 里，
+     这里只补底色和描边，免得一个 .col-num 的规则里塞六个写死值。 */
+  --num-edge:#C6D0D3;
+  --num-todo-bg:#FDF0E9; --num-todo-edge:#F0C9B5;
+  --num-doing-bg:#FDF4E8; --num-doing-edge:#E8D2B4;
+  --num-done-bg:#EEF7F4; --num-done-edge:#C2DDD6;
+
+  /* 常驻表面与浮层的实色变量 */
+  --solid-topbar:#F4F7F8; --solid-filters:#FBFCFC; --solid-col:#EEF2F3;
+  --solid-float:#F7FAFB;  --solid-menu:#FBFDFD;
+  --focus:#B83C13;
+  /* 卡片悬停时的底色：比纯白暖半格，别写死 */
+  --card-hover-bg:#FDFEFE;
+  /* 主区背景三色标与两层柔光 */
+  --main-top:#F2F5F5; --main-mid:#EAEFF0; --main-bot:#E2E8EA;
+  --main-glow-a:#FFFFFF; --main-glow-b:#F6F9FA;
+  /* 主区那层几乎看不见的网格刻度（见 .main:before） */
+  --grid-line:#8a969b1f;
+  /* 抽屉里可折叠区块的标题条（.sect-h）两端 */
+  --sect-h-a:#FBFCFC; --sect-h-b:#F3F6F7;
+}
+/* 滚动条：默认那条 Windows 灰槽跟整页材质完全不搭，统一压细 */
+*{box-sizing:border-box;scrollbar-width:thin;scrollbar-color:rgba(120,136,142,.42) transparent}
+::-webkit-scrollbar{width:10px;height:10px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{
+  background:rgba(120,136,142,.36);
+  border:3px solid transparent;border-radius:999px;
+  background-clip:content-box;
+}
+::-webkit-scrollbar-thumb:hover{background:rgba(120,136,142,.58);background-clip:content-box}
+::-webkit-scrollbar-corner{background:transparent}
+html{height:100%}
+body{
+  height:100%; margin:0; background:var(--silver-50); color:var(--ink);
+  font:13.5px/1.6 var(--font-ui); overflow:hidden;
+  -webkit-font-smoothing:antialiased;
+}
+::selection{background:var(--select-bg); color:var(--ink)}
+button{font:inherit; cursor:pointer}
+input,select,textarea{font:inherit}
+
