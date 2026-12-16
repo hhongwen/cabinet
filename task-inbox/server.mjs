@@ -62,7 +62,9 @@ export const FALLBACK_PORTS = [46002, 46003, 46004, 46005];
 // 只 stat 不读内容，4 个文件的成本可以忽略。
 
 const WATCH_FILES = [
-  'core.mjs', 'storage.mjs', 'server.mjs', 'board.html', 'classify.mjs', 'chat.mjs', 'brief.mjs', 'backend.mjs',
+  'core.mjs', 'core-feishu.mjs', 'core-sessions.mjs', 'core-decisions.mjs',
+  'plan-rules.mjs', 'plan-material.mjs', 'collaboration-report.mjs',
+  'storage.mjs', 'server.mjs', 'board.html', 'classify.mjs', 'chat.mjs', 'brief.mjs', 'backend.mjs',
   'feishu-bridge.mjs', 'feishu-transport.mjs',
   'verification.mjs', 'readonly-analysis.mjs', 'readonly-workspace.mjs', 'opencode-agent.mjs',
   'agent.mjs', 'workspace-version.mjs', 'project-tests.mjs', 'review.mjs', 'backup.mjs',
