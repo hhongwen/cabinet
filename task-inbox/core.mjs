@@ -1,4 +1,4 @@
-import { mergeRules, ruleKey, projectLegacy, renderRules } from './plan-rules.mjs';
+import { mergeRules, ruleKey, projectLegacy, renderRules, verificationQuestionId } from './plan-rules.mjs';
 // core.mjs —— 任务存储的纯逻辑层
 //
 // 这里不碰 http、不碰任何外部 API，只做一件事：把任务存进 SQLite、读出来、改掉。
@@ -3418,13 +3418,22 @@ export function createCore(dataDir) {
     return { facts: [], suggestions: [], questions: [], unverified: [] };
   }
 
+  function normalizeVerificationQuestions(items) {
+    if (!Array.isArray(items)) return [];
+    return items.map((q) => {
+      if (!q || typeof q !== 'object') return q;
+      const id = verificationQuestionId(q);
+      return id && q.id !== id ? { ...q, id } : q;
+    });
+  }
+
   function rowToVerification(r) {
     if (!r) return null;
     const f = parseJson(r.findings, null);
     const findings = (f && typeof f === 'object') ? {
       facts: Array.isArray(f.facts) ? f.facts : [],
       suggestions: Array.isArray(f.suggestions) ? f.suggestions : [],
-      questions: Array.isArray(f.questions) ? f.questions : [],
+      questions: normalizeVerificationQuestions(f.questions),
       unverified: Array.isArray(f.unverified) ? f.unverified : []
     } : emptyFindings();
     return {
@@ -3578,7 +3587,7 @@ export function createCore(dataDir) {
       JSON.stringify({
         facts: Array.isArray(findings.facts) ? findings.facts : [],
         suggestions: Array.isArray(findings.suggestions) ? findings.suggestions : [],
-        questions: Array.isArray(findings.questions) ? findings.questions : [],
+        questions: normalizeVerificationQuestions(findings.questions),
         unverified: Array.isArray(findings.unverified) ? findings.unverified : []
       }),
       String(fields.rawText || '').slice(0, 60000),
@@ -4506,7 +4515,10 @@ export function createCore(dataDir) {
           : choice.label + (choice.note.trim() ? '（补充：' + choice.note.trim() + '）' : '');
         const key = card.evidence.rule_key || ruleKey(card.question) || card.id;
         if (additions.some(item => item.key === key)) throw new Error('同一口径有不同问题，请先核对');
-        additions.push({id:card.id, key, question:card.question, answer:label, version:version + 1, reviewId});
+        additions.push({
+          id: card.id, key, question: card.question, answer: label, version: version + 1, reviewId,
+          ...(card.evidence?.verification_question_id ? { verification_question_id: card.evidence.verification_question_id } : {})
+        });
         resolveDecision(card.id, {optionId:choice.id, note:choice.note});
       }
       // 只替换本模块生成的口径段。历史共识按版本保留，手工改写的正文不裁剪。
@@ -4632,8 +4644,21 @@ export function createCore(dataDir) {
         '- 选择：' + (option.custom ? option.note : option.label),
         !option.custom && option.note.trim() ? '- 依据：' + option.note.trim() : '']
         .filter(Boolean).join('\n');
+      const prevStructured = ctx?.structured && typeof ctx.structured === 'object' ? { ...ctx.structured } : {};
+      if (cur.evidence?.verification_question_id || prevStructured.plan_rules?.length) {
+        const answerLabel = option.custom ? option.note
+          : option.label + (option.note.trim() ? '（补充：' + option.note.trim() + '）' : '');
+        prevStructured.plan_rules = mergeRules(prevStructured.plan_rules || [], [{
+          id: cur.id,
+          key: cur.evidence?.rule_key || ruleKey(cur.question) || cur.id,
+          question: cur.question,
+          answer: answerLabel,
+          version: (ctx ? ctx.version : 0) + 1,
+          ...(cur.evidence?.verification_question_id ? { verification_question_id: cur.evidence.verification_question_id } : {})
+        }]);
+      }
       const context = saveTaskContext(cur.task_id, {
-        body: nextBody, expectedVersion: cur.context_version,
+        body: nextBody, structured: prevStructured, expectedVersion: cur.context_version,
         source: 'decision:' + cur.id, skipDecisionSupersede: true,
         requirementHash: cur.requirement_hash
       });

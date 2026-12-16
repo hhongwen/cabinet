@@ -1,3 +1,5 @@
+import crypto from 'node:crypto';
+
 // 同义改写不能靠相似度替用户改口径。替代必须引用有效决定，并显式提交新答案。
 export function ruleKey(question) {
   // 仅去掉明确的题号，保留小数、百分比、范围和单位。
@@ -7,13 +9,27 @@ export function ruleKey(question) {
     .replace(ordinal, '').replace(/^\d+[、)]\s*/u,'').replace(/[?。!\s]+$/u,'').replace(/\s+/gu,' ');
 }
 
+// 为查证待确认项分配确定性短 ID：同一问题跨版本、跨数组下标保持一致，旧库只读兼容。
+export function verificationQuestionId(item) {
+  const existing = item && typeof item === 'object' ? String(item.id || '').trim() : '';
+  if (existing) return existing;
+  const raw = typeof item === 'string' ? item : String(item?.question || '');
+  const norm = ruleKey(raw);
+  return norm ? 'vq_' + crypto.createHash('sha256').update(norm).digest('hex').slice(0, 8) : '';
+}
+
 export function mergeRules(existing = [], additions = []) {
   const byKey = new Map();
   for (const row of [...existing,...additions]) {
     const key = row.key || ruleKey(row.question) || row.id;
     const old = byKey.get(key);
     if (old && (old.id === row.id || old.version > row.version)) continue;
-    byKey.set(key, {...row,key,supersedes:old ? [...(old.supersedes || []),old.id] : row.supersedes || []});
+    const vqId = row.verification_question_id || old?.verification_question_id || '';
+    byKey.set(key, {
+      ...row, key,
+      ...(vqId ? { verification_question_id: vqId } : {}),
+      supersedes: old ? [...(old.supersedes || []), old.id] : row.supersedes || []
+    });
   }
   return [...byKey.values()];
 }
@@ -25,9 +41,13 @@ export function routeReview(review, rules = []) {
   for (const item of review.need_decision) {
     const change = item.question.match(/^\[变更:([^\]]+)\]\s*(.+)$/u);
     const referenced = change && rules.find(r=>r.id === change[1]);
-    const question = referenced ? change[2] : item.question;
+    const rawQuestion = referenced ? change[2] : item.question;
+    const vqMatch = rawQuestion.match(/^\[(vq_[a-f0-9]{6,16})\]\s*(.+)$/iu);
+    const vqId = vqMatch ? vqMatch[1].toLowerCase() : '';
+    const question = vqMatch ? vqMatch[2] : rawQuestion;
     const key = referenced?.key || ruleKey(question);
-    const settled = rules.find(r=>r.key === key || ruleKey(r.question)===key);
+    const settled = rules.find(r => (vqId && r.verification_question_id === vqId)
+      || r.key === key || ruleKey(r.question) === key);
     let summary;
     if (/^\[(技术|查证)\]/u.test(question)) summary = question + ' ' + item.impact;
     else if (change && (!referenced || !item.impact?.trim())) summary = '请核对变更依据和决定编号：' + question;
@@ -40,7 +60,13 @@ export function routeReview(review, rules = []) {
     if (old) {
       old.options = [...new Set([...old.options,...item.options])];
       old.impact = [...new Set([old.impact,item.impact].filter(Boolean))].join(' / ');
-    } else questions.set(key,{...item,question,rule_key:key});
+      if (vqId && !old.verification_question_id) old.verification_question_id = vqId;
+    } else {
+      questions.set(key, {
+        ...item, question, rule_key: key,
+        ...(vqId ? { verification_question_id: vqId } : {})
+      });
+    }
   }
   return {...review,must_fix:fixes,need_decision:[...questions.values()]};
 }

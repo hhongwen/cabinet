@@ -1,6 +1,6 @@
 // plan-material.mjs — Cabinet P0 增量审阅：整备 buildMaterialPreview 输入的纯函数。
 // 只浅拷贝并替换被去重/过滤的字段，不改写任何入参对象。
-import { ruleKey } from './plan-rules.mjs';
+import { ruleKey, verificationQuestionId } from './plan-rules.mjs';
 
 const str = (v) => (typeof v === 'string' ? v : '');
 
@@ -8,15 +8,23 @@ const str = (v) => (typeof v === 'string' ? v : '');
 // rule.key 与 ruleKey(rule.question) 同为该规则的既定键，一并纳入。
 const ruleKeySet = (rules) => {
   const keys = new Set();
+  const vqIds = new Set();
   for (const r of Array.isArray(rules) ? rules : []) {
     const q = str(r?.question);
     for (const k of [q ? ruleKey(q) : '', str(r?.key)]) if (k) keys.add(k);
+    const vq = str(r?.verification_question_id).toLowerCase();
+    if (vq) vqIds.add(vq);
   }
-  return keys;
+  return { keys, vqIds };
 };
 
 // 兼容字符串或 {question,...} 两种条目形态；空问题不参与比对。
-const isAnswered = (keys, item) => {
+const isAnswered = (keys, vqIds, item) => {
+  if (item && typeof item === 'object' && item.resolved === true) return true;
+  if (vqIds.size) {
+    const vq = verificationQuestionId(item).toLowerCase();
+    if (vq && vqIds.has(vq)) return true;
+  }
   const raw = str(typeof item === 'string' ? item : item?.question);
   if (!raw) return false;
   const k = ruleKey(raw);
@@ -34,10 +42,10 @@ export function planInputs({ task, context, verification, rules, previousReview 
     t.payload = {...t.payload, text:''};
   }
 
-  // 已被规则回答的问题移出 findings.questions；facts / unverified 等其余字段原样保留。
-  const keys = ruleKeySet(rules);
-  if (keys.size && Array.isArray(v?.findings?.questions)) {
-    v.findings = { ...v.findings, questions: v.findings.questions.filter((q) => !isAnswered(keys, q)) };
+  // 已被规则回答或已按稳定编号关联的问题移出 findings.questions；facts / unverified 等其余字段原样保留。
+  const { keys, vqIds } = ruleKeySet(rules);
+  if (Array.isArray(v?.findings?.questions)) {
+    v.findings = { ...v.findings, questions: v.findings.questions.filter((q) => !isAnswered(keys, vqIds, q)) };
   }
 
   // 上一轮审阅：移除过期历史摘要与 optional，只留技术必改和未被规则回答的问题，
@@ -47,7 +55,7 @@ export function planInputs({ task, context, verification, rules, previousReview 
   delete p.optional;
   p.must_fix = Array.isArray(p.must_fix) ? p.must_fix : [];
   p.need_decision = (Array.isArray(p.need_decision) ? p.need_decision : [])
-    .filter((q) => !isAnswered(keys, q));
+    .filter((q) => !isAnswered(keys, vqIds, q));
   p.summary = '增量复核：检查本轮变化、未关闭的必改项、未回答问题与回归影响。';
 
   return { task: t, context, verification: v, previousReview: p };

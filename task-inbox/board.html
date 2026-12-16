@@ -9250,7 +9250,10 @@ function drRenderDetail(t){
           question: q.question,
           options: (q.options?.length ? q.options : ['按建议推进', '暂缓并重新确认'])
             .map((x, i) => ({ id: 'o' + (i + 1), label: x })),
-          evidence: { verification_id: drTask.verification?.id || null },
+          evidence: {
+            verification_id: drTask.verification?.id || null,
+            ...(q.id ? { verification_question_id: q.id } : {})
+          },
           recommendation: q.impact || '',
           ...(recent ? { targetSessionId: recent.id } : {})
         });

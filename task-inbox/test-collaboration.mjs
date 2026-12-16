@@ -183,8 +183,9 @@ console.log('\n=== 4. 落库 ===');
   core.close(); fs.rmSync(tmp, { recursive: true, force: true });
 }
 
-import {ruleKey,mergeRules,routeReview,projectLegacy} from './plan-rules.mjs';
+import {ruleKey,mergeRules,routeReview,projectLegacy,verificationQuestionId} from './plan-rules.mjs';
 import {planInputs} from './plan-material.mjs';
+import {parseVerificationOutput} from './verification.mjs';
 
 {
   const rules = mergeRules([], [{id:'d1',question:'一、按月汇总？',answer:'是',version:1}]);
@@ -219,6 +220,61 @@ import {planInputs} from './plan-material.mjs';
   eq('同指纹 AI 整理保留决定',project(rewrite).structured.plan_rules.length,1);
   ok('新需求不继承',!project({...rewrite,requirement_hash:'b'}).structured);
   ok('手工修改不猜测',!project({...rewrite,source:'manual'}).structured);
+
+  // 查证问题稳定短 ID：跨问法改写仍可确定性关联过滤
+  const parsedV = parseVerificationOutput(JSON.stringify({
+    facts: [], suggestions: [], unverified: [],
+    questions: [
+      { question: '一、历史数据是否参与本次汇总？', options: ['参与', '不参与'], impact: '影响总额' },
+      { question: '未税还是含税展示？', options: ['含税', '未税'], impact: '影响财务对账' }
+    ]
+  }));
+  const q1 = parsedV.findings.questions[0];
+  const q2 = parsedV.findings.questions[1];
+  ok('查证解析附带稳定 vq_ ID', /^vq_[a-f0-9]{8}$/.test(q1.id));
+  eq('同问题去题号后 ID 一致', q1.id, verificationQuestionId('历史数据是否参与本次汇总?'));
+  const previewWithId = buildMaterialPreview({ task: { title: '返利' }, role: 'review', verification: parsedV });
+  ok('材料预览附带查证题 ID', previewWithId.body.includes('[' + q1.id + ']'));
+
+  // 审阅引用 [vq_...] 时提取关联 ID 并展示干净题干；确认后换一种问法再引用同 ID 会被拦截进 must_fix
+  const rFirst = routeReview({ must_fix: [], need_decision: [
+    ask('[' + q1.id + '] 2025 年以前的旧返利记录还要算进来吗？', '汇总口径')
+  ] }, []);
+  eq('提取关联 vq_ ID', rFirst.need_decision[0].verification_question_id, q1.id);
+  eq('展示题干去掉前缀', rFirst.need_decision[0].question, '2025 年以前的旧返利记录还要算进来吗？');
+  const vqRules = mergeRules([], [{
+    id: 'dec_vq1', key: rFirst.need_decision[0].rule_key,
+    question: rFirst.need_decision[0].question, answer: '不参与', version: 1,
+    verification_question_id: q1.id
+  }]);
+  const rAgain = routeReview({ must_fix: [], need_decision: [
+    ask('[' + q1.id + '] 老年度返利明细是否一并计入？', '重复追问')
+  ] }, vqRules);
+  eq('同 vq_ ID 换问法转回 must_fix', rAgain.must_fix.length, 1);
+  eq('同 vq_ ID 不再重复建决策', rAgain.need_decision.length, 0);
+
+  const filtered = planInputs({ verification: { findings: parsedV.findings }, rules: vqRules });
+  eq('按 vq_ ID 过滤改写后的查证题', filtered.verification.findings.questions.length, 1);
+  eq('未关联的另一题保留', filtered.verification.findings.questions[0].id, q2.id);
+
+  // 单条决策确认带 verification_question_id 时写入 plan_rules 且保留已有规则
+  const tmp2 = fs.mkdtempSync(path.join(os.tmpdir(), 'ti-vq-'));
+  const core2 = createCore(tmp2); core2.init();
+  const t2 = core2.add({ title: '查证关联任务', project: 'Cabinet' });
+  const vRec = core2.ensureVerification({ taskId: t2.id, requirementHash: 'rh1', snapshotHash: 'sh1', sourceHash: 'sr1', authorizationHash: 'ah1' });
+  core2.finishVerification(vRec.id, { state: 'done', findings: { facts: [], suggestions: [], unverified: [], questions: [{ question: '是否按渠道拆分？', options: ['是', '否'] }] } });
+  const loadedV = core2.getVerification(vRec.id);
+  const vqId = loadedV.findings.questions[0].id;
+  ok('落库读取自动补齐 vq_ ID', /^vq_[a-f0-9]{8}$/.test(vqId));
+  const dVq = core2.createDecision({
+    taskId: t2.id, question: '页面要不要分渠道列示？', options: [{ id: 'a', label: '拆分' }, { id: 'b', label: '合并' }],
+    evidence: { verification_id: vRec.id, verification_question_id: vqId }
+  });
+  const confirmed = core2.confirmDecision(dVq.id, { optionId: 'a', note: '按一级渠道' });
+  eq('单条确认写入 verification_question_id 到 plan_rules', confirmed.context.structured.plan_rules[0].verification_question_id, vqId);
+  const afterFiltered = planInputs({ verification: loadedV, rules: confirmed.context.structured.plan_rules });
+  eq('确认单条查证决策后自动过滤原查证题', afterFiltered.verification.findings.questions.length, 0);
+  core2.close(); fs.rmSync(tmp2, { recursive: true, force: true });
 }
 
 console.log('\n结果: ' + pass + ' 通过, ' + fail + ' 失败');

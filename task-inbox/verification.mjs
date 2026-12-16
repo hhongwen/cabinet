@@ -18,6 +18,7 @@ import path from 'node:path';
 
 import { runReadOnlyAnalysis, prepareReadOnlyWorkspace } from './readonly-analysis.mjs';
 import { sourceVersionHash } from './readonly-workspace.mjs';
+import { verificationQuestionId } from './plan-rules.mjs';
 
 const DEFAULT_MODEL = process.env.CABINET_VERIFY_MODEL
   || process.env.CABINET_READONLY_MODEL
@@ -192,11 +193,15 @@ export function parseVerificationOutput(text) {
     basis: asString(s && s.basis, 800)
   })).filter((s) => s.text).slice(0, 4);
 
-  const questions = (Array.isArray(parsed.questions) ? parsed.questions : []).map((q) => ({
-    question: asString(q && q.question, 1200),
-    options: (Array.isArray(q && q.options) ? q.options : []).map((x) => asString(x, 500)).filter(Boolean).slice(0, 6),
-    impact: asString(q && q.impact, 800)
-  })).filter((q) => q.question).slice(0, 4);
+  const questions = (Array.isArray(parsed.questions) ? parsed.questions : []).map((q) => {
+    const question = asString(q && q.question, 1200);
+    return {
+      id: verificationQuestionId({ id: q && q.id, question }),
+      question,
+      options: (Array.isArray(q && q.options) ? q.options : []).map((x) => asString(x, 500)).filter(Boolean).slice(0, 6),
+      impact: asString(q && q.impact, 800)
+    };
+  }).filter((q) => q.question).slice(0, 4);
 
   const unverified = (Array.isArray(parsed.unverified) ? parsed.unverified : [])
     .map((x) => asString(x, 1200)).filter(Boolean).slice(0, 8);

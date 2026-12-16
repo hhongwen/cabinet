@@ -292,7 +292,7 @@ export function buildMaterialPreview(input = {}) {
       lines.push('- ' + f.claim + '（' + f.path + (f.line ? ':' + f.line : '') + '）');
     }
     for (const q of verification.findings?.questions || []) {
-      lines.push('- 待确认：' + q.question);
+      lines.push('- 待确认' + (q.id ? ' [' + q.id + ']' : '') + '：' + q.question);
     }
     for (const u of verification.findings?.unverified || []) lines.push('- 未核实：' + u);
   }

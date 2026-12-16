@@ -477,7 +477,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
   async function sendReview(job, task, sourceSession, reviewer, { key, preview }) {
     const target = reviewerSession(task, projectFor(task), sourceSession, reviewer);
     const decisionInstruction = reviewer.slotRole.startsWith('design_review')
-      ? '\n已确认口径优先，旧方案或查证与它冲突时写入 must_fix，禁止换个问法重问。代码事实、权限实现、字段是否存在由你查证，技术缺陷与待验证项归 must_fix（如必须以问题表达，以 [技术] 或 [查证] 标记），需实测的列入验收计划。仅新增且确需用户决定的业务取舍集中写入 need_decision。已有口径确因新证据必须改变时，question 使用 [变更:决策ID] 前缀，impact 写明新证据和影响。增量复核只检查变更、上轮必改及其影响，不重开无关事项。'
+      ? '\n已确认口径优先，旧方案或查证与它冲突时写入 must_fix，禁止换个问法重问。代码事实、权限实现、字段是否存在由你查证，技术缺陷与待验证项归 must_fix（如必须以问题表达，以 [技术] 或 [查证] 标记），需实测的列入验收计划。仅新增且确需用户决定的业务取舍集中写入 need_decision，对应查证待确认项时保留其 [vq_...] 编号前缀。已有口径确因新证据必须改变时，question 使用 [变更:决策ID] 前缀，impact 写明新证据和影响。增量复核只检查变更、上轮必改及其影响，不重开无关事项。'
       : '';
     const body = preview.body + decisionInstruction + '\n\n' + REVIEW_OUTPUT;
     let schemaPath = '';
@@ -578,9 +578,14 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
       const existing = [...pending, ...out].find(d =>
         ['pending', 'deferred', 'needs_evidence'].includes(d.status) && d.question === question);
       if (existing) { out.push(existing); continue; }
+      const itemEvidence = {
+        ...evidence,
+        ...(item.rule_key ? { rule_key: item.rule_key } : {}),
+        ...(item.verification_question_id ? { verification_question_id: item.verification_question_id } : {})
+      };
       out.push(core.createDecision({
         taskId, question, options: ensureDecisionOptions(item.options),
-        evidence: item.rule_key ? {...evidence, rule_key:item.rule_key} : evidence,
+        evidence: itemEvidence,
         recommendation: item.impact || '', targetSessionId,
         requirementHash: hash(task, projectFor(task))
       }));
