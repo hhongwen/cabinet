@@ -148,7 +148,7 @@ function feishuStyleRules(rulesOrText) {
 }
 
 export function isOpenFeishuProject(binding, settings) {
-  return binding.role === 'project' && !binding.restrict_to_allowlist && !settings.allowed_open_ids.length;
+  return ['project', 'chat'].includes(binding.role) && !binding.restrict_to_allowlist && !settings.allowed_open_ids.length;
 }
 
 function feishuChatOptions(value) {
@@ -2613,12 +2613,12 @@ export function createCore(dataDir) {
     return {
       ...row,
       role,
-      notify_enabled: !!row.notify_enabled,
-      notify_decisions: !!row.notify_decisions,
+      notify_enabled: role !== 'chat' && !!row.notify_enabled,
+      notify_decisions: role !== 'chat' && !!row.notify_decisions,
       allow_repo_read: row.role === 'project' && !!row.project_id && !!row.allow_repo_read,
       restrict_to_allowlist: !!row.restrict_to_allowlist,
       allow_member_admin_actions: row.role === 'project' && !!row.allow_member_admin_actions,
-      allow_web_search: ['personal', 'project', 'admin'].includes(role) && !!row.allow_web_search
+      allow_web_search: ['personal', 'project', 'admin', 'chat'].includes(role) && !!row.allow_web_search
     };
   }
 
@@ -2651,7 +2651,7 @@ export function createCore(dataDir) {
     const previous = getFeishuBinding(chatId);
     const value = { role: 'ignored', chat_mode: 'group', trigger_mode: 'mention',
       chat_name: '', notify_enabled: true, notify_decisions: true, ...previous, ...input };
-    if (!['project', 'admin', 'ignored', 'personal'].includes(value.role)) throw new Error('未知群角色');
+    if (!['project', 'admin', 'chat', 'ignored', 'personal'].includes(value.role)) throw new Error('未知群角色');
     if (!['group', 'topic', 'p2p'].includes(value.chat_mode)
       || (value.role === 'personal') !== (value.chat_mode === 'p2p')) throw new Error('未知会话模式');
     if (chatId === FEISHU_DM_DEFAULT && value.role !== 'personal') throw new Error('无效的群会话 ID');
@@ -2670,9 +2670,9 @@ export function createCore(dataDir) {
       return !!v;
     };
     const allowRepo = value.role === 'project' && flag('allow_repo_read', true);
-    const restricted = ['project', 'admin'].includes(value.role) && flag('restrict_to_allowlist', value.role === 'admin');
+    const restricted = ['project', 'admin', 'chat'].includes(value.role) && flag('restrict_to_allowlist', value.role === 'admin');
     const memberAdmin = value.role === 'project' && flag('allow_member_admin_actions', false);
-    const allowWebSearch = ['personal', 'project', 'admin'].includes(value.role) && flag('allow_web_search', false);
+    const allowWebSearch = ['personal', 'project', 'admin', 'chat'].includes(value.role) && flag('allow_web_search', false);
     const dmOpenId = value.role === 'personal' ? value.dm_open_id || '' : '';
     if (agent === 'codex' && isOpenFeishuProject({ role: value.role, restrict_to_allowlist: restricted }, cfg)) {
       throw new Error(FEISHU_OPEN_GROUP_CODEX_ERROR);
@@ -2700,7 +2700,8 @@ export function createCore(dataDir) {
           role = excluded.role, project_id = excluded.project_id, trigger_mode = excluded.trigger_mode,
           notify_enabled = excluded.notify_enabled, notify_decisions = excluded.notify_decisions, updated_at = excluded.updated_at`,
       [chatId, String(value.chat_name || '').slice(0, 300), value.chat_mode, value.role, projectId,
-        'mention', value.notify_enabled !== false ? 1 : 0, value.notify_decisions !== false ? 1 : 0, now, now]);
+        'mention', value.role !== 'chat' && value.notify_enabled !== false ? 1 : 0,
+        value.role !== 'chat' && value.notify_decisions !== false ? 1 : 0, now, now]);
       d.run(`UPDATE feishu_bindings SET chat_agent = ?, chat_model = ?, chat_effort = ?,
         external_session_id = ?, session_agent = ?, session_seeded_at = ?, agents_md_hash = ?,
         allow_repo_read = ?, restrict_to_allowlist = ?, allow_member_admin_actions = ?, allow_web_search = ?,

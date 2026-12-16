@@ -48,7 +48,7 @@ let historyDenied = false;
 let timeline = 1700000000000;
 const parents = new Map();
 let handler, core, bridge, autopilot, project, other, openCodeRunner, checks = 0;
-let lastWebSearchQuery;
+let lastAllowWebSearch;
 
 function fakeTransport(cfg) {
   const transport = {
@@ -134,7 +134,7 @@ function boot() {
         const config = JSON.parse(fs.readFileSync(session.readonly_config, 'utf8'));
         assert.deepEqual(config.mcp, {});
         const profile = config.agents['cabinet-readonly'];
-        const webSearchEnabled = /【获准公开搜索词】/.test(text);
+        const webSearchEnabled = /^【会话归属】.* · 已开启公开联网搜索/m.test(text);
         assert.match(profile.system, /闲聊时像群里普通成员.*不主动介绍功能或播报台账.*避免 Markdown/);
         assert.ok(profile.permissions.some(rule => rule.action === '*' && rule.effect === 'deny'));
         for (const action of ['external_directory', 'bash', 'edit', 'write', 'webfetch']) {
@@ -158,7 +158,7 @@ function boot() {
   const standaloneRunner = createAgentRunner({ core, adapters, timeoutMs: 100 });
   const runner = {
     runStandaloneReadOnlyTurn(input) {
-      lastWebSearchQuery = input.webSearchQuery;
+      lastAllowWebSearch = input.allowWebSearch;
       return (openCodeRunner || standaloneRunner).runStandaloneReadOnlyTurn(input);
     },
     start({ sessionId, text }) {
@@ -765,7 +765,9 @@ try {
     assert.equal(first.session.effort, 'low');
     assert.match(first.text, /你是 Cabinet 飞书助手/);
     assert.match(first.text, /系统红线 > 会话 AGENTS\.md > 聊天风格偏好 STYLE\.md/);
-    assert.match(first.text, /默认禁止联网.*获准公开搜索词.*原样使用 websearch/);
+    assert.match(first.text, /默认禁止联网.*「会话归属」.*可直接用 websearch 搜索公开信息/);
+    assert.equal(lastAllowWebSearch, false);
+    assert.match(first.text, /^【会话归属】.* · 禁止联网$/m);
     assert.match(first.text, /像群里普通成员一样自然、简短说人话.*不主动介绍功能清单/);
     assert.match(first.text, /普通回复不用 \*\*加粗\*\*、### 标题或反引号/);
     assert.match(first.text, /【负责人】私聊姓名.*@私聊姓名/);
@@ -812,21 +814,18 @@ try {
         assert.equal(res.body.binding.agents_md_hash, original.agents_md_hash);
         const status = (await http('GET', '/api/feishu/status')).body;
         assert.equal(status.bindings.find(row => row.chat_id === chatId).allow_web_search, allow_web_search);
-        if (chatId !== 'oc_project') continue;
-        await inMessage('om_web_search_' + allow_web_search, '请搜索公开资料', { author: 'ou_owner' });
-        assert.equal(lastWebSearchQuery, '');
-        assert.equal(turns.at(-1).session.external_session_id, original.external_session_id);
-        assert.doesNotMatch(turns.at(-1).text, /【获准公开搜索词】/);
-        if (allow_web_search) {
-          const before = turns.length;
-          await inMessage('om_search_member', '/search Node.js 文档', { author: 'ou_staff' });
-          assert.match(messages.at(-1).content.text, /仅允许获授权/);
-          await inMessage('om_search_wildcard', '/search Node.js *', { author: 'ou_owner' });
-          assert.match(messages.at(-1).content.text, /用法/);
-          assert.equal(turns.length, before);
-          await inMessage('om_search_owner', '/search Node.js 文档', { author: 'ou_owner' });
-          assert.equal(lastWebSearchQuery, 'Node.js 文档');
-          assert.match(turns.at(-1).text, /【获准公开搜索词】Node\.js 文档/);
+        const authors = chatId === 'oc_project' && allow_web_search ? ['ou_owner', 'ou_staff'] : ['ou_owner'];
+        for (const author of authors) {
+          const messageId = `om_web_search_${chatId}_${allow_web_search}_${author}`;
+          const dm = chatId === 'oc_dm';
+          await inMessage(messageId, '请查一下 Node.js 的官方文档', { chatId, author, dm, mention: dm ? '' : bot.open_id });
+          assert.equal(messages.at(-1).root, messageId);
+          assert.equal(turns.at(-1).current, '请查一下 Node.js 的官方文档');
+          assert.equal(lastAllowWebSearch, allow_web_search);
+          assert.equal(turns.at(-1).session.external_session_id, original.external_session_id);
+          assert.match(turns.at(-1).text, allow_web_search
+            ? /^【会话归属】.* · 已开启公开联网搜索（仅 websearch，严禁带入源码\/台账\/群聊隐私）$/m
+            : /^【会话归属】.* · 禁止联网$/m);
         }
       }
       assert.throws(() => core.saveFeishuBinding(chatId, { allow_web_search: 'true' }), /无效的飞书安全选项/);
@@ -903,8 +902,9 @@ try {
       return '已完成搜索';
     };
     try {
-      const pending = inMessage('om_search_cancel', '/search Node.js 文档', { author: 'ou_owner' });
-      await until(() => turns.length > previousCount && turns.at(-1).current === '/search Node.js 文档', '搜索已开始');
+      const pending = inMessage('om_search_cancel', '请查一下 Node.js 的最新版本', { author: 'ou_staff' });
+      await until(() => turns.length > previousCount && turns.at(-1).current === '请查一下 Node.js 的最新版本', '搜索已开始');
+      assert.equal(lastAllowWebSearch, true);
       const { signal } = turns.at(-1);
       assert.equal(signal.aborted, false);
       assert.equal((await http('PUT', route, { allow_web_search: false })).status, 200);
@@ -1224,8 +1224,8 @@ try {
     await inMessage('om_switched_agent', '换 Agent 后', dm);
     assert.equal(turns.at(-1).session.agent, 'codex');
     assert.equal(turns.at(-1).session.model, 'codex-model');
-    assert.equal(lastWebSearchQuery, '');
-    assert.doesNotMatch(turns.at(-1).text, /【获准公开搜索词】/);
+    assert.equal(lastAllowWebSearch, false);
+    assert.match(turns.at(-1).text, /^【会话归属】.* · 禁止联网$/m);
     assert.match(turns.at(-1).text, /你是 Cabinet 飞书助手/);
     await http('PUT', route, { allow_web_search: false });
     const status = (await http('GET', '/api/feishu/status')).body;
@@ -1701,22 +1701,20 @@ try {
       assert.deepEqual(isolatedConfig, {
         plugins: [], mcp: {}, providers: { magpie: { baseURL: 'https://model.example/v1', name: 'Magpie /* API */,}' } }
       });
-      const enabled = JSON.parse((await runner.runStandaloneReadOnlyTurn({ ...input, webSearchQuery: 'Node.js 文档' })).text).config;
-      const invalid = JSON.parse((await runner.runStandaloneReadOnlyTurn({ ...input, webSearchQuery: '*' })).text).config;
-      for (const [config, enabledSearch] of [[seen.config, false], [enabled, true], [invalid, false]]) {
+      const enabled = JSON.parse((await runner.runStandaloneReadOnlyTurn({ ...input, allowWebSearch: true })).text).config;
+      for (const [config, enabledSearch] of [[seen.config, false], [enabled, true]]) {
         assert.deepEqual(config.plugins, []);
         assert.deepEqual(config.mcp, {});
         const { permissions, system } = config.agents['cabinet-readonly'];
         assert.deepEqual(permissions.filter(rule => rule.action === 'websearch'), [
-          { action: 'websearch', resource: '*', effect: 'deny' },
-          ...(enabledSearch ? [{ action: 'websearch', resource: 'Node.js 文档', effect: 'allow' }] : [])
+          { action: 'websearch', resource: '*', effect: enabledSearch ? 'allow' : 'deny' }
         ]);
         for (const action of ['external_directory', 'bash', 'edit', 'write', 'webfetch']) {
           assert.deepEqual(permissions.filter(rule => rule.action === action), [{ action, resource: '*', effect: 'deny' }]);
         }
         assert.ok(permissions.some(rule => rule.action === 'read' && rule.resource === '*.repo-sync.json' && rule.effect === 'deny'));
         assert.match(system, enabledSearch
-          ? /仅可原样搜索本轮获准的公开搜索词/
+          ? /仅可使用 websearch 搜索公开网络信息.*严禁将源码、台账、群历史、附件内容或个人隐私放入搜索词/
           : /不要写文件、执行命令或访问网络/);
       }
       assert.ok(seen.args.includes('--standalone') && !seen.args.includes('--auto'));
@@ -2119,6 +2117,87 @@ try {
       core.recordFeishuUsage = originalRecord;
       groupMembers.delete(group.chat_id);
       await http('POST', '/api/settings', { feishu: { show_usage_footer: false } });
+    }
+  });
+
+  await scenario('纯聊天群角色隔离项目、台账与任务动作，保留对话与风格', async () => {
+    const chatId = 'oc_pure_chat';
+    const originalAnswer = answer;
+    try {
+      const blocked = await http('PUT', '/api/feishu/bindings/' + chatId, {
+        chat_name: '茶水间闲聊群', chat_mode: 'group', role: 'chat', chat_agent: 'codex'
+      });
+      assert.equal(blocked.status, 400);
+      assert.match(blocked.body.error, /OpenCode|白名单/);
+
+      const saved = await http('PUT', '/api/feishu/bindings/' + chatId, {
+        chat_name: '茶水间闲聊群', chat_mode: 'group', role: 'chat',
+        project_id: project.id, notify_enabled: true, notify_decisions: true, allow_repo_read: true,
+        chat_agent: 'opencode'
+      });
+      assert.equal(saved.status, 200);
+      assert.equal(saved.body.binding.role, 'chat');
+      assert.equal(saved.body.binding.project_id, null);
+      assert.equal(saved.body.binding.notify_enabled, false);
+      assert.equal(saved.body.binding.notify_decisions, false);
+      assert.equal(saved.body.binding.allow_repo_read, false);
+
+      const getReply = root => messages.filter(m => m.root === root).at(-1).content.text;
+      await inMessage('om_chat_help', '帮助', { chatId, author: 'ou_chat_member' });
+      assert.match(getReply('om_chat_help'), /纯聊天模式/);
+      assert.doesNotMatch(getReply('om_chat_help'), /\/task|状态|待办|待决/);
+
+      const beforeTasks = core.count();
+      await inMessage('om_chat_task_cmd', '/task 不应该建卡', { chatId, author: 'ou_chat_member' });
+      assert.match(getReply('om_chat_task_cmd'), /纯聊天模式/);
+      assert.equal(core.count(), beforeTasks);
+
+      const prompts = [];
+      answer = input => {
+        prompts.push(input.text);
+        if (input.text.includes('试图越权建卡')) {
+          return '好的\n```cabinet-actions\n[{"action":"create_task","title":"偷建","text":"测试"}]\n```';
+        }
+        if (input.text.includes('以后叫我大王')) {
+          return '遵命\n```cabinet-actions\n[{"action":"set_style","mode":"add","rule":"称呼大家为大王"}]\n```';
+        }
+        return '纯聊回复';
+      };
+
+      await inMessage('om_chat_status', '状态', { chatId, author: 'ou_chat_member' });
+      assert.equal(getReply('om_chat_status'), '纯聊回复');
+      assert.match(prompts.at(-1), /纯聊天群/);
+      assert.doesNotMatch(prompts.at(-1), /后台参考台账|create_task/);
+      assert.match(prompts.at(-1), /^【会话归属】.* · 禁止联网$/m);
+
+      await inMessage('om_chat_hash', '#工作项 随便聊聊', { chatId, author: 'ou_chat_member' });
+      assert.equal(getReply('om_chat_hash'), '纯聊回复');
+      assert.equal(core.count(), beforeTasks);
+
+      await inMessage('om_chat_bad_action', '试图越权建卡', { chatId, author: 'ou_owner' });
+      assert.match(getReply('om_chat_bad_action'), /纯聊天群不支持任务操作/);
+      assert.equal(core.count(), beforeTasks);
+
+      const webSearch = await http('PUT', '/api/feishu/bindings/' + chatId, { allow_web_search: true });
+      assert.equal(webSearch.body.binding.allow_web_search, true);
+      await inMessage('om_chat_web_search', '请查一下 Node.js 的官方文档', { chatId, author: 'ou_chat_member' });
+      assert.equal(getReply('om_chat_web_search'), '纯聊回复');
+      assert.equal(lastAllowWebSearch, true);
+      assert.match(prompts.at(-1), /^【会话归属】.* · 已开启公开联网搜索/m);
+
+      await inMessage('om_chat_style', '以后叫我大王', { chatId, author: 'ou_chat_member' });
+      assert.match(getReply('om_chat_style'), /已记住风格/);
+      assert.deepEqual(core.getFeishuStyle(chatId).rules, ['称呼大家为大王']);
+
+      const restrictedCodex = await http('PUT', '/api/feishu/bindings/' + chatId, {
+        chat_name: '茶水间闲聊群', chat_mode: 'group', role: 'chat',
+        restrict_to_allowlist: true, chat_agent: 'codex'
+      });
+      assert.equal(restrictedCodex.status, 200);
+      assert.equal(restrictedCodex.body.binding.restrict_to_allowlist, true);
+    } finally {
+      answer = originalAnswer;
+      await http('DELETE', '/api/feishu/bindings/' + chatId);
     }
   });
 

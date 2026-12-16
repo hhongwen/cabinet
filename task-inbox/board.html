@@ -5902,7 +5902,7 @@ async function updateFeishuUsage(){
     const usageText = row => `${row.total_tokens.toLocaleString('zh-CN')} token · ${row.turns} 次对话 · 缓存 ${row.cache_hit_rate}%`;
     $('#f-usage-totals').innerHTML = [['今日', totals.today], ['近 7 天', totals.week], ['累计', totals.all]]
       .map(([label, row]) => `<div>${label} · ${usageText(row)}</div>`).join('');
-    const roles = { project: '项目群', admin: '管理群', personal: '私聊' };
+    const roles = { project: '项目群', admin: '管理群', chat: '纯聊天', personal: '私聊' };
     for (const [type, items] of [
       ['chat', by_chat.map(row => [row.chat_name || row.chat_id, [roles[row.role], feishuChatUsageText(row)].filter(Boolean).join(' · ')])],
       ['model', by_model.map(row => [[row.agent, row.model || '默认模型'].filter(Boolean).join(' / '), usageText(row)])],
@@ -5963,10 +5963,10 @@ function renderFeishuChats(){
     const binding = chat.binding || {};
     const personal = chat.chat_mode === 'p2p';
     const name = personal ? (chat.chat_id === '__dm__' ? '私聊（个人）' : '私聊（个人） · ' + chat.chat_id) : chat.name || chat.chat_id;
-    const roles = { project:'项目群', admin:'管理群', ignored:'忽略' };
+    const roles = { project:'项目群', admin:'管理群', chat:'纯聊天', ignored:'忽略' };
     const summary = role => personal ? name : name + ' · ' + (roles[role] || '忽略');
     const selectProject = [['', '选择项目'], ...(store.projects || []).map(project => [project.id, project.name])];
-    const webSearch = checkbox(id + '-web-search', '允许主人或白名单用 /search 搜索（OpenCode）', binding.allow_web_search);
+    const webSearch = checkbox(id + '-web-search', '允许联网搜索（OpenCode websearch）', binding.allow_web_search);
     group.innerHTML = `<summary><span>${esc(summary(binding.role))}</span><span class="hint" data-feishu-usage="${esc(binding.chat_id || '')}" hidden></span></summary>
       ${personal ? '' : feishuSelect(id + '-role', '角色', Object.entries(roles), binding.role || 'ignored')
         + feishuSelect(id + '-project', '项目', selectProject, binding.project_id || '')
@@ -6019,7 +6019,7 @@ function renderFeishuChats(){
     const role = input('role');
     const warning = group.querySelector('[data-feishu-security-warning]');
     const checkSecurity = () => {
-      const blocked = role?.value === 'project' && !input('restrict').checked
+      const blocked = ['project', 'chat'].includes(role?.value) && !input('restrict').checked
         && !feishuPolicy.allowed_open_ids?.length && (input('agent').value || feishuPolicy.chat_agent) === 'codex';
       warning.textContent = blocked ? feishuOpenGroupWarning : '';
       return blocked;
@@ -6027,9 +6027,11 @@ function renderFeishuChats(){
     const syncRole = () => {
       if (!role) return;
       const project = role.value === 'project';
+      const chatRole = role.value === 'chat';
       input('project').parentElement.hidden = !project;
+      input('notify').parentElement.hidden = chatRole;
       input('decisions').parentElement.hidden = role.value !== 'admin';
-      group.querySelector('[data-feishu-security]').hidden = !project && role.value !== 'admin';
+      group.querySelector('[data-feishu-security]').hidden = !project && role.value !== 'admin' && !chatRole;
       input('repo').parentElement.hidden = input('member-admin').parentElement.hidden = !project;
       const saved = chat.binding?.role === role.value ? chat.binding : null;
       input('repo').checked = saved?.allow_repo_read ?? project;

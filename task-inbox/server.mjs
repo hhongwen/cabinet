@@ -1144,7 +1144,7 @@ export function createHandler(core, opts = {}) {
               chat_agent, chat_model, chat_effort, allow_web_search, role: 'personal', chat_mode: 'p2p'
             }) });
           }
-          if (!['project', 'admin', 'ignored'].includes(body.role ?? current?.role)) {
+          if (!['project', 'admin', 'chat', 'ignored'].includes(body.role ?? current?.role)) {
             return json(res, 400, { error: '未知群角色' });
           }
           try {
