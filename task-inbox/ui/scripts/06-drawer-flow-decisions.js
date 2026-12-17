@@ -10,6 +10,14 @@ function projectForTask(t){
 }
 
 /* 5 步阶段条：把「方案评审」和「开发实现」拆开，状态如实推进不跳步。 */
+// 已采纳的方案仍可能需要补审。空开发会话不能挡住审阅入口。
+function drAdoptedNeedsReview(t){
+  const review = t.plan_review;
+  const adopted = drEvidence.context?.structured?.plan_turn_id;
+  return !!adopted && !!review && !t.delivery && (review.plan_turn_id !== adopted
+    || review.requires_review || review.material_complete === false || review.state !== 'ready');
+}
+
 function taskStage(t){
   if (t.archived_at || t.status === 'done' || drReviews.latest?.status === 'closed') return 5;
   const sessions = drSessions.sessions || [];
@@ -25,6 +33,7 @@ function taskStage(t){
   if (['classifying', 'verifying'].includes(liveStage)) return 1;
   if (['planning', 'plan_reviewing'].includes(liveStage)) return 2;
   if (liveStage === 'developing') return 3;
+  if (drAdoptedNeedsReview(t) && !hasDiff && !t.delivery) return 2;
   if (['testing', 'reviewing'].includes(liveStage)) return (hasDev || hasDiff || hasDelivery) ? 4 : 2;
   if (hasDelivery || hasDiff || sessions.some(s => s.role === 'test') || (hasDevCompleted && hasImplReview)) return 4;
   if (hasDev) return 3;
@@ -401,16 +410,20 @@ function drFlowPlan(session, t, opts = {}){
   const pr = rawPr && String(rawPr.plan_turn_id) === String(planTurnId) ? rawPr : null;
   const savedChoices = pr?.state === 'needs_decision' && drEvidence.context?.source === 'plan-review:' + pr.id;
   const review = savedChoices ? null : pr?.review || null;
-  const ready = pr?.state === 'ready' && !pr.stale && Number(pr.context_version || 0) === Number(drEvidence.context?.version || 0);
+  const incomplete = !!pr && pr.material_complete === false;
+  const ready = pr?.state === 'ready' && !pr.stale && !incomplete
+    && Number(pr.context_version || 0) === Number(drEvidence.context?.version || 0);
   const route = drSessions.review_options?.[session.id];
   const blocked = t.open_decision_count > 0 || (rawPr && !ready);
-  const stateText = pr ? ({
-    ready: ready ? '方案已过审，待拍板' : '需求或共识已变化，请重新送审',
-    changes_requested: '方案仍有必改项，待人工裁决',
-    needs_decision: '方案有业务取舍待拍板',
-    parse_failed: '审阅回执无法解析，待人工核对',
-    blocked: '方案审阅受阻，待人工核对'
-  }[pr.state] || pr.state) : '';
+  const stateText = pr ? (incomplete
+    ? (pr.integrity_error || '原审阅未覆盖完整方案，请重新送审')
+    : ({
+      ready: ready ? '方案已过审，待拍板' : '需求或共识已变化，请重新送审',
+      changes_requested: '方案仍有必改项，待人工裁决',
+      needs_decision: '方案有业务取舍待拍板',
+      parse_failed: '审阅回执无法解析，待人工核对',
+      blocked: '方案审阅受阻，待人工核对'
+    }[pr.state] || pr.state)) : '';
   const mustFix = (review?.must_fix || []).map(item => '<li>' + esc([item.file, item.summary]
     .filter(Boolean).join(' · ')) + '</li>').join('');
   const optional = (review?.optional || []).map(item => '<li>' + esc([item.file, item.summary]
@@ -426,6 +439,7 @@ function drFlowPlan(session, t, opts = {}){
 
   const reviewHtml = pr ? '<div class="flow-detail" aria-label="方案审阅结果">'
 
+    + (incomplete ? '<div class="hint">' + esc(pr.integrity_error || '原审阅未覆盖完整方案，请重新送审') + '</div>' : '')
     + (pr.state === 'blocked' && pr.message ? '<div class="hint">' + esc(pr.message) + '</div>' : '')
     + (review?.summary ? '<div class="doc-md">' + mdToHtml(review.summary) + '</div>' : '')
     + (mustFix ? '<div><h4>必改项</h4><ul class="ver-list">' + mustFix + '</ul></div>' : '')
@@ -452,16 +466,17 @@ function drFlowPlan(session, t, opts = {}){
   }
   const pending = Number(t.open_decision_count || 0);
   const missing = route && !route.primary.ok;
-  const title = pending ? '还有 ' + pending + ' 项决定未处理' : savedChoices ? '已保存决定，待修订方案' : pr?.stale ? '共识已更新，请重新送审' : stateText
+  const title = pending ? '还有 ' + pending + ' 项决定未处理' : savedChoices ? '已保存决定，待修订方案' : incomplete ? stateText : pr?.stale ? '共识已更新，请重新送审' : stateText
     || (rawPr ? '规划已更新，请重新送审' : '方案待采纳');
   const adopt = '<button type="button" class="mini-btn' + (ready ? ' primary' : '')
     + '" data-flow-plan="' + esc(planTurnId) + '">' + (ready ? '拍板并开始开发' : '直接拍板并开发') + '</button>';
   const submit = '<button type="button" class="mini-btn' + (pending ? '' : ' primary')
     + '" data-flow-review-plan="' + esc(planTurnId) + '"' + (missing ? ' disabled' : '') + '>'
-    + (savedChoices ? '修订并复核' : retryReview || rawPr ? '重新送审' : '送方案审阅') + '</button>';
+    + (savedChoices ? '修订并复核' : incomplete ? '重新送审完整方案' : retryReview || rawPr ? '重新送审' : '送方案审阅') + '</button>';
   const next = pending ? '先确认业务口径，处理完再复核方案。'
     : ready ? '核对方案和开发模型后，由你确认开工。'
     : missing ? route.primary.error
+    : incomplete ? '保留当前方案和已确认的决定。完整复审通过后，再由你发起开发。'
     : '先检查方案和待定口径。审阅结束后仍需你确认开发。';
   return '<section class="dr-next flow-detail" aria-label="方案与下一步">'
     + '<div class="dr-priority"><h4>' + esc(title) + '</h4><p>' + esc(next) + '</p>'
@@ -574,6 +589,7 @@ async function drFlowAction(btn){
     else await refresh();
   } catch (err) {
     toast(err.message);
+    if (planTurnId && id === drTaskId && /重新送审/.test(err.message)) await drLoad();
   } finally {
     btn.disabled = false;
     drBusy = false;
@@ -722,7 +738,8 @@ function drRenderOverview(t){
       .includes(String(plan.last_turn.id))
     ? t.plan_synthesis.synthesis_turn_id : plan?.last_turn?.id;
   const canAdopt = t.status !== 'done' && t.runtime_state === 'active' && !t.archived_at && !t.merged_into
-    && plan && String(effectivePlanTurn) !== String(adopted) && !busy && !t.delivery;
+    && plan && (String(effectivePlanTurn) !== String(adopted) || drAdoptedNeedsReview(t))
+    && !busy && !t.delivery;
   const drCollabMs = v => {
     if (v == null || v === '') return '未上报';
     const n = Number(v);
@@ -830,12 +847,13 @@ function drRenderOverview(t){
 
   // 3. 方案评审态：若有待决定口径，直接把待办项推到首屏拍板；否则展示方案操作卡（送审 / 修订复核 / 拍板开发）。
   if (canAdopt) {
+    const blockedProgress = t.live_state?.stage === 'blocked' ? drFlowProgress(t) : '';
     if (inlineDecs) {
-      overview(inlineDecs
+      overview(blockedProgress + inlineDecs
         + drFlowPlan(plan, t, { compactForDecisions: true })
         + drConsensusBlock(t, { collapsed: true }));
     } else {
-      overview(drFlowPlan(plan, t) + drConsensusBlock(t, { collapsed: true }));
+      overview(blockedProgress + drFlowPlan(plan, t) + drConsensusBlock(t, { collapsed: true }));
     }
     return;
   }
@@ -947,7 +965,10 @@ function drRenderOverview(t){
       const turnStatus = devSession?.last_turn?.status || '';
       if (!turnStatus) {
         status = '开发会话已创建，尚未执行回合';
-        detail = '已挂接 ' + sessionLabel(devSession) + '，但还没有执行记录（可能上次启动受阻或服务重启中断）。';
+        const blockedText = t.live_state?.stage === 'blocked' ? String(t.live_state.text || '').trim() : '';
+        detail = blockedText
+          ? '上次开发启动失败：' + blockedText
+          : '已挂接 ' + sessionLabel(devSession) + '，但还没有执行记录（可能上次启动受阻或服务重启中断）。';
         action = (projectReady ? resumeDevBtn('重新发起开发', true) : '')
           + drViewButton('查看开发会话', 'agents', '', devSession.id, !projectReady);
         attention = true;

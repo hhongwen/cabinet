@@ -363,3 +363,41 @@ test('旧窗口停留在旧交付单 A 时，新版 B 就绪后旧按钮不能�
   expect((await (await request.get(route)).json()).task.status).toBe('done');
   await page2.close();
 });
+
+test('已采纳方案的历史审阅不完整时，空开发会话让位于完整补审', async ({page,request}) => {
+  const project = await projectFor(request);
+  await request.post('/api/settings',{data:{role_defaults:{
+    plan:{agent:'opencode'},design_review:{agent:'codex'},dev:{agent:'opencode'}
+  }}});
+  const task = await (await request.post('/api/tasks',{data:{
+    title:'历史方案补审',project_id:project.id,classify:false
+  }})).json();
+  const base = '/api/tasks/'+task.id;
+  const sessions = async () => (await (await request.get(base+'/sessions')).json()).sessions;
+  await request.post(base+'/dispatch',{data:{role:'plan'}});
+  await expect.poll(async()=> (await sessions()).find(s=>s.role==='plan')?.last_turn?.status).toBe('completed');
+  const plan = (await sessions()).find(s=>s.role==='plan').last_turn;
+  await request.post(base+'/context',{data:{source:'dispatch',body:'已采纳的旧共识',structured:{plan_turn_id:plan.id}}});
+  await request.post(base+'/sessions',{data:{role:'dev',agent:'opencode',working_directory:repo}});
+  // 仅模拟旧版回执。实际补审、状态刷新和后续派工走真实 HTTP 路由与模拟 Agent。
+  await page.route('**'+base,async route=>{
+    const response=await route.fetch();
+    const json=await response.json();
+    json.plan_review ??= {id:'legacy',plan_turn_id:plan.id,state:'ready',stale:true,
+      material_complete:false,integrity_error:'历史审阅材料未覆盖完整方案，请重新送审完整方案'};
+    await route.fulfill({response,json});
+  });
+  await page.goto('/#board');
+  await page.locator('.card[data-id="'+task.id+'"]').click();
+  const ov=page.locator('#drOverview');
+  await expect(ov.locator('.dr-stage.on')).toContainText('方案评审');
+  await expect(ov.getByRole('button',{name:'重新发起开发'})).toHaveCount(0);
+  await ov.getByRole('button',{name:'重新送审完整方案'}).click();
+  await expect.poll(async()=> (await (await request.get(base)).json()).plan_review?.material_complete).toBe(true);
+  await expect(ov.locator('.dr-stage.on')).toContainText('开发实现');
+  const resume=ov.getByRole('button',{name:'重新发起开发'});
+  await expect(resume).toBeVisible();
+  expect((await sessions()).some(s=>s.role==='dev' && s.last_turn)).toBe(false);
+  await resume.click();
+  await expect.poll(async()=> (await sessions()).some(s=>s.role==='dev' && s.last_turn?.status==='completed')).toBe(true);
+});
