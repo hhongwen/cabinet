@@ -18,6 +18,7 @@ import { removeReadOnlyWorkspace } from './readonly-workspace.mjs';
 import { createClassifyQueue, createHandler, createTaskServices } from './server.mjs';
 import { createAutopilot } from './autopilot.mjs';
 import { createFeishuBridge } from './feishu-bridge.mjs';
+import { appendFeishuHistory } from './feishu-history.mjs';
 import { createFeishuTransport } from './feishu-transport.mjs';
 import { openRuntime } from './runtime.mjs';
 import { requirementHash } from './verification.mjs';
@@ -2198,6 +2199,74 @@ try {
     } finally {
       answer = originalAnswer;
       await http('DELETE', '/api/feishu/bindings/' + chatId);
+    }
+  });
+
+  await scenario('飞书会话按月旁路归档至 history/，支持去重、脱敏、权限隔离与防符号链接', async () => {
+    const unitDir = fs.mkdtempSync(path.join(tmp, 'hist-unit-'));
+    const ts = new Date(2026, 11, 17, 13, 45).getTime();
+    assert.equal(appendFeishuHistory(unitDir, {
+      timestampMs: ts, sender: '张三', text: '第一行\n第二行',
+      resources: [{ type: 'file', name: 'plan.md' }, { type: 'image' }]
+    }), true);
+    const unitFile = path.join(unitDir, 'history', '2026-12.md');
+    assert.equal(fs.readFileSync(unitFile, 'utf8'), '[2026-12-17 13:45] 张三: 第一行 第二行 ［附件:plan.md］［图片］\n');
+    const symDir = fs.mkdtempSync(path.join(tmp, 'hist-sym-'));
+    fs.symlinkSync(path.join(unitDir, 'history'), path.join(symDir, 'history'));
+    assert.throws(() => appendFeishuHistory(symDir, { timestampMs: ts, sender: '张三', text: '越界' }), /无效/);
+
+    const histChat = { chat_id: 'oc_hist', name: '归档群', chat_mode: 'group' };
+    const histIgnored = { chat_id: 'oc_hist_ignored', name: '忽略群', chat_mode: 'group' };
+    const histRestricted = { chat_id: 'oc_hist_restricted', name: '受限群', chat_mode: 'group' };
+    await binding(histChat, 'chat', { chat_agent: 'opencode' });
+    await binding(histIgnored, 'ignored');
+    await binding(histRestricted, 'chat', { chat_agent: 'opencode', restrict_to_allowlist: true });
+    const prevAnswer = answer;
+    const prevUsage = turnUsage;
+    const prevShowUsage = core.loadSettings().feishu.show_usage_footer;
+    await http('POST', '/api/settings', { feishu: { show_usage_footer: true } });
+    turnUsage = { input_tokens: 100, output_tokens: 20, reasoning_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, total_tokens: 120 };
+    answer = async () => '已收到归档测试。\n```cabinet-actions\n[]\n```';
+    try {
+      const msgTime = new Date(2026, 11, 17, 14, 10).getTime();
+      await inMessage('om_hist_bg', '未点名 sk-secret123456 ou_leak123\n换行', { chatId: 'oc_hist', mention: '', time: msgTime });
+      await inMessage('om_hist_bg', '未点名重复', { chatId: 'oc_hist', mention: '', time: msgTime + 1000 });
+      await inMessage('om_hist_ign', '忽略群消息', { chatId: 'oc_hist_ignored', mention: '', time: msgTime });
+      await inMessage('om_hist_res', '受限群未授权', { chatId: 'oc_hist_restricted', author: 'ou_outsider', mention: '', time: msgTime });
+
+      const beforeTurns = turns.length;
+      await inMessage('om_hist_at', '查一下刚才的记录', { chatId: 'oc_hist', time: msgTime + 2000 });
+      const turn = await until(() => turns[beforeTurns], '归档群触发对话');
+      assert.match(turn.text, /history\//);
+      await until(() => messages.some(m => m.chatId === 'oc_hist' && m.content?.text?.includes('已收到归档测试')), '归档群已回复');
+
+      const logFile = path.join(core.feishuSessionDir('oc_hist'), 'history', '2026-12.md');
+      const content = fs.readFileSync(logFile, 'utf8');
+      assert.match(content, /未点名 \[已脱敏\] \[已隐藏\] 换行/);
+      assert.equal(content.match(/未点名/g)?.length, 1);
+      assert.match(content, /查一下刚才的记录/);
+      assert.match(content, /助手: 已收到归档测试。/);
+      assert.doesNotMatch(content, /cabinet-actions|用量|sk-secret123456|ou_leak123/);
+
+      assert.equal(fs.existsSync(path.join(core.feishuSessionDir('oc_hist_ignored'), 'history')), false);
+      assert.equal(fs.existsSync(path.join(core.feishuSessionDir('oc_hist_restricted'), 'history')), false);
+      groupHistory.set(histRestricted.chat_id, ['ou_outsider', 'ou_owner'].map((id, i) => ({
+        chat_id: histRestricted.chat_id, message_id: 'om_backfill_' + i, create_time: String(msgTime + i),
+        sender: { id, sender_type: 'user' }, msg_type: 'text',
+        body: { content: JSON.stringify({text: i ? '允许补拉' : '禁止补拉'}) }
+      })));
+      await inMessage('om_hist_owner', '回顾对话', {chatId:histRestricted.chat_id, author:'ou_owner', time:msgTime+3000});
+      const restrictedLog = fs.readFileSync(path.join(core.feishuSessionDir(histRestricted.chat_id), 'history', '2026-12.md'), 'utf8');
+      assert.match(restrictedLog, /允许补拉/);
+      assert.doesNotMatch(restrictedLog, /禁止补拉/);
+    } finally {
+      groupHistory.delete(histRestricted.chat_id);
+      answer = prevAnswer;
+      turnUsage = prevUsage;
+      await http('POST', '/api/settings', { feishu: { show_usage_footer: prevShowUsage } });
+      await http('DELETE', '/api/feishu/bindings/oc_hist');
+      await http('DELETE', '/api/feishu/bindings/oc_hist_ignored');
+      await http('DELETE', '/api/feishu/bindings/oc_hist_restricted');
     }
   });
 
