@@ -25,6 +25,14 @@ function sessionLabel(s){
 }
 
 function agentSectionHTML(t) {
+  if (drSessions.unavailable) {
+    return '<div class="agent-error" role="alert">会话列表加载失败：' + esc(drSessions.error || '服务暂不可用') + '</div>'
+      + '<div class="agent-act"><button type="button" class="mini-btn primary" data-agent-reload="1">重试加载会话</button></div>'
+      + '<div class="agent-hint">为避免重复创建会话，请先重试确认已有会话状态。</div>';
+  }
+  if (drSessions.loading) {
+    return '<span class="agent-empty">正在加载会话…</span>';
+  }
   const list = drSessions.sessions || [];
   if (!list.length) {
     return '<span class="agent-empty">还没有 Agent 会话。创建会话后可以在这里发送消息。</span>';
@@ -114,6 +122,54 @@ async function refreshAgentSession(id) {
   return st;
 }
 
+async function drReloadSessions() {
+  if (!drTaskId) return;
+  const id = drTaskId;
+  drSessions = { sessions: [], loading: true };
+  drRenderAgents();
+  try {
+    const sessions = await api('GET', '/api/tasks/' + encodeURIComponent(id) + '/sessions');
+    if (drTaskId !== id) return;
+    drSessions = sessions;
+    if (!drActiveSessionId && drSessions.sessions?.length) {
+      drActiveSessionId = drSessions.sessions[0].id;
+    }
+    drRenderAgents();
+    if (drTask) drRenderOverview(drTask);
+    drRenderTabs();
+    drSyncTabs();
+    const busy = (drSessions.sessions || []).find(agentSessionBusy);
+    if (busy) pollAgentSession(busy.id);
+  } catch (err) {
+    if (drTaskId !== id) return;
+    drSessions = { sessions: [], unavailable: true, error: err?.message || '会话服务暂时不可用' };
+    drRenderAgents();
+    if (drTask) drRenderOverview(drTask);
+    drRenderTabs();
+  }
+}
+
+async function drReloadReviews() {
+  if (!drTaskId) return;
+  const id = drTaskId;
+  const target = drTarget;
+  drReviews = { latest: null, cases: [], policies: [], loading: true };
+  if (drTask) drRenderDetail(drTask);
+  try {
+    const reviews = await api('GET', '/api/tasks/' + encodeURIComponent(id) + '/reviews'
+      + (target?.section === 'review' ? '?selected=' + encodeURIComponent(target.record) : ''));
+    if (drTaskId !== id) return;
+    drReviews = reviews || { latest: null, cases: [], policies: [] };
+    if (drTask) drRenderDetail(drTask);
+    drSyncTabs();
+  } catch (err) {
+    if (drTaskId !== id) return;
+    drReviews = { latest: null, cases: [], policies: [], unavailable: true, error: err?.message || '审阅服务暂时不可用' };
+    if (drTask) drRenderDetail(drTask);
+    drSyncTabs();
+  }
+}
+
 /* 只重绘 Agent 区，不重绘整个抽屉：否则轮询会把用户正在打的字清掉。 */
 function drRenderAgents() {
   if (!drTask) return;
@@ -121,13 +177,17 @@ function drRenderAgents() {
   if (!host) return;
   const list = $('#agentList') || host;
   const n = (drSessions.sessions || []).length;
+  const blockedNew = !!drSessions.unavailable;
   list.innerHTML = '<div class="sect dr-agents-top"><div class="sect-h">'
     + '<span>Agent 会话' + (n ? ' ' + n : '') + '</span><span class="spacer"></span>'
-    + (drTask.merged_into ? '' : '<button type="button" class="mini-btn" data-agent-new="1" '
-      + 'title="自定义 Agent、角色与工作目录">自定义新建…</button>')
+    + (drTask.merged_into ? '' : '<button type="button" class="mini-btn" data-agent-new="1"'
+      + (blockedNew ? ' disabled' : '')
+      + ' title="自定义 Agent、角色与工作目录">自定义新建…</button>')
     + '</div></div>'
     + '<div id="agentBody">' + agentSectionHTML(drTask) + '</div>';
   initAgentQuick();
+  const quickGo = $('#agentQuickGo');
+  if (quickGo) quickGo.disabled = blockedNew;
   const newBtn = list.querySelector('[data-agent-new]');
   if (newBtn) newBtn.addEventListener('click', (e) => {
     e.stopPropagation();
@@ -212,7 +272,10 @@ function drRenderTabs() {
   });
   const n = (drSessions.sessions || []).length;
   const cnt = $('#drAgentsCnt');
-  if (cnt) cnt.textContent = n ? String(n) : '';
+  if (cnt) {
+    cnt.textContent = drSessions.unavailable ? '!' : (n ? String(n) : '');
+    cnt.title = drSessions.unavailable ? '会话加载失败' : '';
+  }
   const dot = $('#drAgentDot');
   if (dot) {
     dot.style.display = (drSessions.sessions || [])
@@ -271,9 +334,18 @@ function drFootSync() {
   const mode = drTab === 'agents' ? 'agent' : 'chat';
   const composer = mode === 'agent' ? drActiveSessionId : null;
   if (drFootMode !== mode || drComposerSession !== composer) {
-    if (drFootMode === 'chat') drChatDraft = input.value;
-    else if (drComposerSession) drAgentDrafts.set(drComposerSession, input.value);
-    input.value = mode === 'chat' ? drChatDraft : drAgentDrafts.get(composer) || '';
+    if (drFootMode === 'chat') {
+      if (drTaskId) {
+        if (input.value) drChatDrafts.set(drTaskId, input.value);
+        else drChatDrafts.delete(drTaskId);
+      }
+    } else if (drComposerSession) {
+      if (input.value) drAgentDrafts.set(drComposerSession, input.value);
+      else drAgentDrafts.delete(drComposerSession);
+    }
+    input.value = mode === 'chat'
+      ? (drTaskId ? drChatDrafts.get(drTaskId) || '' : '')
+      : (composer ? drAgentDrafts.get(composer) || '' : '');
     drFootMode = mode;
     drComposerSession = composer;
   }
@@ -1166,7 +1238,7 @@ async function drSend(){
   drBusy = true;
   $('#drSend').disabled = true;
   input.value = '';
-  drChatDraft = '';
+  drChatDrafts.delete(taskId);
   input.style.height = 'auto';
   const pendingImgs = imgs.slice();
   const pendingFiles = fls.slice();
@@ -1187,7 +1259,7 @@ async function drSend(){
     toast('发送失败：' + e.message);
     if (input && !input.value.trim()) {
       input.value = text;
-      drChatDraft = text;
+      drChatDrafts.set(taskId, text);
       autoGrow();
     }
     pendingImgs.forEach(p => drImages.push({ path: p, url: imgUrl(p), name: '' }));

@@ -227,6 +227,29 @@ test('可从卡片关闭自动接力并停止概览中的执行', async ({ page,
   await expect.poll(async () => (await (await request.get(route + '/sessions')).json()).sessions[0].last_turn.status)
     .toBe('interrupted');
   expect((await (await request.get(route)).json()).delivery).toBeNull();
+  await expect(overview.locator('.dr-stages .dr-stage.on')).toContainText('开发实现');
+  await expect(overview).toContainText('开发回合已中断，待继续');
+  await expect(overview.getByRole('button', { name: '继续开发' })).toBeVisible();
+  await expect(overview.getByRole('button', { name: '先出方案' })).toHaveCount(0);
+  await expect(overview.getByRole('button', { name: '直接开发' })).toHaveCount(0);
+});
+
+test('已创建开发会话且仅有方案审阅会话时停在开发实现，不跳测试验收也不回退直接开发', async ({ page, request }) => {
+  const project = await projectFor(request);
+  const task = await (await request.post('/api/tasks', { data: {
+    title: '方案过审后开发未启动', project_id: project.id, classify: false
+  } })).json();
+  const base = '/api/tasks/' + task.id;
+  await request.post(base + '/sessions', { data: { role: 'review', slot: 'design_review', agent: 'codex', working_directory: repo } });
+  await request.post(base + '/sessions', { data: { role: 'dev', agent: 'opencode', working_directory: repo } });
+  await page.goto('/#board');
+  await page.locator(`.card[data-id="${task.id}"]`).click();
+  const overview = page.locator('#drOverview');
+  await expect(overview.locator('.dr-stages .dr-stage.on')).toContainText('开发实现');
+  await expect(overview).toContainText('开发会话已创建，尚未执行回合');
+  await expect(overview.getByRole('button', { name: '重新发起开发' })).toBeVisible();
+  await expect(overview.getByRole('button', { name: '先出方案' })).toHaveCount(0);
+  await expect(overview.getByRole('button', { name: '直接开发' })).toHaveCount(0);
 });
 
 test('五项方案口径一起确认，重审后再开工', async ({page,request}) => {
@@ -288,4 +311,55 @@ test('五项方案口径一起确认，重审后再开工', async ({page,request
   const sessions = (await (await request.get(base+'/sessions')).json()).sessions;
   expect(sessions.some(s=>s.role==='dev')).toBe(false);
   expect(sessions.find(s=>s.role==='plan').last_turn.user_text).toContain('自定义第 5 项口径');
+});
+
+test('旧窗口停留在旧交付单 A 时，新版 B 就绪后旧按钮不能误签新版 B', async ({ page, context, request }) => {
+  const project = await projectFor(request, { test_command: 'node check.mjs' });
+  const task = await (await request.post('/api/tasks', { data: {
+    title: '双窗口签字版本校验', project_id: project.id, classify: false
+  } })).json();
+  const route = '/api/tasks/' + task.id;
+  await request.post(route + '/dispatch', { data: { role: 'dev' } });
+  let firstDeliveryId = '';
+  await expect.poll(async () => {
+    const d = (await (await request.get(route)).json()).delivery;
+    if (d?.state === 'ready') firstDeliveryId = d.id;
+    return d?.state;
+  }, { timeout: 15000 }).toBe('ready');
+
+  // 窗口 1 打开旧交付单 A，拦截后续刷新保持在 A 的按钮上
+  await page.goto('/#board');
+  await page.locator(`.card[data-id="${task.id}"]`).click();
+  const signBtnA = page.locator('#drOverview').getByRole('button', { name: '确认验收完成' });
+  await expect(signBtnA).toBeVisible();
+  await expect(signBtnA).toHaveAttribute('data-flow-ack', firstDeliveryId);
+  await page.route('**/api/state*', r => r.abort());
+
+  // 后台触发新一轮开发并产出新交付单 B
+  const page2 = await context.newPage();
+  await page2.goto('/#board');
+  const nextDevRes = await request.post(route + '/dispatch', { data: { role: 'dev', note: '生成交付 B' } });
+  expect(nextDevRes.ok()).toBeTruthy();
+  let secondDeliveryId = '';
+  await expect.poll(async () => {
+    const d = (await (await request.get(route)).json()).delivery;
+    if (d?.state === 'ready' && d.id !== firstDeliveryId) secondDeliveryId = d.id;
+    return secondDeliveryId;
+  }, { timeout: 15000 }).toBeTruthy();
+
+  // 窗口 1 点旧交付单 A 的「确认验收完成」必须被拒，不得误签新版 B
+  const signResp = page.waitForResponse(r => r.url().endsWith('/sign-off') && r.request().method() === 'POST');
+  await signBtnA.click();
+  expect((await signResp).status()).toBe(400);
+  await expect(page.locator('#toast')).toContainText('交付单已变化');
+  expect((await (await request.get(route)).json()).task.status).toBe('doing');
+
+  // 窗口 2 打开新版 B 可以正常签字结案
+  await page2.locator(`.card[data-id="${task.id}"]`).click();
+  const signBtnB = page2.locator('#drOverview').getByRole('button', { name: '确认验收完成' });
+  await expect(signBtnB).toHaveAttribute('data-flow-ack', secondDeliveryId);
+  await signBtnB.click();
+  await expect(page2.locator('#drOverview')).toContainText('交付已签字');
+  expect((await (await request.get(route)).json()).task.status).toBe('done');
+  await page2.close();
 });

@@ -255,7 +255,11 @@ try {
   });
   assert.equal(alternateApproval.status, 400);
   assert.match((await alternateApproval.json()).error, /交付批阅单/);
-  await call('POST', passing.route + '/sign-off');
+  const missingIdSign = await fetch(rt.url + passing.route + '/sign-off', { method: 'POST' });
+  assert.equal(missingIdSign.status, 400);
+  assert.match((await missingIdSign.json()).error, /绑定.*交付单版本/);
+  assert.equal((await call('GET', passing.route)).task.status, 'doing');
+  await call('POST', passing.route + '/sign-off', { acknowledgedDeliveryId: ready.delivery.id });
   assert.equal((await call('GET', passing.route)).task.status, 'done');
 
   // 这一组保留人工 rework 的原始覆盖：显式关闭自动互搏。
@@ -273,13 +277,16 @@ try {
   assert.equal((await call('GET', failing.route + '/reviews')).cases.length, 0);
   assert.equal(launches.filter(x => x.session.task_id === failing.id).length, 1);
   await call('POST', failing.route + '/rework', { includeTestFailure: true });
-  await waitFor(failing, r => r.delivery?.state === 'ready');
+  const readyAfterRework = await waitFor(failing, r => r.delivery?.state === 'ready');
   const devTurns = launches.filter(x => x.session.task_id === failing.id && x.session.role === 'dev');
   assert.equal(devTurns.length, 2);
   assert.equal(devTurns[0].session.id, devTurns[1].session.id);
   assert.match(devTurns[1].text, /node check\.mjs[\s\S]*expected fixed line/);
   fs.appendFileSync(path.join(failing.cwd, sourceFile), 'changed after review\n');
-  const staleSign = await fetch(rt.url + failing.route + '/sign-off', { method: 'POST' });
+  const staleSign = await fetch(rt.url + failing.route + '/sign-off', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ acknowledgedDeliveryId: readyAfterRework.delivery.id })
+  });
   assert.equal(staleSign.status, 400);
   assert.equal((await call('GET', failing.route)).task.status, 'doing');
   await call('POST', '/api/settings', { auto_rework_rounds: 2 });
@@ -334,7 +341,7 @@ try {
   assert.deepEqual(order.slice(offset), ['classify', 'verify', 'dev', 'review']);
   assert.equal(fastReady.verification.user_decision, 'proceed');
   assert.equal(fastReady.delivery.test_id, null);
-  await call('POST', fast.route + '/sign-off');
+  await call('POST', fast.route + '/sign-off', { acknowledgedDeliveryId: fastReady.delivery.id });
 
   const planned = await fixture('plan-adoption');
   await call('POST', planned.route + '/dispatch', { role: 'plan' });

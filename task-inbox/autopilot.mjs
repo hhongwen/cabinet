@@ -239,7 +239,11 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     if (!review) return;
     if (review.state !== 'ready') throw new Error('方案尚未通过审阅，请处理问题后重新送审');
     if (planTurnId && planTurnId !== review.plan_turn_id) throw new Error('当前方案与审阅版本不一致，请重新送审');
-    if (review.stale) throw new Error('需求或共识已变化，请重新送审');
+    const ctx = core.getTaskContext(task.id);
+    const adoptedSamePlan = ctx?.source === 'dispatch'
+      && ctx?.structured?.plan_turn_id === review.plan_turn_id
+      && (!review.requirement_hash || review.requirement_hash === hash(task, projectFor(task)));
+    if (review.stale && !adoptedSamePlan) throw new Error('需求或共识已变化，请重新送审');
   }
 
   function dispatch(id, input = {}) {
@@ -294,7 +298,8 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
         answers.length ? '## 已确认的澄清\n' + answers.map(item => '- ' + item.question + ' → ' + item.answer).join('\n') : '',
         note ? '## 补充说明\n' + note : '',
         facts.length && !planTurn ? '## 仓库查证\n' + facts.join('\n') : '',
-        planTurn ? '## 已采纳的方案\n' + excerpt(planTurn.result_text || planTurn.summary, 12000) : ''
+        planTurn && ctx?.structured?.plan_turn_id !== planTurn.id
+          ? '## 已采纳的方案\n' + excerpt(planTurn.result_text || planTurn.summary, 12000) : ''
       ].filter(Boolean).join('\n\n');
       const session = core.conn().tx(() => {
         // 等待分类或查证期间可能新增决定，写入共识之前再次核对。
@@ -1232,11 +1237,16 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
       || core.listArtifacts(id, { kind: 'diff', limit: 1 })[0]?.id !== sheet.diff_id || task.status !== 'doing') {
       throw new Error('请核对当前的交付单');
     }
-    if (acknowledgedDeliveryId !== undefined && acknowledgedDeliveryId !== sheet.id) {
+    const hasFindings = sheet.state === 'changes_requested';
+    const ackId = typeof acknowledgedDeliveryId === 'string' ? acknowledgedDeliveryId.trim() : '';
+    if (!ackId) {
+      throw new Error(hasFindings
+        ? '请先确认已知悉当前交付单的审阅意见'
+        : '请绑定当前核对的交付单版本后再签字');
+    }
+    if (ackId !== sheet.id) {
       throw new Error('交付单已变化，请重新核对');
     }
-    const hasFindings = sheet.state === 'changes_requested';
-    if (hasFindings && !acknowledgedDeliveryId) throw new Error('请先确认已知悉当前交付单的审阅意见');
     const command = projectFor(task)?.test_command;
     if (command && core.getArtifact(sheet.test_id)?.meta?.command !== command) {
       throw new Error('项目测试命令已更新，请重新核对交付');

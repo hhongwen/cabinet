@@ -28,8 +28,9 @@ let drOpener = null;
 let drOpenId = '';
 const drNarrow = matchMedia('(max-width:1099px)');
 let drFootMode = 'chat';
-let drChatDraft = '';
+const drChatDrafts = new Map();
 const drAgentDrafts = new Map();
+const drFlowNotes = new Map();
 let drComposerSession = null;
 let drMessages = [];
 let drFlowAnswers = new Map();
@@ -37,6 +38,24 @@ let drFlowNote = '';
 let drFlowAi = false;
 let drFlowModels = { dev: '', plan: '' };
 let drOverviewHtml = '';
+let drLoadSeq = 0;
+
+function drSaveCurrentDraft(){
+  const input = $('#drInput');
+  if (!drTaskId || !input) return;
+  const val = input.value;
+  if (drFootMode === 'agent') {
+    if (drComposerSession) {
+      if (val) drAgentDrafts.set(drComposerSession, val);
+      else drAgentDrafts.delete(drComposerSession);
+    }
+  } else {
+    if (val) drChatDrafts.set(drTaskId, val);
+    else drChatDrafts.delete(drTaskId);
+  }
+  if (drFlowNote) drFlowNotes.set(drTaskId, drFlowNote);
+  else drFlowNotes.delete(drTaskId);
+}
 
 async function drRefreshFlow(){
   if (!drTask || !drTaskId || drBusy) return;
@@ -54,6 +73,7 @@ async function drRefreshFlow(){
 }
 
 function drOpen(id, { section, record, opener } = {}){
+  drSaveCurrentDraft();
   drOpener = opener || drOpener;
   if (opener) drOpenId = opener.dataset.id || '';
   drDocClose(false);
@@ -61,30 +81,28 @@ function drOpen(id, { section, record, opener } = {}){
   drTaskId = id;
   drVerifyWatchId = null;
   drLinks = { asFrom: [], asTo: [] };
-  drSessions = { sessions: [] };
+  drSessions = { sessions: [], loading: true };
   drEvidence = { artifacts: [], context: null, versions: [] };
   drTimeline = [];
   drMaterials = [];
   drMaterial = null;
   drDecisions = [];
-  drReviews = { latest: null, cases: [], policies: [] };
+  drReviews = { latest: null, cases: [], policies: [], loading: true };
   drActiveSessionId = null;
   drMessages = [];
   drFlowAnswers = new Map();
-  drFlowNote = '';
+  drFlowNote = drFlowNotes.get(id) || '';
   drFlowAi = false;
   drFlowModels = { dev: '', plan: '' };
   drTab = record ? 'action' : 'req';
   drTarget = record ? { section, record } : null;
   drFootMode = 'chat';
-  drChatDraft = '';
-  drAgentDrafts.clear();
   drComposerSession = null;
   clearInterval(drAgentTimer);
   drAgentTimer = null;
   drAgentFailures = 0;
   const drInput = $('#drInput');
-  drInput.value = '';
+  drInput.value = drChatDrafts.get(id) || '';
   $('#drTitle').textContent = '正在加载任务…';
   $('#drFields').textContent = '';
   $('#drLock').textContent = '';
@@ -115,6 +133,7 @@ function drRestoreWidth(){
 }
 
 function drClose(){
+  drSaveCurrentDraft();
   drTask = null;
   drTaskId = null;
   drVerifyWatchId = null;
@@ -131,8 +150,6 @@ function drClose(){
   drTab = 'req';
   drTarget = null;
   drFootMode = 'chat';
-  drChatDraft = '';
-  drAgentDrafts.clear();
   drComposerSession = null;
   clearInterval(drAgentTimer);
   drAgentTimer = null;
@@ -153,50 +170,39 @@ function drClose(){
 async function drLoad(){
   if (!drTaskId) return;
   const id = drTaskId;
+  const seq = ++drLoadSeq;
+  const stale = () => drTaskId !== id || drLoadSeq !== seq;
   const target = drTarget;
+  const enc = encodeURIComponent(id);
+
+  // 所有请求同时发出，但分层渲染：主任务先画，审阅等慢接口单独补刷，不阻塞正文首屏。
+  const taskP = api('GET', '/api/tasks/' + enc);
+  const sessionsP = api('GET', '/api/tasks/' + enc + '/sessions')
+    .catch((err) => ({ sessions: [], unavailable: true, error: err?.message || '会话服务暂时不可用' }));
+  const artifactsP = api('GET', '/api/tasks/' + enc + '/artifacts')
+    .catch(() => ({ artifacts: [] }));
+  const contextP = api('GET', '/api/tasks/' + enc + '/context')
+    .catch(() => ({ context: null, versions: [] }));
+  const decisionsP = api('GET', '/api/tasks/' + enc + '/decisions'
+    + (target?.section === 'decisions' ? '?selected=' + encodeURIComponent(target.record) : ''))
+    .catch(() => ({ decisions: [] }));
+  const rolesP = ensureRoleDefaults();
+  const reviewsP = api('GET', '/api/tasks/' + enc + '/reviews'
+    + (target?.section === 'review' ? '?selected=' + encodeURIComponent(target.record) : ''))
+    .catch((err) => ({ latest: null, cases: [], policies: [], unavailable: true, error: err?.message || '审阅服务暂时不可用' }));
+  const linksP = api('GET', '/api/tasks/' + enc + '/links')
+    .catch(() => ({ asFrom: [], asTo: [] }));
+  const timelineP = api('GET', '/api/tasks/' + enc + '/timeline')
+    .catch(() => ({ items: [] }));
+  const materialsP = api('GET', '/api/tasks/' + enc + '/materials')
+    .catch(() => ({ preview: null, previews: [] }));
+
+  let t;
   try {
-    const r = await api('GET', '/api/tasks/' + encodeURIComponent(id));
-    // 关系和会话并行拉：任一失败只降级自己那一块，不该让整张卡打不开。
-    // 会话列表失败时退化成空列表，用户仍能看到「挂一个」入口。
-    const [links, sessions, artifacts, context, timeline, materials, decisions, reviews] = await Promise.all([
-      api('GET', '/api/tasks/' + encodeURIComponent(id) + '/links')
-        .catch(() => ({ asFrom: [], asTo: [] })),
-      api('GET', '/api/tasks/' + encodeURIComponent(id) + '/sessions')
-        .catch(() => ({ sessions: [] })),
-      api('GET', '/api/tasks/' + encodeURIComponent(id) + '/artifacts')
-        .catch(() => ({ artifacts: [] })),
-      api('GET', '/api/tasks/' + encodeURIComponent(id) + '/context')
-        .catch(() => ({ context: null, versions: [] })),
-      api('GET', '/api/tasks/' + encodeURIComponent(id) + '/timeline')
-        .catch(() => ({ items: [] })),
-      api('GET', '/api/tasks/' + encodeURIComponent(id) + '/materials')
-        .catch(() => ({ preview: null, previews: [] })),
-      api('GET', '/api/tasks/' + encodeURIComponent(id) + '/decisions'
-        + (target?.section === 'decisions' ? '?selected=' + encodeURIComponent(target.record) : ''))
-        .catch(() => ({ decisions: [] })),
-      api('GET', '/api/tasks/' + encodeURIComponent(id) + '/reviews'
-        + (target?.section === 'review' ? '?selected=' + encodeURIComponent(target.record) : ''))
-        .catch(() => ({ latest: null, cases: [], policies: [] })),
-      ensureRoleDefaults()
-    ]);
-    if (drTaskId !== id) return;         // 期间换了卡，这份结果作废
-    drLinks = links;
-    drSessions = sessions;
-    drEvidence = {
-      artifacts: artifacts.artifacts || [],
-      context: context.context || null,
-      versions: context.versions || []
-    };
-    drTimeline = timeline.items || [];
-    drMaterials = materials.previews || [];
-    drMaterial = materials.preview || null;
-    drDecisions = decisions.decisions || [];
-    drReviews = reviews || { latest: null, cases: [], policies: [] };
-    drMessages = r.messages || [];    // 默认打开最近一条会话；没有就保持空态，让「挂一个」自己说话
-    if (!drActiveSessionId && drSessions.sessions.length) {
-      drActiveSessionId = drSessions.sessions[0].id;
-    }
-    const t = r.task || r;
+    const r = await taskP;
+    if (stale()) return;
+    drMessages = r.messages || [];
+    t = r.task || r;
     // 1B：查证结果单独挂在任务上，不混进 brief —— 手改的 brief 和仓库事实
     // 各自有来源，合并成一个字段就说不清哪句是人写的、哪句是模型查的。
     if (r.verification !== undefined) t.verification = r.verification;
@@ -209,25 +215,66 @@ async function drLoad(){
     drRenderAgents();
     drRenderTabs();
     drSyncTabs();
-    drDocRender();          // 预览栏开着就跟着换文档；关着时这里是空操作
-    if (drTab === 'action' && document.activeElement === $('#drClose')) {
-      $('#drSections .sect:not([hidden]) .sect-toggle')?.focus({ preventScroll: true });
-    }
+    drDocRender();
     if (t.verification && ['pending', 'running'].includes(t.verification.state)) {
       watchVerify(id);
     }
-
-    // 抽屉可能是在一轮执行中重新打开的。轮询不能只由「发送」启动，
-    // 否则关掉再打开后界面会永远停在「执行中」，结果不会自己出现。
-    const busy = drSessions.sessions.find(agentSessionBusy);
-    if (busy) pollAgentSession(busy.id);
   } catch (e) {
-    if (drTaskId !== id) return;
+    if (stale()) return;
     drTab = 'req';
     drSetOverview('<div class="dr-empty">读不到任务：' + esc(e.message) + '</div>');
     drSyncTabs();
     toast('读不到任务：' + e.message);
+    return;
   }
+
+  const coreDone = Promise.all([sessionsP, artifactsP, contextP, decisionsP, rolesP]).then(
+    ([sessions, artifacts, context, decisions]) => {
+      if (stale()) return;
+      drSessions = sessions;
+      drEvidence = {
+        artifacts: artifacts.artifacts || [],
+        context: context.context || null,
+        versions: context.versions || []
+      };
+      drDecisions = decisions.decisions || [];
+      if (!drActiveSessionId && drSessions.sessions?.length) {
+        drActiveSessionId = drSessions.sessions[0].id;
+      }
+      drRenderDetail(t);
+      drRenderAgents();
+      drRenderTabs();
+      drSyncTabs();
+      drDocRender();
+      if (drTab === 'action' && target?.section === 'decisions' && document.activeElement === $('#drClose')) {
+        $('#drSections .sect:not([hidden]) .sect-toggle')?.focus({ preventScroll: true });
+      }
+      const busy = (drSessions.sessions || []).find(agentSessionBusy);
+      if (busy) pollAgentSession(busy.id);
+    }
+  );
+
+  const reviewsDone = reviewsP.then((reviews) => {
+    if (stale()) return;
+    drReviews = reviews || { latest: null, cases: [], policies: [] };
+    drRenderDetail(t);
+    drSyncTabs();
+    if (drTab === 'action' && target?.section === 'review' && document.activeElement === $('#drClose')) {
+      $('#drSections .sect:not([hidden]) .sect-toggle')?.focus({ preventScroll: true });
+    }
+  });
+
+  const extraDone = Promise.all([linksP, timelineP, materialsP]).then(([links, timeline, materials]) => {
+    if (stale()) return;
+    drLinks = links;
+    drTimeline = timeline.items || [];
+    drMaterials = materials.previews || [];
+    drMaterial = materials.preview || null;
+    drRenderDetail(t);
+    drSyncTabs();
+  });
+
+  await Promise.all([coreDone, reviewsDone, extraDone]);
 }
 
 /* ---------------- 文档预览栏 ----------------

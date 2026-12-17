@@ -14,16 +14,19 @@ function taskStage(t){
   if (t.archived_at || t.status === 'done' || drReviews.latest?.status === 'closed') return 5;
   const sessions = drSessions.sessions || [];
   const hasDev = sessions.some(s => s.role === 'dev');
+  const hasDevCompleted = sessions.some(s => s.role === 'dev' && s.last_turn?.status === 'completed');
   const hasDiff = (drEvidence.artifacts || []).some(a => a.kind === 'diff');
   const hasDelivery = !!t.delivery;
   const hasPlan = sessions.some(s => s.role === 'plan') || !!t.pending_plan || !!t.plan_review || !!t.plan_synthesis;
+  const hasImplReview = sessions.some(s => s.role === 'review'
+    && !['design_review', 'design_review_strong'].includes(s.slot)
+    && !!s.last_turn);
   const liveStage = t.live_state?.stage;
   if (['classifying', 'verifying'].includes(liveStage)) return 1;
   if (['planning', 'plan_reviewing'].includes(liveStage)) return 2;
   if (liveStage === 'developing') return 3;
   if (['testing', 'reviewing'].includes(liveStage)) return (hasDev || hasDiff || hasDelivery) ? 4 : 2;
-  if (hasDelivery || hasDiff || sessions.some(s => s.role === 'test')
-    || (hasDev && sessions.some(s => s.role === 'review'))) return 4;
+  if (hasDelivery || hasDiff || sessions.some(s => s.role === 'test') || (hasDevCompleted && hasImplReview)) return 4;
   if (hasDev) return 3;
   if (hasPlan) return 2;
   return 1;
@@ -274,8 +277,8 @@ function drDeliveryNext(sheet, { signed, active, testFailed, reviewItems, canRes
   if (sheet.state === 'ready' && active) {
     return '<section class="dr-next dr-priority" aria-label="下一步"><div class="dr-priority-label">下一步</div>'
       + '<h4>确认交付并签字</h4><p>' + esc(readyNote) + '</p>'
-      + '<div class="dr-cta"><button type="button" class="mini-btn primary" data-flow-action="sign-off">'
-      + '确认验收完成</button></div></section>';
+      + '<div class="dr-cta"><button type="button" class="mini-btn primary" data-flow-action="sign-off"'
+      + ' data-flow-ack="' + esc(sheet.id) + '">确认验收完成</button></div></section>';
   }
   if (testFailed && active) {
     return '<section class="dr-next dr-priority alert" aria-label="下一步"><div class="dr-priority-label">下一步 · 优先</div>'
@@ -545,11 +548,15 @@ async function drFlowAction(btn){
           answers, note: drFlowNote, strongSynthesizer,
           ...(drFlowModels.plan ? { model: drFlowModels.plan } : {})
         });
+        drFlowNote = '';
+        drFlowNotes.delete(id);
       } else {
         await api('POST', base + '/dispatch', {
           role, fastTrack, answers, ...(planTurnId ? { planTurnId } : { note: drFlowNote }),
           ...(drFlowModels[role] ? { model: drFlowModels[role] } : {})
         });
+        drFlowNote = '';
+        drFlowNotes.delete(id);
       }
     } else if (action === 'fix-test' || action === 'fix-review') {
       const reviewItems = [...$('#drOverview').querySelectorAll('[data-flow-issue]:checked')].map(item => item.dataset.flowIssue);
@@ -557,7 +564,10 @@ async function drFlowAction(btn){
       await api('POST', base + '/rework', { includeTestFailure: action === 'fix-test', reviewItems });
     } else {
       if (action === 'sign-off' && !await confirmCompletion(id)) return;
-      await api('POST', base + '/' + action, btn.dataset.flowAck ? { acknowledgedDeliveryId: btn.dataset.flowAck } : undefined);
+      const body = action === 'sign-off'
+        ? { acknowledgedDeliveryId: btn.dataset.flowAck || '' }
+        : (btn.dataset.flowAck ? { acknowledgedDeliveryId: btn.dataset.flowAck } : undefined);
+      await api('POST', base + '/' + action, body);
     }
     if (id === drTaskId) await drLoad();
     if (action === 'sign-off') await syncAfterDecision();
@@ -784,6 +794,14 @@ function drRenderOverview(t){
     </details>`;
   };
   const overview = content => drSetOverview(drStageBar(t) + content + drCollaborationReport(drSessions.collaboration));
+  if (drSessions.unavailable) {
+    overview('<section class="dr-next attention" role="alert">'
+      + '<div class="dr-next-label">状态未同步</div><h3>会话状态加载失败</h3>'
+      + '<p>' + esc(drSessions.error || '暂时无法读取该任务的会话列表，请重试后再派工。') + '</p>'
+      + '<div class="dr-cta"><button type="button" class="mini-btn primary" data-agent-reload="1">重试加载会话</button></div></section>'
+      + drConsensusBlock(t, { collapsed: false }));
+    return;
+  }
   const hasDev = sessions.some(s => s.role === 'dev');
   const hasDiff = (drEvidence.artifacts || []).some(a => a.kind === 'diff');
   const flowBusy = busy && ['dev', 'plan', 'review'].includes(busy.role);
@@ -906,17 +924,56 @@ function drRenderOverview(t){
   }
 
   const checkedDiff = (drEvidence.artifacts || []).find(a => a.kind === 'diff' && a.check_state === 'checked');
+  const anyDiff = checkedDiff || (drEvidence.artifacts || []).find(a => a.kind === 'diff');
   const planDone = sessions.some(s => s.role === 'plan' && s.last_turn?.status === 'completed');
-  if (checkedDiff || (planDone && !hasDev)) {
-    const status = checkedDiff ? '有新的代码改动，待测试 / 审阅' : '方案已就绪，待开始开发';
-    const detail = checkedDiff ? '先运行项目测试，再发起或查看代码审阅。' : '规划会话已给出方案，可确认后启动开发。';
-    const action = checkedDiff
-      ? reviewTestButton(true) + drViewButton('查看审阅', 'materials', 'review')
-      : '<button type="button" class="mini-btn primary" id="drStartDev">开始开发</button>'
+  const devSession = sessions.filter(s => s.role === 'dev')
+    .sort((a, b) => String(b.updated_at || b.created_at || '').localeCompare(String(a.updated_at || a.created_at || '')))[0];
+  if (checkedDiff || anyDiff || hasDev || (planDone && !hasDev)) {
+    let status = '', detail = '', action = '', attention = false;
+    const resumeDevBtn = (label, primary = true) => '<button type="button" class="mini-btn' + (primary ? ' primary' : '') + '" '
+      + (effectivePlanTurn ? 'data-flow-plan="' + esc(effectivePlanTurn) + '"' : 'data-flow-dispatch="dev"')
+      + '>' + esc(label) + '</button>';
+    if (checkedDiff) {
+      status = '有新的代码改动，待测试 / 审阅';
+      detail = '先运行项目测试，再发起或查看代码审阅。';
+      action = reviewTestButton(true) + drViewButton('查看审阅', 'materials', 'review');
+    } else if (anyDiff) {
+      status = '已有改动记录，待核对与测试';
+      detail = anyDiff.check_note || '请先在资料与验收核对改动，再运行测试或送审。';
+      action = drViewButton('查看证据与记录', 'materials', 'artifacts', '', true)
+        + (devSession ? drViewButton('查看开发会话', 'agents', '', devSession.id) : '');
+      attention = true;
+    } else if (hasDev) {
+      const turnStatus = devSession?.last_turn?.status || '';
+      if (!turnStatus) {
+        status = '开发会话已创建，尚未执行回合';
+        detail = '已挂接 ' + sessionLabel(devSession) + '，但还没有执行记录（可能上次启动受阻或服务重启中断）。';
+        action = (projectReady ? resumeDevBtn('重新发起开发', true) : '')
+          + drViewButton('查看开发会话', 'agents', '', devSession.id, !projectReady);
+        attention = true;
+      } else if (turnStatus === 'interrupted') {
+        status = '开发回合已中断，待继续';
+        detail = '上次开发执行被中断，尚未产出可验收改动。';
+        action = (projectReady ? resumeDevBtn('继续开发', true) : '')
+          + drViewButton('查看开发会话', 'agents', '', devSession.id, !projectReady);
+        attention = true;
+      } else {
+        status = '开发回合已结束，尚未记录代码改动';
+        detail = '可先在开发会话查看输出，或继续让开发补充改动并生成交付。';
+        action = drViewButton('查看开发会话', 'agents', '', devSession.id, true)
+          + (projectReady ? resumeDevBtn('继续开发', false) : '');
+      }
+    } else {
+      status = '方案已就绪，待开始开发';
+      detail = '规划会话已给出方案，可确认后启动开发。';
+      action = '<button type="button" class="mini-btn primary" id="drStartDev">开始开发</button>'
         + drViewButton('查看规划会话', 'agents');
-    overview('<section class="dr-next"><div class="dr-next-label">当前进度</div><h3>' + esc(status) + '</h3>'
+    }
+    overview('<section class="dr-next' + (attention ? ' attention' : '') + '">'
+      + '<div class="dr-next-label">' + (attention ? '需要处理' : '当前进度') + '</div><h3>' + esc(status) + '</h3>'
       + '<p>' + esc(detail) + '</p><div class="dr-cta">' + action + '</div></section>'
       + drFlowProgress(t) + (t.delivery ? drFlowDelivery(t) : '')
+      + drPlanSummaryFold(plan, t)
       + drConsensusBlock(t, { collapsed: true })
       + (progress ? '<h3>最近进展</h3>' + progress.body : ''));
     return;
@@ -1403,6 +1460,16 @@ function acceptanceChecklist(review, policy, editable){
 
 /* 2A：受控审理。进行中的记录显示当前检查，结案记录显示归档的依据。 */
 function reviewSection(t){
+  if (drReviews.loading) {
+    return { key: 'review', title: '受控审理', body: '<div class="ver-status">正在加载审阅记录…</div>' };
+  }
+  if (drReviews.unavailable) {
+    return {
+      key: 'review', title: '受控审理',
+      body: '<div class="ver-err" role="alert">审阅记录加载失败：' + esc(drReviews.error || '服务暂不可用') + '</div>'
+        + '<div class="dec-act"><button type="button" class="mini-btn primary" data-review-reload="1">重试加载审阅</button></div>'
+    };
+  }
   const selectedId = drTarget?.section === 'review' && drTarget.record;
   const r = selectedId ? drReviews.cases.find(item => item.id === selectedId) : drReviews.latest;
   if (selectedId && !r) return { key:'review', title:'审理记录', body:'这条审理记录目前不可用。' };

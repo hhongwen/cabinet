@@ -339,7 +339,13 @@ $('#drOverview').addEventListener('change', e => {
 });
 $('#drOverview').addEventListener('input', e => {
   const input = e.target;
-  if (input.id === 'drFlowNote') drFlowNote = input.value;
+  if (input.id === 'drFlowNote') {
+    drFlowNote = input.value;
+    if (drTaskId) {
+      if (drFlowNote) drFlowNotes.set(drTaskId, drFlowNote);
+      else drFlowNotes.delete(drTaskId);
+    }
+  }
   if (input.classList.contains('flow-custom')) {
     drFlowAnswers.set(input.closest('[data-flow-question]').dataset.flowQuestion, { value: input.value, custom: true });
   }
@@ -356,6 +362,10 @@ $('#drawer').addEventListener('click', async e => {
     const row = $('#roleDefaults [data-role="' + role + '"]');
     row?.scrollIntoView({block:'center'});
     row?.querySelector('button, input')?.focus({preventScroll:true});
+  } else if (btn.hasAttribute('data-agent-reload')) {
+    await drReloadSessions();
+  } else if (btn.hasAttribute('data-review-reload')) {
+    await drReloadReviews();
   } else if (btn.dataset.docOpen) {
     drDocOpen(btn.dataset.docOpen === 'raw' ? 'raw' : 'brief');
   } else if (btn.dataset.drGo) {
@@ -492,8 +502,13 @@ $('#drInput')?.addEventListener('keydown', e => {
 });
 $('#drInput')?.addEventListener('input', e => {
   const ta = e.target;
-  if (drFootMode === 'agent' && drComposerSession) drAgentDrafts.set(drComposerSession, ta.value);
-  else drChatDraft = ta.value;
+  if (drFootMode === 'agent' && drComposerSession) {
+    if (ta.value) drAgentDrafts.set(drComposerSession, ta.value);
+    else drAgentDrafts.delete(drComposerSession);
+  } else if (drTaskId) {
+    if (ta.value) drChatDrafts.set(drTaskId, ta.value);
+    else drChatDrafts.delete(drTaskId);
+  }
   autoGrow();
 });
 

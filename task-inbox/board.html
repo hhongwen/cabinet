@@ -6353,8 +6353,9 @@ let drOpener = null;
 let drOpenId = '';
 const drNarrow = matchMedia('(max-width:1099px)');
 let drFootMode = 'chat';
-let drChatDraft = '';
+const drChatDrafts = new Map();
 const drAgentDrafts = new Map();
+const drFlowNotes = new Map();
 let drComposerSession = null;
 let drMessages = [];
 let drFlowAnswers = new Map();
@@ -6362,6 +6363,24 @@ let drFlowNote = '';
 let drFlowAi = false;
 let drFlowModels = { dev: '', plan: '' };
 let drOverviewHtml = '';
+let drLoadSeq = 0;
+
+function drSaveCurrentDraft(){
+  const input = $('#drInput');
+  if (!drTaskId || !input) return;
+  const val = input.value;
+  if (drFootMode === 'agent') {
+    if (drComposerSession) {
+      if (val) drAgentDrafts.set(drComposerSession, val);
+      else drAgentDrafts.delete(drComposerSession);
+    }
+  } else {
+    if (val) drChatDrafts.set(drTaskId, val);
+    else drChatDrafts.delete(drTaskId);
+  }
+  if (drFlowNote) drFlowNotes.set(drTaskId, drFlowNote);
+  else drFlowNotes.delete(drTaskId);
+}
 
 async function drRefreshFlow(){
   if (!drTask || !drTaskId || drBusy) return;
@@ -6379,6 +6398,7 @@ async function drRefreshFlow(){
 }
 
 function drOpen(id, { section, record, opener } = {}){
+  drSaveCurrentDraft();
   drOpener = opener || drOpener;
   if (opener) drOpenId = opener.dataset.id || '';
   drDocClose(false);
@@ -6386,30 +6406,28 @@ function drOpen(id, { section, record, opener } = {}){
   drTaskId = id;
   drVerifyWatchId = null;
   drLinks = { asFrom: [], asTo: [] };
-  drSessions = { sessions: [] };
+  drSessions = { sessions: [], loading: true };
   drEvidence = { artifacts: [], context: null, versions: [] };
   drTimeline = [];
   drMaterials = [];
   drMaterial = null;
   drDecisions = [];
-  drReviews = { latest: null, cases: [], policies: [] };
+  drReviews = { latest: null, cases: [], policies: [], loading: true };
   drActiveSessionId = null;
   drMessages = [];
   drFlowAnswers = new Map();
-  drFlowNote = '';
+  drFlowNote = drFlowNotes.get(id) || '';
   drFlowAi = false;
   drFlowModels = { dev: '', plan: '' };
   drTab = record ? 'action' : 'req';
   drTarget = record ? { section, record } : null;
   drFootMode = 'chat';
-  drChatDraft = '';
-  drAgentDrafts.clear();
   drComposerSession = null;
   clearInterval(drAgentTimer);
   drAgentTimer = null;
   drAgentFailures = 0;
   const drInput = $('#drInput');
-  drInput.value = '';
+  drInput.value = drChatDrafts.get(id) || '';
   $('#drTitle').textContent = '正在加载任务…';
   $('#drFields').textContent = '';
   $('#drLock').textContent = '';
@@ -6440,6 +6458,7 @@ function drRestoreWidth(){
 }
 
 function drClose(){
+  drSaveCurrentDraft();
   drTask = null;
   drTaskId = null;
   drVerifyWatchId = null;
@@ -6456,8 +6475,6 @@ function drClose(){
   drTab = 'req';
   drTarget = null;
   drFootMode = 'chat';
-  drChatDraft = '';
-  drAgentDrafts.clear();
   drComposerSession = null;
   clearInterval(drAgentTimer);
   drAgentTimer = null;
@@ -6478,50 +6495,39 @@ function drClose(){
 async function drLoad(){
   if (!drTaskId) return;
   const id = drTaskId;
+  const seq = ++drLoadSeq;
+  const stale = () => drTaskId !== id || drLoadSeq !== seq;
   const target = drTarget;
+  const enc = encodeURIComponent(id);
+
+  // 所有请求同时发出，但分层渲染：主任务先画，审阅等慢接口单独补刷，不阻塞正文首屏。
+  const taskP = api('GET', '/api/tasks/' + enc);
+  const sessionsP = api('GET', '/api/tasks/' + enc + '/sessions')
+    .catch((err) => ({ sessions: [], unavailable: true, error: err?.message || '会话服务暂时不可用' }));
+  const artifactsP = api('GET', '/api/tasks/' + enc + '/artifacts')
+    .catch(() => ({ artifacts: [] }));
+  const contextP = api('GET', '/api/tasks/' + enc + '/context')
+    .catch(() => ({ context: null, versions: [] }));
+  const decisionsP = api('GET', '/api/tasks/' + enc + '/decisions'
+    + (target?.section === 'decisions' ? '?selected=' + encodeURIComponent(target.record) : ''))
+    .catch(() => ({ decisions: [] }));
+  const rolesP = ensureRoleDefaults();
+  const reviewsP = api('GET', '/api/tasks/' + enc + '/reviews'
+    + (target?.section === 'review' ? '?selected=' + encodeURIComponent(target.record) : ''))
+    .catch((err) => ({ latest: null, cases: [], policies: [], unavailable: true, error: err?.message || '审阅服务暂时不可用' }));
+  const linksP = api('GET', '/api/tasks/' + enc + '/links')
+    .catch(() => ({ asFrom: [], asTo: [] }));
+  const timelineP = api('GET', '/api/tasks/' + enc + '/timeline')
+    .catch(() => ({ items: [] }));
+  const materialsP = api('GET', '/api/tasks/' + enc + '/materials')
+    .catch(() => ({ preview: null, previews: [] }));
+
+  let t;
   try {
-    const r = await api('GET', '/api/tasks/' + encodeURIComponent(id));
-    // 关系和会话并行拉：任一失败只降级自己那一块，不该让整张卡打不开。
-    // 会话列表失败时退化成空列表，用户仍能看到「挂一个」入口。
-    const [links, sessions, artifacts, context, timeline, materials, decisions, reviews] = await Promise.all([
-      api('GET', '/api/tasks/' + encodeURIComponent(id) + '/links')
-        .catch(() => ({ asFrom: [], asTo: [] })),
-      api('GET', '/api/tasks/' + encodeURIComponent(id) + '/sessions')
-        .catch(() => ({ sessions: [] })),
-      api('GET', '/api/tasks/' + encodeURIComponent(id) + '/artifacts')
-        .catch(() => ({ artifacts: [] })),
-      api('GET', '/api/tasks/' + encodeURIComponent(id) + '/context')
-        .catch(() => ({ context: null, versions: [] })),
-      api('GET', '/api/tasks/' + encodeURIComponent(id) + '/timeline')
-        .catch(() => ({ items: [] })),
-      api('GET', '/api/tasks/' + encodeURIComponent(id) + '/materials')
-        .catch(() => ({ preview: null, previews: [] })),
-      api('GET', '/api/tasks/' + encodeURIComponent(id) + '/decisions'
-        + (target?.section === 'decisions' ? '?selected=' + encodeURIComponent(target.record) : ''))
-        .catch(() => ({ decisions: [] })),
-      api('GET', '/api/tasks/' + encodeURIComponent(id) + '/reviews'
-        + (target?.section === 'review' ? '?selected=' + encodeURIComponent(target.record) : ''))
-        .catch(() => ({ latest: null, cases: [], policies: [] })),
-      ensureRoleDefaults()
-    ]);
-    if (drTaskId !== id) return;         // 期间换了卡，这份结果作废
-    drLinks = links;
-    drSessions = sessions;
-    drEvidence = {
-      artifacts: artifacts.artifacts || [],
-      context: context.context || null,
-      versions: context.versions || []
-    };
-    drTimeline = timeline.items || [];
-    drMaterials = materials.previews || [];
-    drMaterial = materials.preview || null;
-    drDecisions = decisions.decisions || [];
-    drReviews = reviews || { latest: null, cases: [], policies: [] };
-    drMessages = r.messages || [];    // 默认打开最近一条会话；没有就保持空态，让「挂一个」自己说话
-    if (!drActiveSessionId && drSessions.sessions.length) {
-      drActiveSessionId = drSessions.sessions[0].id;
-    }
-    const t = r.task || r;
+    const r = await taskP;
+    if (stale()) return;
+    drMessages = r.messages || [];
+    t = r.task || r;
     // 1B：查证结果单独挂在任务上，不混进 brief —— 手改的 brief 和仓库事实
     // 各自有来源，合并成一个字段就说不清哪句是人写的、哪句是模型查的。
     if (r.verification !== undefined) t.verification = r.verification;
@@ -6534,25 +6540,66 @@ async function drLoad(){
     drRenderAgents();
     drRenderTabs();
     drSyncTabs();
-    drDocRender();          // 预览栏开着就跟着换文档；关着时这里是空操作
-    if (drTab === 'action' && document.activeElement === $('#drClose')) {
-      $('#drSections .sect:not([hidden]) .sect-toggle')?.focus({ preventScroll: true });
-    }
+    drDocRender();
     if (t.verification && ['pending', 'running'].includes(t.verification.state)) {
       watchVerify(id);
     }
-
-    // 抽屉可能是在一轮执行中重新打开的。轮询不能只由「发送」启动，
-    // 否则关掉再打开后界面会永远停在「执行中」，结果不会自己出现。
-    const busy = drSessions.sessions.find(agentSessionBusy);
-    if (busy) pollAgentSession(busy.id);
   } catch (e) {
-    if (drTaskId !== id) return;
+    if (stale()) return;
     drTab = 'req';
     drSetOverview('<div class="dr-empty">读不到任务：' + esc(e.message) + '</div>');
     drSyncTabs();
     toast('读不到任务：' + e.message);
+    return;
   }
+
+  const coreDone = Promise.all([sessionsP, artifactsP, contextP, decisionsP, rolesP]).then(
+    ([sessions, artifacts, context, decisions]) => {
+      if (stale()) return;
+      drSessions = sessions;
+      drEvidence = {
+        artifacts: artifacts.artifacts || [],
+        context: context.context || null,
+        versions: context.versions || []
+      };
+      drDecisions = decisions.decisions || [];
+      if (!drActiveSessionId && drSessions.sessions?.length) {
+        drActiveSessionId = drSessions.sessions[0].id;
+      }
+      drRenderDetail(t);
+      drRenderAgents();
+      drRenderTabs();
+      drSyncTabs();
+      drDocRender();
+      if (drTab === 'action' && target?.section === 'decisions' && document.activeElement === $('#drClose')) {
+        $('#drSections .sect:not([hidden]) .sect-toggle')?.focus({ preventScroll: true });
+      }
+      const busy = (drSessions.sessions || []).find(agentSessionBusy);
+      if (busy) pollAgentSession(busy.id);
+    }
+  );
+
+  const reviewsDone = reviewsP.then((reviews) => {
+    if (stale()) return;
+    drReviews = reviews || { latest: null, cases: [], policies: [] };
+    drRenderDetail(t);
+    drSyncTabs();
+    if (drTab === 'action' && target?.section === 'review' && document.activeElement === $('#drClose')) {
+      $('#drSections .sect:not([hidden]) .sect-toggle')?.focus({ preventScroll: true });
+    }
+  });
+
+  const extraDone = Promise.all([linksP, timelineP, materialsP]).then(([links, timeline, materials]) => {
+    if (stale()) return;
+    drLinks = links;
+    drTimeline = timeline.items || [];
+    drMaterials = materials.previews || [];
+    drMaterial = materials.preview || null;
+    drRenderDetail(t);
+    drSyncTabs();
+  });
+
+  await Promise.all([coreDone, reviewsDone, extraDone]);
 }
 
 /* ---------------- 文档预览栏 ----------------
@@ -7253,16 +7300,19 @@ function taskStage(t){
   if (t.archived_at || t.status === 'done' || drReviews.latest?.status === 'closed') return 5;
   const sessions = drSessions.sessions || [];
   const hasDev = sessions.some(s => s.role === 'dev');
+  const hasDevCompleted = sessions.some(s => s.role === 'dev' && s.last_turn?.status === 'completed');
   const hasDiff = (drEvidence.artifacts || []).some(a => a.kind === 'diff');
   const hasDelivery = !!t.delivery;
   const hasPlan = sessions.some(s => s.role === 'plan') || !!t.pending_plan || !!t.plan_review || !!t.plan_synthesis;
+  const hasImplReview = sessions.some(s => s.role === 'review'
+    && !['design_review', 'design_review_strong'].includes(s.slot)
+    && !!s.last_turn);
   const liveStage = t.live_state?.stage;
   if (['classifying', 'verifying'].includes(liveStage)) return 1;
   if (['planning', 'plan_reviewing'].includes(liveStage)) return 2;
   if (liveStage === 'developing') return 3;
   if (['testing', 'reviewing'].includes(liveStage)) return (hasDev || hasDiff || hasDelivery) ? 4 : 2;
-  if (hasDelivery || hasDiff || sessions.some(s => s.role === 'test')
-    || (hasDev && sessions.some(s => s.role === 'review'))) return 4;
+  if (hasDelivery || hasDiff || sessions.some(s => s.role === 'test') || (hasDevCompleted && hasImplReview)) return 4;
   if (hasDev) return 3;
   if (hasPlan) return 2;
   return 1;
@@ -7513,8 +7563,8 @@ function drDeliveryNext(sheet, { signed, active, testFailed, reviewItems, canRes
   if (sheet.state === 'ready' && active) {
     return '<section class="dr-next dr-priority" aria-label="下一步"><div class="dr-priority-label">下一步</div>'
       + '<h4>确认交付并签字</h4><p>' + esc(readyNote) + '</p>'
-      + '<div class="dr-cta"><button type="button" class="mini-btn primary" data-flow-action="sign-off">'
-      + '确认验收完成</button></div></section>';
+      + '<div class="dr-cta"><button type="button" class="mini-btn primary" data-flow-action="sign-off"'
+      + ' data-flow-ack="' + esc(sheet.id) + '">确认验收完成</button></div></section>';
   }
   if (testFailed && active) {
     return '<section class="dr-next dr-priority alert" aria-label="下一步"><div class="dr-priority-label">下一步 · 优先</div>'
@@ -7784,11 +7834,15 @@ async function drFlowAction(btn){
           answers, note: drFlowNote, strongSynthesizer,
           ...(drFlowModels.plan ? { model: drFlowModels.plan } : {})
         });
+        drFlowNote = '';
+        drFlowNotes.delete(id);
       } else {
         await api('POST', base + '/dispatch', {
           role, fastTrack, answers, ...(planTurnId ? { planTurnId } : { note: drFlowNote }),
           ...(drFlowModels[role] ? { model: drFlowModels[role] } : {})
         });
+        drFlowNote = '';
+        drFlowNotes.delete(id);
       }
     } else if (action === 'fix-test' || action === 'fix-review') {
       const reviewItems = [...$('#drOverview').querySelectorAll('[data-flow-issue]:checked')].map(item => item.dataset.flowIssue);
@@ -7796,7 +7850,10 @@ async function drFlowAction(btn){
       await api('POST', base + '/rework', { includeTestFailure: action === 'fix-test', reviewItems });
     } else {
       if (action === 'sign-off' && !await confirmCompletion(id)) return;
-      await api('POST', base + '/' + action, btn.dataset.flowAck ? { acknowledgedDeliveryId: btn.dataset.flowAck } : undefined);
+      const body = action === 'sign-off'
+        ? { acknowledgedDeliveryId: btn.dataset.flowAck || '' }
+        : (btn.dataset.flowAck ? { acknowledgedDeliveryId: btn.dataset.flowAck } : undefined);
+      await api('POST', base + '/' + action, body);
     }
     if (id === drTaskId) await drLoad();
     if (action === 'sign-off') await syncAfterDecision();
@@ -8023,6 +8080,14 @@ function drRenderOverview(t){
     </details>`;
   };
   const overview = content => drSetOverview(drStageBar(t) + content + drCollaborationReport(drSessions.collaboration));
+  if (drSessions.unavailable) {
+    overview('<section class="dr-next attention" role="alert">'
+      + '<div class="dr-next-label">状态未同步</div><h3>会话状态加载失败</h3>'
+      + '<p>' + esc(drSessions.error || '暂时无法读取该任务的会话列表，请重试后再派工。') + '</p>'
+      + '<div class="dr-cta"><button type="button" class="mini-btn primary" data-agent-reload="1">重试加载会话</button></div></section>'
+      + drConsensusBlock(t, { collapsed: false }));
+    return;
+  }
   const hasDev = sessions.some(s => s.role === 'dev');
   const hasDiff = (drEvidence.artifacts || []).some(a => a.kind === 'diff');
   const flowBusy = busy && ['dev', 'plan', 'review'].includes(busy.role);
@@ -8145,17 +8210,56 @@ function drRenderOverview(t){
   }
 
   const checkedDiff = (drEvidence.artifacts || []).find(a => a.kind === 'diff' && a.check_state === 'checked');
+  const anyDiff = checkedDiff || (drEvidence.artifacts || []).find(a => a.kind === 'diff');
   const planDone = sessions.some(s => s.role === 'plan' && s.last_turn?.status === 'completed');
-  if (checkedDiff || (planDone && !hasDev)) {
-    const status = checkedDiff ? '有新的代码改动，待测试 / 审阅' : '方案已就绪，待开始开发';
-    const detail = checkedDiff ? '先运行项目测试，再发起或查看代码审阅。' : '规划会话已给出方案，可确认后启动开发。';
-    const action = checkedDiff
-      ? reviewTestButton(true) + drViewButton('查看审阅', 'materials', 'review')
-      : '<button type="button" class="mini-btn primary" id="drStartDev">开始开发</button>'
+  const devSession = sessions.filter(s => s.role === 'dev')
+    .sort((a, b) => String(b.updated_at || b.created_at || '').localeCompare(String(a.updated_at || a.created_at || '')))[0];
+  if (checkedDiff || anyDiff || hasDev || (planDone && !hasDev)) {
+    let status = '', detail = '', action = '', attention = false;
+    const resumeDevBtn = (label, primary = true) => '<button type="button" class="mini-btn' + (primary ? ' primary' : '') + '" '
+      + (effectivePlanTurn ? 'data-flow-plan="' + esc(effectivePlanTurn) + '"' : 'data-flow-dispatch="dev"')
+      + '>' + esc(label) + '</button>';
+    if (checkedDiff) {
+      status = '有新的代码改动，待测试 / 审阅';
+      detail = '先运行项目测试，再发起或查看代码审阅。';
+      action = reviewTestButton(true) + drViewButton('查看审阅', 'materials', 'review');
+    } else if (anyDiff) {
+      status = '已有改动记录，待核对与测试';
+      detail = anyDiff.check_note || '请先在资料与验收核对改动，再运行测试或送审。';
+      action = drViewButton('查看证据与记录', 'materials', 'artifacts', '', true)
+        + (devSession ? drViewButton('查看开发会话', 'agents', '', devSession.id) : '');
+      attention = true;
+    } else if (hasDev) {
+      const turnStatus = devSession?.last_turn?.status || '';
+      if (!turnStatus) {
+        status = '开发会话已创建，尚未执行回合';
+        detail = '已挂接 ' + sessionLabel(devSession) + '，但还没有执行记录（可能上次启动受阻或服务重启中断）。';
+        action = (projectReady ? resumeDevBtn('重新发起开发', true) : '')
+          + drViewButton('查看开发会话', 'agents', '', devSession.id, !projectReady);
+        attention = true;
+      } else if (turnStatus === 'interrupted') {
+        status = '开发回合已中断，待继续';
+        detail = '上次开发执行被中断，尚未产出可验收改动。';
+        action = (projectReady ? resumeDevBtn('继续开发', true) : '')
+          + drViewButton('查看开发会话', 'agents', '', devSession.id, !projectReady);
+        attention = true;
+      } else {
+        status = '开发回合已结束，尚未记录代码改动';
+        detail = '可先在开发会话查看输出，或继续让开发补充改动并生成交付。';
+        action = drViewButton('查看开发会话', 'agents', '', devSession.id, true)
+          + (projectReady ? resumeDevBtn('继续开发', false) : '');
+      }
+    } else {
+      status = '方案已就绪，待开始开发';
+      detail = '规划会话已给出方案，可确认后启动开发。';
+      action = '<button type="button" class="mini-btn primary" id="drStartDev">开始开发</button>'
         + drViewButton('查看规划会话', 'agents');
-    overview('<section class="dr-next"><div class="dr-next-label">当前进度</div><h3>' + esc(status) + '</h3>'
+    }
+    overview('<section class="dr-next' + (attention ? ' attention' : '') + '">'
+      + '<div class="dr-next-label">' + (attention ? '需要处理' : '当前进度') + '</div><h3>' + esc(status) + '</h3>'
       + '<p>' + esc(detail) + '</p><div class="dr-cta">' + action + '</div></section>'
       + drFlowProgress(t) + (t.delivery ? drFlowDelivery(t) : '')
+      + drPlanSummaryFold(plan, t)
       + drConsensusBlock(t, { collapsed: true })
       + (progress ? '<h3>最近进展</h3>' + progress.body : ''));
     return;
@@ -8642,6 +8746,16 @@ function acceptanceChecklist(review, policy, editable){
 
 /* 2A：受控审理。进行中的记录显示当前检查，结案记录显示归档的依据。 */
 function reviewSection(t){
+  if (drReviews.loading) {
+    return { key: 'review', title: '受控审理', body: '<div class="ver-status">正在加载审阅记录…</div>' };
+  }
+  if (drReviews.unavailable) {
+    return {
+      key: 'review', title: '受控审理',
+      body: '<div class="ver-err" role="alert">审阅记录加载失败：' + esc(drReviews.error || '服务暂不可用') + '</div>'
+        + '<div class="dec-act"><button type="button" class="mini-btn primary" data-review-reload="1">重试加载审阅</button></div>'
+    };
+  }
   const selectedId = drTarget?.section === 'review' && drTarget.record;
   const r = selectedId ? drReviews.cases.find(item => item.id === selectedId) : drReviews.latest;
   if (selectedId && !r) return { key:'review', title:'审理记录', body:'这条审理记录目前不可用。' };
@@ -8753,6 +8867,14 @@ function sessionLabel(s){
 }
 
 function agentSectionHTML(t) {
+  if (drSessions.unavailable) {
+    return '<div class="agent-error" role="alert">会话列表加载失败：' + esc(drSessions.error || '服务暂不可用') + '</div>'
+      + '<div class="agent-act"><button type="button" class="mini-btn primary" data-agent-reload="1">重试加载会话</button></div>'
+      + '<div class="agent-hint">为避免重复创建会话，请先重试确认已有会话状态。</div>';
+  }
+  if (drSessions.loading) {
+    return '<span class="agent-empty">正在加载会话…</span>';
+  }
   const list = drSessions.sessions || [];
   if (!list.length) {
     return '<span class="agent-empty">还没有 Agent 会话。创建会话后可以在这里发送消息。</span>';
@@ -8842,6 +8964,54 @@ async function refreshAgentSession(id) {
   return st;
 }
 
+async function drReloadSessions() {
+  if (!drTaskId) return;
+  const id = drTaskId;
+  drSessions = { sessions: [], loading: true };
+  drRenderAgents();
+  try {
+    const sessions = await api('GET', '/api/tasks/' + encodeURIComponent(id) + '/sessions');
+    if (drTaskId !== id) return;
+    drSessions = sessions;
+    if (!drActiveSessionId && drSessions.sessions?.length) {
+      drActiveSessionId = drSessions.sessions[0].id;
+    }
+    drRenderAgents();
+    if (drTask) drRenderOverview(drTask);
+    drRenderTabs();
+    drSyncTabs();
+    const busy = (drSessions.sessions || []).find(agentSessionBusy);
+    if (busy) pollAgentSession(busy.id);
+  } catch (err) {
+    if (drTaskId !== id) return;
+    drSessions = { sessions: [], unavailable: true, error: err?.message || '会话服务暂时不可用' };
+    drRenderAgents();
+    if (drTask) drRenderOverview(drTask);
+    drRenderTabs();
+  }
+}
+
+async function drReloadReviews() {
+  if (!drTaskId) return;
+  const id = drTaskId;
+  const target = drTarget;
+  drReviews = { latest: null, cases: [], policies: [], loading: true };
+  if (drTask) drRenderDetail(drTask);
+  try {
+    const reviews = await api('GET', '/api/tasks/' + encodeURIComponent(id) + '/reviews'
+      + (target?.section === 'review' ? '?selected=' + encodeURIComponent(target.record) : ''));
+    if (drTaskId !== id) return;
+    drReviews = reviews || { latest: null, cases: [], policies: [] };
+    if (drTask) drRenderDetail(drTask);
+    drSyncTabs();
+  } catch (err) {
+    if (drTaskId !== id) return;
+    drReviews = { latest: null, cases: [], policies: [], unavailable: true, error: err?.message || '审阅服务暂时不可用' };
+    if (drTask) drRenderDetail(drTask);
+    drSyncTabs();
+  }
+}
+
 /* 只重绘 Agent 区，不重绘整个抽屉：否则轮询会把用户正在打的字清掉。 */
 function drRenderAgents() {
   if (!drTask) return;
@@ -8849,13 +9019,17 @@ function drRenderAgents() {
   if (!host) return;
   const list = $('#agentList') || host;
   const n = (drSessions.sessions || []).length;
+  const blockedNew = !!drSessions.unavailable;
   list.innerHTML = '<div class="sect dr-agents-top"><div class="sect-h">'
     + '<span>Agent 会话' + (n ? ' ' + n : '') + '</span><span class="spacer"></span>'
-    + (drTask.merged_into ? '' : '<button type="button" class="mini-btn" data-agent-new="1" '
-      + 'title="自定义 Agent、角色与工作目录">自定义新建…</button>')
+    + (drTask.merged_into ? '' : '<button type="button" class="mini-btn" data-agent-new="1"'
+      + (blockedNew ? ' disabled' : '')
+      + ' title="自定义 Agent、角色与工作目录">自定义新建…</button>')
     + '</div></div>'
     + '<div id="agentBody">' + agentSectionHTML(drTask) + '</div>';
   initAgentQuick();
+  const quickGo = $('#agentQuickGo');
+  if (quickGo) quickGo.disabled = blockedNew;
   const newBtn = list.querySelector('[data-agent-new]');
   if (newBtn) newBtn.addEventListener('click', (e) => {
     e.stopPropagation();
@@ -8940,7 +9114,10 @@ function drRenderTabs() {
   });
   const n = (drSessions.sessions || []).length;
   const cnt = $('#drAgentsCnt');
-  if (cnt) cnt.textContent = n ? String(n) : '';
+  if (cnt) {
+    cnt.textContent = drSessions.unavailable ? '!' : (n ? String(n) : '');
+    cnt.title = drSessions.unavailable ? '会话加载失败' : '';
+  }
   const dot = $('#drAgentDot');
   if (dot) {
     dot.style.display = (drSessions.sessions || [])
@@ -8999,9 +9176,18 @@ function drFootSync() {
   const mode = drTab === 'agents' ? 'agent' : 'chat';
   const composer = mode === 'agent' ? drActiveSessionId : null;
   if (drFootMode !== mode || drComposerSession !== composer) {
-    if (drFootMode === 'chat') drChatDraft = input.value;
-    else if (drComposerSession) drAgentDrafts.set(drComposerSession, input.value);
-    input.value = mode === 'chat' ? drChatDraft : drAgentDrafts.get(composer) || '';
+    if (drFootMode === 'chat') {
+      if (drTaskId) {
+        if (input.value) drChatDrafts.set(drTaskId, input.value);
+        else drChatDrafts.delete(drTaskId);
+      }
+    } else if (drComposerSession) {
+      if (input.value) drAgentDrafts.set(drComposerSession, input.value);
+      else drAgentDrafts.delete(drComposerSession);
+    }
+    input.value = mode === 'chat'
+      ? (drTaskId ? drChatDrafts.get(drTaskId) || '' : '')
+      : (composer ? drAgentDrafts.get(composer) || '' : '');
     drFootMode = mode;
     drComposerSession = composer;
   }
@@ -9894,7 +10080,7 @@ async function drSend(){
   drBusy = true;
   $('#drSend').disabled = true;
   input.value = '';
-  drChatDraft = '';
+  drChatDrafts.delete(taskId);
   input.style.height = 'auto';
   const pendingImgs = imgs.slice();
   const pendingFiles = fls.slice();
@@ -9915,7 +10101,7 @@ async function drSend(){
     toast('发送失败：' + e.message);
     if (input && !input.value.trim()) {
       input.value = text;
-      drChatDraft = text;
+      drChatDrafts.set(taskId, text);
       autoGrow();
     }
     pendingImgs.forEach(p => drImages.push({ path: p, url: imgUrl(p), name: '' }));
@@ -10408,7 +10594,13 @@ $('#drOverview').addEventListener('change', e => {
 });
 $('#drOverview').addEventListener('input', e => {
   const input = e.target;
-  if (input.id === 'drFlowNote') drFlowNote = input.value;
+  if (input.id === 'drFlowNote') {
+    drFlowNote = input.value;
+    if (drTaskId) {
+      if (drFlowNote) drFlowNotes.set(drTaskId, drFlowNote);
+      else drFlowNotes.delete(drTaskId);
+    }
+  }
   if (input.classList.contains('flow-custom')) {
     drFlowAnswers.set(input.closest('[data-flow-question]').dataset.flowQuestion, { value: input.value, custom: true });
   }
@@ -10425,6 +10617,10 @@ $('#drawer').addEventListener('click', async e => {
     const row = $('#roleDefaults [data-role="' + role + '"]');
     row?.scrollIntoView({block:'center'});
     row?.querySelector('button, input')?.focus({preventScroll:true});
+  } else if (btn.hasAttribute('data-agent-reload')) {
+    await drReloadSessions();
+  } else if (btn.hasAttribute('data-review-reload')) {
+    await drReloadReviews();
   } else if (btn.dataset.docOpen) {
     drDocOpen(btn.dataset.docOpen === 'raw' ? 'raw' : 'brief');
   } else if (btn.dataset.drGo) {
@@ -10561,8 +10757,13 @@ $('#drInput')?.addEventListener('keydown', e => {
 });
 $('#drInput')?.addEventListener('input', e => {
   const ta = e.target;
-  if (drFootMode === 'agent' && drComposerSession) drAgentDrafts.set(drComposerSession, ta.value);
-  else drChatDraft = ta.value;
+  if (drFootMode === 'agent' && drComposerSession) {
+    if (ta.value) drAgentDrafts.set(drComposerSession, ta.value);
+    else drAgentDrafts.delete(drComposerSession);
+  } else if (drTaskId) {
+    if (ta.value) drChatDrafts.set(drTaskId, ta.value);
+    else drChatDrafts.delete(drTaskId);
+  }
   autoGrow();
 });
 
