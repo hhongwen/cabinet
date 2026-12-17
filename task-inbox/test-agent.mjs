@@ -567,9 +567,22 @@ console.log('\n=== 19. 首轮任务上下文：新会话带、老会话补一次
 
   const longCtx = buildTaskContext({
     title: '长需求', project: 'P',
-    payload: { text: 'x'.repeat(20000) }, brief: ''
+    payload: { text: 'x'.repeat(20000) + 'PAYLOAD_TAIL_END' }, brief: ''
   }, { role: 'dev', working_directory: tmp });
-  ok('超长上下文被截断', longCtx.length < 14000 && /已截断/.test(longCtx), String(longCtx.length));
+  ok('超长原始描述完整保留', longCtx.includes('PAYLOAD_TAIL_END') && !/已截断/.test(longCtx), String(longCtx.length));
+  const longBriefCtx = buildTaskContext({
+    title: '长方案', project: 'P', payload: {}, brief: 'b'.repeat(24000) + 'BRIEF_TAIL_END'
+  }, { role: 'dev', working_directory: tmp });
+  ok('超长 brief 完整保留', longBriefCtx.includes('BRIEF_TAIL_END') && !/已截断/.test(longBriefCtx));
+  const longConsensus = buildTaskContext({ title: '长共识', project: 'P', payload: {}, brief: '' },
+    { role: 'dev', working_directory: tmp }, { version: 5, body: 'c'.repeat(24000) + 'CONSENSUS_TAIL_END' });
+  ok('首轮任务上下文完整保留共识', longConsensus.includes('CONSENSUS_TAIL_END') && !/已截断/.test(longConsensus));
+  const longUpdate = buildContextUpdate({ version: 6, body: 'u'.repeat(24000) + 'UPDATE_TAIL_END' });
+  ok('共识更新完整保留', longUpdate.includes('UPDATE_TAIL_END') && !/已截断/.test(longUpdate));
+  const dedupBody = '## 共识\n' + 'd'.repeat(20000) + 'DEDUP_ONLY_ONCE';
+  const dedupCtx = buildTaskContext({ title: '去重', project: 'P', payload: {}, brief: dedupBody },
+    { role: 'dev', working_directory: tmp }, { version: 5, body: dedupBody });
+  eq('brief 与共识相同时只注入一次', dedupCtx.split('DEDUP_ONLY_ONCE').length - 1, 1);
 
   const seen = [];
   const promptAdapter = {

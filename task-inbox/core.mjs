@@ -2399,7 +2399,7 @@ export function createCore(dataDir) {
   function setBrief(id, text, opts = {}) {
     const d = conn();
     requireTask(id);
-    const brief = String(text || '').slice(0, 20000);
+    const brief = String(text || '').slice(0, 200000);
     const briefAt = brief ? nowIso() : null;
     // 自动生成和手改要能分开：查证完成后只刷新自动稿，不碰用户手改的说明。
     const source = brief ? (opts.source === 'auto' ? 'auto' : 'user') : '';

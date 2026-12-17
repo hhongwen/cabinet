@@ -1005,15 +1005,15 @@ export function createSessionStore({
       throw err;
     }
     const version = currentVersion + 1;
-    let body = String(input.body || '').slice(0, 60000);
+    let body = String(input.body || '');
     let structured = input.structured && typeof input.structured === 'object'
       ? input.structured : {};
     if (['consensus','brief'].includes(input.source) && input.requirementHash && current?.requirement_hash === input.requirementHash
         && current.structured?.plan_rules?.length) {
       structured = {...structured, plan_base:body, plan_rules:current.structured.plan_rules};
       body = renderRules(body,structured.plan_rules);
-      if (body.length > 60000) throw new Error('整理结果与已确认口径过长，请精简后重试');
     }
+    if (body.length > 200000) throw new Error('共识超过 20 万字符，未保存，请精简后重试');
     const now = nowIso();
     d.run(
       `INSERT INTO task_context

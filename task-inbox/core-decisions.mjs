@@ -395,7 +395,7 @@ export function createDecisionStore({
       const rules = mergeRules(previous.plan_rules || [], additions);
       const base = previous.plan_base ?? (ctx?.body || task.brief || task.payload?.text || task.title);
       const text = renderRules(base, rules);
-      if (text.length > 60000) throw new Error('共识过长，请先整理后重审');
+      if (text.length > 200000) throw new Error('共识过长，请先整理后重审');
       const context = saveTaskContext(taskId, {body:text,
         structured:{...previous, plan_base:base, plan_rules:rules},
         source:'plan-review:' + reviewId, expectedVersion:version, requirementHash:review.meta.requirement_hash});

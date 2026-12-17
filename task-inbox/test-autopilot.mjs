@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -17,6 +18,9 @@ let blindArrivals = 0;
 let blindRelease;
 const blindGate = new Promise((resolve) => { blindRelease = resolve; });
 const sourceFile = '工作.txt';
+const LONG_PLAN_TAIL = 'LONG_PLAN_TAIL_END：交付范围与完成条件';
+const longPlanText = '# 超长方案\n\n' + '方案细节与验收约束。\n'.repeat(2200)
+  + '\n## 十一、交付范围与完成条件\n' + LONG_PLAN_TAIL;
 const adapter = kind => ({
   kind,
   async available() { return true; },
@@ -115,7 +119,9 @@ const adapter = kind => ({
           else signal?.addEventListener('abort', finish, { once: true });
         });
       }
-      if (text.includes('并发盲写')) {
+      if (text.includes('long-plan')) {
+        resultText = longPlanText;
+      } else if (text.includes('并发盲写')) {
         if (session.slot === 'plan_peer') assertPeerReadOnly();
         blindArrivals++;
         if (blindArrivals === 2) blindRelease();
@@ -351,6 +357,83 @@ try {
   const delivered = await waitFor(planned, r => r.delivery?.state === 'ready');
   assert.match(delivered.task.brief, /已采纳的方案[\s\S]*先覆盖正常路径/);
 
+  // 开发启动同步失败：共识/会话/任务状态随事务回滚，失败可重试且不留 0 回合悬挂会话
+  const retryable = await fixture('dispatch-start-failure');
+  const beforeStartFailure = await call('GET', retryable.route);
+  const beforeContext = await call('GET', retryable.route + '/context');
+  const originalStart = rt.started.runner.start;
+  let failOnce = true;
+  rt.started.runner.start = function (...args) {
+    if (failOnce) { failOnce = false; throw new Error('模拟开发启动失败'); }
+    return originalStart.apply(this, args);
+  };
+  try {
+    await call('POST', retryable.route + '/dispatch', {});
+    const failedStart = await waitFor(retryable, r => r.task.live_state?.stage === 'blocked');
+    assert.match(failedStart.task.live_state.text, /模拟开发启动失败/);
+    assert.equal(failedStart.task.status, beforeStartFailure.task.status);
+    assert.deepEqual(failedStart.task.dev_gaps, beforeStartFailure.task.dev_gaps);
+    const failedSessions = await call('GET', retryable.route + '/sessions');
+    assert.equal(failedSessions.sessions.some(s => s.role === 'dev'), false);
+    const failedContext = await call('GET', retryable.route + '/context');
+    assert.equal(failedContext.context?.version || 0, beforeContext.context?.version || 0);
+    await call('POST', retryable.route + '/dispatch', {});
+    const retried = await waitFor(retryable, r => r.delivery?.state === 'ready');
+    assert.equal(retried.delivery.state, 'ready');
+  } finally {
+    rt.started.runner.start = originalStart;
+  }
+
+  // 超长方案从审阅 → 采纳共识 → 开发提示词 → 实现审阅全程不得截断
+  const longPlan = await fixture('long-plan');
+  await call('POST', longPlan.route + '/dispatch', { role: 'plan' });
+  await waitFor(longPlan, r => r.task.status === 'doing' && r.task.agent_status === 'idle' && !r.task.live_state);
+  const longPlanSession = (await call('GET', longPlan.route + '/sessions')).sessions.find(s => s.role === 'plan');
+  await call('POST', longPlan.route + '/review-plan', { planTurnId: longPlanSession.last_turn.id });
+  const longReviewed = await waitFor(longPlan, r => r.plan_review?.state === 'ready');
+  assert.equal(longReviewed.plan_review.plan_hash, createHash('sha256').update(longPlanText).digest('hex'));
+  assert.equal(longReviewed.plan_review.material_complete, true);
+  const longDesign = launches.filter(x => x.session.task_id === longPlan.id && x.session.role === 'review'
+    && ['design_review', 'design_review_strong'].includes(x.session.slot)).at(-1);
+  assert.ok(longDesign.text.includes(LONG_PLAN_TAIL), '方案审阅收到完整方案');
+  assert.ok(!longDesign.text.includes('[已截断]'), '方案审阅材料不应出现截断标记');
+  await call('POST', longPlan.route + '/dispatch', { role: 'dev', planTurnId: longPlanSession.last_turn.id });
+  const longReady = await waitFor(longPlan, r => r.delivery?.state === 'ready');
+  const longContext = (await call('GET', longPlan.route + '/context')).context;
+  assert.ok(longContext.body.includes(LONG_PLAN_TAIL), '开发共识保存完整方案');
+  assert.ok(longReady.task.brief.includes(LONG_PLAN_TAIL), '任务 brief 保存完整方案');
+  const longDev = launches.filter(x => x.session.task_id === longPlan.id && x.session.role === 'dev').at(-1);
+  assert.ok(longDev.text.includes(LONG_PLAN_TAIL), '开发首轮提示词包含完整方案');
+  assert.equal(longDev.text.split(LONG_PLAN_TAIL).length - 1, 1, '开发提示词不得重复携带完整方案');
+  const longImpl = launches.filter(x => x.session.task_id === longPlan.id && x.session.role === 'review'
+    && !['design_review', 'design_review_strong'].includes(x.session.slot)).at(-1);
+  assert.ok(longImpl?.text.includes(LONG_PLAN_TAIL), '实现审阅材料包含完整方案');
+
+  // 兼容 T-009 这类历史残缺共识：重试开发时恢复完整方案与结构化口径
+  const legacy = await fixture('long-plan-legacy');
+  await call('POST', legacy.route + '/dispatch', { role: 'plan' });
+  await waitFor(legacy, r => r.task.status === 'doing' && r.task.agent_status === 'idle' && !r.task.live_state);
+  const legacyPlanTurn = (await call('GET', legacy.route + '/sessions')).sessions
+    .find(s => s.role === 'plan').last_turn;
+  const legacyRules = [{ id: 'dec_legacy', key: '旧口径', question: '旧口径', answer: '保留', version: 2 }];
+  const legacyBase = '## 目标\n旧共识';
+  const afterPlan = rt.core.getTaskContext(legacy.id);
+  rt.core.saveTaskContext(legacy.id, {
+    body: legacyBase, structured: { plan_base: legacyBase, plan_rules: legacyRules },
+    expectedVersion: afterPlan?.version || 0, source: 'manual'
+  });
+  rt.core.saveTaskContext(legacy.id, {
+    body: legacyBase + '\n\n## 已采纳的方案\n' + longPlanText.slice(0, 12000),
+    structured: { answers: [], plan_turn_id: legacyPlanTurn.id },
+    expectedVersion: (afterPlan?.version || 0) + 1, source: 'dispatch'
+  });
+  await call('POST', legacy.route + '/dispatch', { role: 'dev', planTurnId: legacyPlanTurn.id });
+  await waitFor(legacy, r => r.delivery?.state === 'ready');
+  const legacyHandoff = (await call('GET', legacy.route + '/context')).context;
+  assert.ok(legacyHandoff.body.includes(LONG_PLAN_TAIL), '历史截断共识重试时补回完整方案');
+  assert.deepEqual(legacyHandoff.structured.plan_rules, legacyRules);
+  assert.equal((legacyHandoff.body.match(/## 已采纳的方案/g) || []).length, 1);
+
   // 审阅与强复核独立校验，错误必须在新建审阅会话之前返回。
   await call('POST', '/api/settings', {role_defaults:{
     plan:{agent:'opencode',model:'planner'},
@@ -375,6 +458,38 @@ try {
   assert.equal((await call('GET','/api/settings')).role_defaults.design_review.effort,'xhigh');
   rt.core.saveTaskContext(probe.id,{body:'新的共识',expectedVersion:rt.core.getTaskContext(probe.id).version});
   await assert.rejects(call('POST',probe.route+'/dispatch',{role:'dev',planTurnId:probeList.sessions[0].last_turn.id}),/重新送审/);
+
+  // 历史截断的审阅不得直接放行开发；重新完整送审后才可拍板
+  const legacyReview = await fixture('legacy-review-integrity');
+  await call('POST', legacyReview.route + '/dispatch', { role: 'plan' });
+  await waitFor(legacyReview, r => r.task.status === 'doing' && r.task.agent_status === 'idle' && !r.task.live_state);
+  const legacyReviewPlan = (await call('GET', legacyReview.route + '/sessions')).sessions.find(s => s.role === 'plan');
+  const legacyReviewTurn = legacyReviewPlan.last_turn;
+  const legacyReviewCtx = (await call('GET', legacyReview.route + '/context')).context;
+  const legacyMeta = { state: 'ready', message: '旧审阅通过', plan_turn_id: legacyReviewTurn.id,
+    context_version: legacyReviewCtx?.version || 0, requirement_hash: legacyReviewCtx?.requirement_hash || '',
+    rounds: 0, max_rounds: 2,
+    review: { verdict: 'pass', summary: '通过', must_fix: [], need_decision: [], optional: [] } };
+  const legacyRel = 'artifacts/legacy-plan-review-' + legacyReview.id + '.json';
+  fs.mkdirSync(path.join(rt.dataDir, 'artifacts'), { recursive: true });
+  fs.writeFileSync(path.join(rt.dataDir, legacyRel), JSON.stringify(legacyMeta));
+  const legacyArtifact = rt.core.addArtifact({ taskId: legacyReview.id, sourceKind: 'turn',
+    sourceId: legacyReviewTurn.id, kind: 'plan_review', path: legacyRel,
+    mediaType: 'application/json', meta: legacyMeta });
+  rt.core.createHandoff({ taskId: legacyReview.id, role: 'review',
+    targetSessionId: legacyReviewPlan.id, targetAgent: 'opencode',
+    body: '## 待审方案（原文）\n# 旧方案\n' + '截断的旧材料'.repeat(1500) + '\n[已截断]',
+    refs: {}, materialHash: 'legacy-review', idempotencyKey: 'legacy-review-' + legacyReview.id });
+  await assert.rejects(call('POST', legacyReview.route + '/dispatch', { role: 'dev', planTurnId: legacyReviewTurn.id }),
+    /未覆盖完整方案|重新送审/);
+  assert.equal((await call('GET', legacyReview.route)).plan_review.material_complete, false);
+  await call('POST', legacyReview.route + '/review-plan', { planTurnId: legacyReviewTurn.id });
+  const legacyReReviewed = await waitFor(legacyReview, r => r.plan_review
+    && r.plan_review.id !== legacyArtifact.id && r.plan_review.state === 'ready'
+    && r.plan_review.material_complete === true);
+  assert.ok(legacyReReviewed.plan_review.plan_hash);
+  await call('POST', legacyReview.route + '/dispatch', { role: 'dev', planTurnId: legacyReviewTurn.id });
+  await waitFor(legacyReview, r => r.delivery?.state === 'ready');
 
   // 第一刀：方案审阅互搏 + 防自审回退 + 强模型复核
   await call('POST', '/api/settings', { auto_rework_rounds: 2, role_defaults: {
@@ -492,6 +607,17 @@ try {
   assert.doesNotMatch(deltaTurns[1].text,/待决：按月汇总/);
   assert.equal(rt.core.listSessions(delta.id).some(s=>s.role==='dev'),false);
   await assert.rejects(call('POST',delta.route+'/dispatch',{role:'dev',planTurnId:firstDelta.plan_turn_id}),/版本不一致/);
+
+  // 开发交接必须保留结构化业务决定（plan_rules / plan_base），文字与结构都不能丢
+  const beforeHandoff = (await call('GET', delta.route + '/context')).context;
+  assert.ok(beforeHandoff.structured.plan_rules?.length >= 1, '交接前存在 plan_rules');
+  await call('POST', delta.route + '/dispatch', { role: 'dev', planTurnId: reviewedDelta.plan_review.plan_turn_id });
+  const deltaDelivered = await waitFor(delta, r => r.delivery?.state === 'ready');
+  const afterHandoff = (await call('GET', delta.route + '/context')).context;
+  assert.equal(deltaDelivered.delivery.state, 'ready');
+  assert.deepEqual(afterHandoff.structured.plan_rules, beforeHandoff.structured.plan_rules);
+  assert.equal(afterHandoff.structured.plan_base, beforeHandoff.structured.plan_base);
+  assert.equal(afterHandoff.structured.plan_turn_id, reviewedDelta.plan_review.plan_turn_id);
 
   // 方案审阅达到上限后停在 changes_requested，显式重审可以继续
   await call('POST', '/api/settings', { auto_rework_rounds: 1 });

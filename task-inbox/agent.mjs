@@ -21,13 +21,9 @@ import { requirementHash } from './verification.mjs';
 import { buildReadOnlyAgentConfig, prepareReadOnlyWorkspace } from './readonly-workspace.mjs';
 
 const DEFAULT_TIMEOUT = 30 * 60 * 1000;
-// 任务上下文只随首轮发送，但 brief 可能很长；截断避免一次 prompt 过大。
-const MAX_CONTEXT_FIELD = 12000;
 
-function clipContext(text) {
-  const s = String(text || '').trim();
-  if (s.length <= MAX_CONTEXT_FIELD) return s;
-  return s.slice(0, MAX_CONTEXT_FIELD) + '\n[已截断]';
+function contextText(text) {
+  return String(text || '').trim();
 }
 
 /**
@@ -45,15 +41,17 @@ export function buildTaskContext(task, session, context = null) {
   if (session && session.role) lines.push('角色：' + session.role);
   if (session && session.working_directory) lines.push('工作目录：' + session.working_directory);
 
-  const original = clipContext(t.payload && t.payload.text);
+  const original = contextText(t.payload && t.payload.text);
   if (original) lines.push('原始描述：\n' + original);
-  const brief = clipContext(t.brief);
-  if (brief) lines.push('整理后的需求：\n' + brief);
-  if (context && context.body) {
+  const brief = contextText(t.brief);
+  const contextBody = context && context.body ? contextText(context.body) : '';
+  // dispatch 会把完整共识同时写入 brief；两者完全包含时只注入一次，避免方案重复消耗上下文。
+  if (brief && !(contextBody && contextBody.includes(brief))) lines.push('整理后的需求：\n' + brief);
+  if (contextBody) {
     lines.push('当前共识 v' + context.version + '（来源：' + (context.source || 'manual') + '）：\n'
-      + clipContext(context.body));
+      + contextBody);
   }
-  if (!original && !brief && t.note) lines.push('备注：\n' + clipContext(t.note));
+  if (!original && !brief && t.note) lines.push('备注：\n' + contextText(t.note));
 
   lines.push('【以上是任务背景。下面是我这一轮要你做的事】');
   return lines.join('\n');
@@ -61,7 +59,7 @@ export function buildTaskContext(task, session, context = null) {
 
 export function buildContextUpdate(context) {
   if (!context || !context.body) return '';
-  return '【当前共识更新 v' + context.version + '】\n' + clipContext(context.body)
+  return '【当前共识更新 v' + context.version + '】\n' + contextText(context.body)
     + '\n【以上是更新后的共识。下面是我这一轮要你做的事】';
 }
 

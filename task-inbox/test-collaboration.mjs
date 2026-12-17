@@ -142,6 +142,15 @@ console.log('\n=== 2. 角色材料 ===');
   try { buildMaterialPreview({ task, role: 'admin' }); } catch (e) { bad = e.message; }
   ok('未知角色被拒', /未知角色/.test(String(bad)));
   eq('角色清单包含 review', ROLES.includes('review'), true);
+
+  // 审阅材料不得截断长方案和已并入方案的长共识：截断会让模型只审前半段却给出通过。
+  const longPlan = '# 超长方案\n' + '方案细节。\n'.repeat(3000) + '\nPLAN_TAIL_END';
+  const longContext = { version: 4, source: 'plan-review:x', body: '共识前缀\n' + '约束。\n'.repeat(2500) + '\nCONTEXT_TAIL_END' };
+  const longPlanPreview = buildMaterialPreview({ task, role: 'review', context: longContext, planText: longPlan });
+  ok('待审方案原文完整保留', longPlanPreview.body.includes('PLAN_TAIL_END') && !longPlanPreview.body.includes('待审方案（原文）\n# 超长方案\n[已截断]'));
+  ok('方案审阅时完整保留当前共识', longPlanPreview.body.includes('CONTEXT_TAIL_END'));
+  const longImplPreview = buildMaterialPreview({ task, role: 'review', context: longContext });
+  ok('实现审阅材料完整保留长共识', longImplPreview.body.includes('CONTEXT_TAIL_END'));
 }
 
 console.log('\n=== 3. 协作动态 ===');
@@ -184,6 +193,13 @@ console.log('\n=== 4. 落库 ===');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ti-collab-'));
   const core = createCore(tmp); core.init();
   const t = core.add({ title: '协作任务', project: 'Cabinet' });
+  const limit = '字'.repeat(200000);
+  core.saveTaskContext(t.id, {body:limit});
+  let refused = false;
+  try { core.saveTaskContext(t.id, {body:limit + '尾'}); }
+  catch (err) { refused = /超过 20 万字符/.test(err.message); }
+  ok('共识超限拒绝写入且原版本保持完整', refused && core.getTaskContext(t.id).version === 1
+    && core.getTaskContext(t.id).body === limit);
   const i = core.addCollaborationIntent({
     taskId: t.id, turnId: 'turn1', protocolVersion: 1, outcome: 'request_review',
     summary: '请审阅', artifactRefs: ['a1'], state: 'valid', errors: []

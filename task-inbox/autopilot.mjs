@@ -15,6 +15,8 @@ import { authorizationSnapshot, requirementHash } from './verification.mjs';
 
 const message = err => String(err?.message || err || '').slice(0, 500);
 const excerpt = (value, max = 800) => String(value || '').trim().slice(0, max);
+const planTextOf = turn => String(turn?.result_text || turn?.summary || '');
+const planHashOf = text => crypto.createHash('sha256').update(String(text || '')).digest('hex');
 
 export function baseModel(model) {
   return String(model || '').split('#')[0].trim();
@@ -238,12 +240,11 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     const review = planReview(task.id);
     if (!review) return;
     if (review.state !== 'ready') throw new Error('方案尚未通过审阅，请处理问题后重新送审');
+    if (review.material_complete === false) {
+      throw new Error(review.integrity_error || '原审阅未覆盖完整方案，请重新送审完整方案');
+    }
     if (planTurnId && planTurnId !== review.plan_turn_id) throw new Error('当前方案与审阅版本不一致，请重新送审');
-    const ctx = core.getTaskContext(task.id);
-    const adoptedSamePlan = ctx?.source === 'dispatch'
-      && ctx?.structured?.plan_turn_id === review.plan_turn_id
-      && (!review.requirement_hash || review.requirement_hash === hash(task, projectFor(task)));
-    if (review.stale && !adoptedSamePlan) throw new Error('需求或共识已变化，请重新送审');
+    if (review.requires_review) throw new Error('需求或共识已变化，请重新送审');
   }
 
   function dispatch(id, input = {}) {
@@ -293,15 +294,46 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
       const devDefaults = role === 'dev' ? core.resolveRoleDefaults(currentProject, 'dev') : null;
       const devSkill = role === 'dev'
         ? skillText(devDefaults.skill || 'ponytail', ROLE_PROMPTS.dev) : null;
+      // 同一方案重试时先移除旧「已采纳的方案」段，再按完整方案重建；
+      // 这样既不会重复追加，也能修复历史版本把方案截成 12,000 字的共识。
+      let baseBody = ctx?.body || current.brief || current.payload?.text || current.title;
+      if (planTurn && ctx?.structured?.plan_turn_id === planTurn.id) {
+        const marker = '\n\n## 已采纳的方案\n';
+        const at = baseBody.lastIndexOf(marker);
+        if (at !== -1) baseBody = baseBody.slice(0, at);
+      }
+      const planText = String(planTurn?.result_text || planTurn?.summary || '').trim();
+      const baseStructured = ctx?.structured && typeof ctx.structured === 'object' && !Array.isArray(ctx.structured)
+        ? ctx.structured : {};
+      let inheritedStructured = baseStructured;
+      // 兼容历史 dispatch 版本：旧版丢了 plan_rules，但结构化规则仍在上一版共识里。
+      if (planTurn && ctx?.source === 'dispatch' && baseStructured.plan_turn_id === planTurn.id
+          && !baseStructured.plan_rules?.length) {
+        const previous = core.listTaskContext(id, 50)
+          .find(version => version.version < (ctx?.version || 0) && version.structured?.plan_rules?.length);
+        if (previous) inheritedStructured = { ...baseStructured, ...previous.structured };
+      }
+      const structured = {
+        ...inheritedStructured,
+        answers,
+        ...(planTurn ? { plan_turn_id: planTurn.id } : {}),
+        ...(devSkill ? { skill: devSkill.name, skill_fallback: devSkill.fallback } : {})
+      };
       const body = [
-        ctx?.body || current.brief || current.payload?.text || current.title,
+        baseBody,
         answers.length ? '## 已确认的澄清\n' + answers.map(item => '- ' + item.question + ' → ' + item.answer).join('\n') : '',
         note ? '## 补充说明\n' + note : '',
         facts.length && !planTurn ? '## 仓库查证\n' + facts.join('\n') : '',
-        planTurn && ctx?.structured?.plan_turn_id !== planTurn.id
-          ? '## 已采纳的方案\n' + excerpt(planTurn.result_text || planTurn.summary, 12000) : ''
+        planTurn ? '## 已采纳的方案\n' + planText : ''
       ].filter(Boolean).join('\n\n');
-      const session = core.conn().tx(() => {
+      const turnText = role === 'plan'
+        ? '依据当前需求共识和验收标准，给出可执行方案，等待人工采纳。'
+        : '按当前需求共识和验收标准执行开发。完成后简述可验证的改动。'
+          + (devSkill ? '\n\n## 技能：' + devSkill.name + '\n' + devSkill.text : '');
+      setLive(id, role === 'plan' ? 'planning' : 'developing', role === 'plan' ? '正在制定方案' : '正在开始开发');
+      // 创建会话、写共识、改任务状态与创建首个 Turn 必须原子提交；
+      // 否则启动失败会留下「拍板成功但 0 个执行记录」的悬挂状态。
+      return core.conn().tx(() => {
         // 等待分类或查证期间可能新增决定，写入共识之前再次核对。
         if (role === 'dev') checkDevelopment(checkTask(id), input.planTurnId);
         const target = targetSession(current, currentProject, role, {
@@ -312,20 +344,10 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
         }
         core.patch(id, { dev_ready: true, dev_gaps: [], verify_blocked: false, status: 'doing' });
         core.saveTaskContext(id, { body, expectedVersion: ctx?.version || 0, source: 'dispatch',
-          requirementHash: hash(current, currentProject), structured: {
-            answers,
-            ...(planTurn ? { plan_turn_id: planTurn.id } : {}),
-            ...(devSkill ? { skill: devSkill.name, skill_fallback: devSkill.fallback } : {})
-          } });
+          requirementHash: hash(current, currentProject), structured });
         core.setBrief(id, body, { source: 'user', force: true });
-        return target;
+        return startTurn(job, target, turnText).turn;
       });
-      setLive(id, role === 'plan' ? 'planning' : 'developing', role === 'plan' ? '正在制定方案' : '正在开始开发');
-      const turnText = role === 'plan'
-        ? '依据当前需求共识和验收标准，给出可执行方案，等待人工采纳。'
-        : '按当前需求共识和验收标准执行开发。完成后简述可验证的改动。'
-          + (devSkill ? '\n\n## 技能：' + devSkill.name + '\n' + devSkill.text : '');
-      return startTurn(job, session, turnText).turn;
     });
     setLive(id, input.fastTrack ? 'classifying' : role === 'plan' ? 'planning' : 'developing',
       input.fastTrack ? '正在准备直通开发' : '正在交办任务');
@@ -609,14 +631,49 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     });
   }
 
+  function reviewIntegrity(id, artifact) {
+    const planTurn = core.getTurn(artifact.meta.plan_turn_id || artifact.source_id);
+    if (!planTurn) return { complete: false, reason: '找不到送审方案原文，请重新送审' };
+    const planText = planTextOf(planTurn);
+    if (!planText) return { complete: false, reason: '方案原文为空，请重新送审' };
+    if (artifact.meta.plan_hash) {
+      return artifact.meta.plan_hash === planHashOf(planText)
+        ? { complete: true, reason: '' }
+        : { complete: false, reason: '审阅对应的方案原文已变化，请重新送审' };
+    }
+    // 兼容历史审阅：以实际送达的审阅材料判定是否包含完整方案原文。
+    const reviewTurnId = artifact.meta.review_turn_id || '';
+    const handoff = core.listHandoffs(id, 200).find(item => item.role === 'review'
+      && (reviewTurnId ? item.turn_id === reviewTurnId
+        : String(item.body || '').includes('## 待审方案（原文）')));
+    if (handoff) {
+      const body = String(handoff.body || '');
+      const at = body.indexOf('## 待审方案（原文）');
+      const section = at >= 0 ? body.slice(at) : '';
+      if (section.includes(planText)) return { complete: true, reason: '' };
+      return { complete: false, reason: '历史审阅材料未覆盖完整方案，请重新送审完整方案' };
+    }
+    // 没有交接记录的历史审阅：旧实现只会截断超过 16,000 字的方案。
+    if (planText.length <= 16000) return { complete: true, reason: '' };
+    return { complete: false, reason: '历史审阅未记录完整方案校验，请重新送审完整方案' };
+  }
+
   function planReview(id) {
     const artifact = core.listArtifacts(id, { kind: 'plan_review', limit: 1 })[0];
     if (!artifact) return null;
     const task = core.getTask(id);
-    const stale = !task || Number(artifact.meta.context_version || 0) !== Number(core.getTaskContext(id)?.version || 0)
-      // 旧审阅记录没有指纹，仍核对共识版本。
-      || (!!artifact.meta.requirement_hash && artifact.meta.requirement_hash !== hash(task, projectFor(task)));
-    return { ...artifact.meta, stale, id: artifact.id, source_turn_id: artifact.source_id, created_at: artifact.created_at };
+    const ctx = core.getTaskContext(id);
+    const sameRequirement = !!task && (!artifact.meta.requirement_hash
+      || artifact.meta.requirement_hash === hash(task, projectFor(task)));
+    const stale = !sameRequirement || Number(artifact.meta.context_version || 0) !== Number(ctx?.version || 0);
+    const integrity = reviewIntegrity(id, artifact);
+    // 采纳本身会推进共识版本。仅这一类版本变化允许沿用完整的审阅。
+    const adoptedSamePlan = sameRequirement && ctx?.source === 'dispatch'
+      && ctx?.structured?.plan_turn_id === artifact.meta.plan_turn_id;
+    const requiresReview = artifact.meta.state !== 'ready' || !integrity.complete || (stale && !adoptedSamePlan);
+    return { ...artifact.meta, stale, requires_review: requiresReview, material_complete: integrity.complete,
+      integrity_error: integrity.reason, id: artifact.id, source_turn_id: artifact.source_id,
+      created_at: artifact.created_at };
   }
 
   function writePlanSynthesis(id, details) {
@@ -831,6 +888,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
           previous_review_id:previous?.id || null, revised_from:revise ? picked.turn.id : null,
           review: lastReview, heterogeneous_warning: reviewer.warning || '',
           skill_fallback: skillFallback,
+          plan_hash: planHashOf(planTextOf(planTurn)),
           context_version: contextVersion, requirement_hash: requirementVersion
         };
         const artifact = writePlanReview(id, details);
@@ -962,10 +1020,10 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
         '不要修改任何文件。',
         '',
         '## 方案 A（主控独立方案）',
-        excerpt(leadResult.result_text, 16000),
+        leadResult.result_text,
         '',
         '## 方案 B（异构对照独立方案）',
-        excerpt(peerResult.result_text, 16000)
+        peerResult.result_text
       ].join('\n');
       setJobLive(id, job, 'planning', '逐条对比并合成方案');
       const synthStarted = startTurn(job, synthesisSession, synthesisPrompt, {

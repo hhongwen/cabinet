@@ -283,8 +283,10 @@ export function buildMaterialPreview(input = {}) {
   ];
   if (task.payload?.text && task.brief) lines.push('\n原始需求：\n' + clip(task.payload.text, 4000));
   if (context?.body) {
+    // 审阅材料必须带着完整共识与方案：共识里可能已并入已采纳方案，
+    // 这里截断会让审阅模型只看到前半段却给出「通过」。
     lines.push('\n## 当前共识 v' + context.version + '（' + (context.source || 'manual') + '）',
-      input.planText && context.structured?.plan_rules?.length ? context.body : clip(context.body, 8000));
+      context.body);
   }
   if (verification) {
     lines.push('\n## 仓库查证（当前有效）');
@@ -297,7 +299,7 @@ export function buildMaterialPreview(input = {}) {
     for (const u of verification.findings?.unverified || []) lines.push('- 未核实：' + u);
   }
   if (input.planText) {
-    lines.push('\n## 待审方案（原文）', clip(input.planText, 16000));
+    lines.push('\n## 待审方案（原文）', input.planText);
   } else if (lastTurn?.summary || lastTurn?.result_text) {
     lines.push('\n## 最近一轮');
     if (lastTurn.summary) lines.push(lastTurn.summary);
@@ -354,7 +356,10 @@ export function buildMaterialPreview(input = {}) {
     requirement_hash: verification ? verification.requirement_hash : '',
     artifact_ids: artifacts.map((a) => a.id),
     artifact_hashes: Object.fromEntries(artifacts.map((a) => [a.id, a.sha256])),
-    role_prompt_version: Number(input.rolePromptVersion || 0)
+    role_prompt_version: Number(input.rolePromptVersion || 0),
+    ...(input.planText ? {
+      plan_hash: crypto.createHash('sha256').update(String(input.planText)).digest('hex')
+    } : {})
   };
   return { role, body, refs, hash: refsHash(body, refs) };
 }
