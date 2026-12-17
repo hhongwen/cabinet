@@ -90,6 +90,24 @@ try {
   assert.deepEqual(mixed.artifact.meta.observed_paths, ['new.txt']);
   assert.deepEqual(mixed.artifact.meta.unattributed_paths, ['user.txt']);
 
+  // OpenCode 2.3 使用 path / file_path 以及 apply_patch 的 patchText/metadata.files[].path
+  const oc23 = await run(onEvent => {
+    write('v23-write.txt', 'from path field');
+    write('v23-patch.txt', 'from patchText');
+    onEvent({
+      type: 'tool_use', part: { tool: 'write', state: { status: 'completed', input: {
+        path: 'v23-write.txt'
+      } } }
+    });
+    onEvent({
+      type: 'tool_use', part: { tool: 'apply_patch', state: { status: 'completed', input: {
+        patchText: '*** Begin Patch\n*** Add File: v23-patch.txt\n+from patchText\n*** End Patch'
+      } } }
+    });
+  });
+  assert.deepEqual(oc23.artifact.meta.observed_paths, ['v23-patch.txt', 'v23-write.txt']);
+  assert.deepEqual(oc23.artifact.meta.unattributed_paths, []);
+
   const committed = await run(() => {
     write('base.txt', 'committed by agent');
     git('add', '-A');

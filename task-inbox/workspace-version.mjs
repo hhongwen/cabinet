@@ -126,17 +126,40 @@ function pathWithExistingParent(file) {
 }
 
 export function observedWritePaths(event, dir, root) {
-  let names = [];
+  const names = [];
   if (event?.type === 'item.completed' && event.item?.type === 'file_change' && event.item.status === 'completed') {
-    if (Array.isArray(event.item.changes)) names = event.item.changes.map(change => change?.path);
+    if (Array.isArray(event.item.changes)) names.push(...event.item.changes.map(change => change?.path));
   } else if (event?.type === 'tool_use' && event.part?.state?.status === 'completed') {
     const { tool, state } = event.part;
-    if (tool === 'edit' || tool === 'write' || tool === 'multiedit') names = [state.input?.filePath];
-    if (tool === 'apply_patch' && Array.isArray(state.metadata?.files)) {
-      names = state.metadata.files.flatMap(file => [file?.filePath, file?.movePath]);
+    if (tool === 'edit' || tool === 'write' || tool === 'multiedit') {
+      names.push(
+        state.input?.filePath, state.input?.path, state.input?.file_path,
+        state.metadata?.filePath, state.metadata?.path, state.metadata?.file_path,
+        state.metadata?.filepath, state.metadata?.file, state.metadata?.filediff?.file
+      );
+      if (Array.isArray(state.input?.edits)) {
+        for (const edit of state.input.edits) {
+          names.push(edit?.filePath, edit?.path, edit?.file_path);
+        }
+      }
+    }
+    if (tool === 'apply_patch' || tool === 'patch') {
+      if (Array.isArray(state.metadata?.files)) {
+        names.push(...state.metadata.files.flatMap(file => [
+          file?.filePath, file?.path, file?.file_path, file?.relativePath,
+          file?.movePath, file?.move_path, file?.to, file?.from
+        ]));
+      }
+      const patch = typeof state.input?.patchText === 'string' ? state.input.patchText
+        : typeof state.input?.patch === 'string' ? state.input.patch : '';
+      if (patch) {
+        for (const match of patch.matchAll(/^\*\*\* (?:Add|Update|Delete) File:\s*(.+)$|^\*\*\* Move to:\s*(.+)$/gm)) {
+          names.push((match[1] || match[2] || '').trim());
+        }
+      }
     }
   }
-  return names.filter(name => typeof name === 'string' && name).map(name =>
-    path.relative(root, pathWithExistingParent(path.resolve(dir, name))).split(path.sep).join('/')
-  ).filter(name => name && name !== '..' && !name.startsWith('../') && !path.isAbsolute(name));
+  return [...new Set(names.filter(name => typeof name === 'string' && name.trim()).map(name =>
+    path.relative(root, pathWithExistingParent(path.resolve(dir, name.trim()))).split(path.sep).join('/')
+  ).filter(name => name && name !== '..' && !name.startsWith('../') && !path.isAbsolute(name)))];
 }

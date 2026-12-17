@@ -54,7 +54,7 @@ export const REVIEW_SCHEMA = {
           severity: { type: 'string', enum: ['blocker'] },
           file: { type: 'string' }, summary: { type: 'string' }
         },
-        required: ['severity', 'summary']
+        required: ['severity', 'file', 'summary']
       }
     },
     need_decision: {
@@ -66,7 +66,7 @@ export const REVIEW_SCHEMA = {
           options: { type: 'array', items: { type: 'string' } },
           impact: { type: 'string' }
         },
-        required: ['question', 'options']
+        required: ['question', 'options', 'impact']
       }
     },
     optional: {
@@ -74,7 +74,7 @@ export const REVIEW_SCHEMA = {
       items: {
         type: 'object', additionalProperties: false,
         properties: { file: { type: 'string' }, summary: { type: 'string' } },
-        required: ['summary']
+        required: ['file', 'summary']
       }
     }
   },

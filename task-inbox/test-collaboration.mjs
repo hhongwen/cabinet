@@ -95,6 +95,19 @@ console.log('\n=== 1b. 三分流审阅回执 ===');
   ok('审阅 Schema 覆盖五字段',
     ['verdict', 'summary', 'must_fix', 'need_decision', 'optional']
       .every(key => REVIEW_SCHEMA.required.includes(key)));
+  const checkStrictSchema = (node, label = 'root') => {
+    if (!node || typeof node !== 'object') return;
+    if (node.type === 'object') {
+      eq(label + ' 禁止额外属性', node.additionalProperties, false);
+      const propKeys = Object.keys(node.properties || {});
+      const req = new Set(node.required || []);
+      ok(label + ' required 覆盖全部 properties（Codex strict JSON Schema）',
+        propKeys.every(k => req.has(k)));
+      for (const k of propKeys) checkStrictSchema(node.properties[k], label + '.' + k);
+    }
+    if (node.type === 'array' && node.items) checkStrictSchema(node.items, label + '[]');
+  };
+  checkStrictSchema(REVIEW_SCHEMA);
 }
 
 console.log('\n=== 2. 角色材料 ===');
