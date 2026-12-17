@@ -49,7 +49,7 @@ test('录入、点选、交办与批阅单直接签字', async ({ page, request 
   await card.click();
   const overview = page.locator('#drOverview');
   await overview.getByRole('radio', { name: '简化模式' }).check();
-  await overview.getByRole('button', { name: '确认并交办开发' }).click();
+  await overview.getByRole('button', { name: '直接开发' }).click();
   await expect(overview.getByRole('status')).toBeVisible();
   await page.getByRole('button', { name: '关闭任务详情' }).click();
   await page.locator('[data-filter="all"]').click();
@@ -160,7 +160,7 @@ test('可自定义澄清、先出方案并采纳后交办开发', async ({ page,
   const advanced = overview.locator('.flow-adv');
   const dispatchActions = overview.locator('.dr-clarify .flow-actions');
   try {
-    await expect(dispatchActions.getByRole('button')).toHaveText(['确认并交办开发', '先出方案', '直通开发']);
+    await expect(dispatchActions.getByRole('button')).toHaveText(['先出方案', '直接开发']);
     await expect(advanced).toHaveJSProperty('open', false);
     await advanced.getByText('高级派工与模型覆盖').click();
     await expect(advanced.getByRole('button', { name: '双模型盲写' })).toBeVisible();
@@ -220,7 +220,7 @@ test('可从卡片关闭自动接力并停止概览中的执行', async ({ page,
   await page.getByRole('button', { name: '关闭自动接力' }).click();
   await expect.poll(async () => (await (await request.get(route)).json()).task.autopilot).toBe(false);
   const overview = page.locator('#drOverview');
-  await overview.getByRole('button', { name: '直通开发' }).click();
+  await overview.getByRole('button', { name: '直接开发' }).click();
   await expect(overview.getByRole('status')).toBeVisible();
   await expect.poll(async () => (await (await request.get(route + '/sessions')).json()).sessions.length).toBe(1);
   await overview.getByRole('button', { name: '停止', exact: true }).click();
@@ -244,10 +244,10 @@ test('五项方案口径一起确认，重审后再开工', async ({page,request
   await page.goto('/#board');
   await page.locator('.card[data-id="'+t.id+'"]').click();
   const ov = page.locator('#drOverview');
-  await ov.getByRole('button',{name:'处理待决定'}).click();
-  const save = page.locator('[data-plan-choices]');
+  await expect(ov.locator('.dr-stages .dr-stage.on')).toContainText('方案评审');
+  const save = ov.locator('[data-plan-choices]');
   await expect(save).toBeDisabled();
-  const rows = page.locator('#drSections .dec-row');
+  const rows = ov.locator('.dec-row');
   await expect(rows).toHaveCount(5);
   // 桌面视口滚到最后一项点击选项时，抽屉壳不应发生意外滚动或裁切头部。
   await page.setViewportSize({width:1280,height:720});
@@ -279,8 +279,9 @@ test('五项方案口径一起确认，重审后再开工', async ({page,request
   expect(ctx.structured.plan_rules).toHaveLength(5);
   await expect(ov.getByRole('button',{name:'拍板并开始开发'})).toBeVisible({timeout:12000});
   const detail = await (await request.get(base)).json();
+  await ov.locator('.dr-consensus-fold > summary').click();
   await ov.getByText('已确认口径 · 5 项',{exact:true}).click();
-  await expect(ov.locator('details[open]').filter({has:page.getByText('已确认口径 · 5 项',{exact:true})})).toContainText('自定义第 5 项口径');
+  await expect(ov.locator('.dr-consensus-fold details[open]').filter({has:page.getByText('已确认口径 · 5 项',{exact:true})})).toContainText('自定义第 5 项口径');
   expect(detail.plan_review.revised_from).toBeTruthy();
   expect(detail.plan_review.plan_turn_id).not.toEqual(detail.plan_review.revised_from);
   expect(detail.task.open_decision_count).toBe(0);

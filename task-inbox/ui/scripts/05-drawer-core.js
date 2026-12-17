@@ -323,7 +323,7 @@ function drDocSource(t){
     if (task.payload?.urls?.length) parts.push('链接：\n' + task.payload.urls.join('\n'));
     return parts.join('\n\n');
   }
-  return String(task.brief || '');
+  return String(drEvidence.context?.body || task.brief || '');
 }
 
 function drDocRender(){
@@ -590,7 +590,9 @@ function buildSections(t){
   secs.push(materialsSection(t));
 
   secs.push({ heading: '决策与审理' });
-  const decisions = decisionsSection(t);
+  const decisions = drOverviewHasInlineDecisions(t)
+    ? { key: 'decisions', title: '决策记录 ' + drDecisions.length, body: '<div class="hint">当前待决定事项已在概览页展开。</div>' }
+    : decisionsSection(t);
   if (decisions) secs.push(decisions);
   secs.push(reviewSection(t));
   secs.push(runtimeSection(t));

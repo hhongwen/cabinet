@@ -1901,8 +1901,8 @@ body.col-resizing .drawer{transition:none}
 .dr-next .dr-priority{gap:9px}
 .dr-stage{padding:3px 8px;border:1px solid var(--hair);border-radius:999px;
   font-size:11px;color:var(--text-3);background:var(--silver-00)}
-.dr-stage.done{color:var(--text-2)}
-.dr-stage.on{border-color:var(--orange-soft-edge);color:var(--accent-text);background:var(--orange-soft)}
+.dr-stage.done{color:var(--text-2);background:var(--silver-50)}
+.dr-stage.on{border-color:var(--orange-soft-edge);color:var(--accent-text);background:var(--orange-soft);font-weight:600}
 .dr-clarify-wrap{border:1px solid var(--hair);border-radius:var(--radius-md);
   padding:10px 12px;background:var(--silver-00);display:grid;gap:8px}
 .dr-clarify-wrap > summary{cursor:pointer;font-size:12.5px;color:var(--text-2)}
@@ -1947,6 +1947,19 @@ body.col-resizing .drawer{transition:none}
 .dr-clarify-msg span{display:block;font:10px var(--font-mono);color:var(--text-3)}
 .dr-consensus{border:1px solid var(--hair);border-radius:var(--radius-md);
   padding:10px 12px;background:var(--silver-00);display:grid;gap:7px}
+.dr-req-card{background:var(--table-bg)}
+.dr-consensus-fold > summary{display:flex;align-items:center;justify-content:space-between;gap:8px;
+  cursor:pointer;font-size:12.5px;font-weight:600;color:var(--text-1);list-style:none}
+.dr-consensus-fold > summary::-webkit-details-marker{display:none}
+.dr-consensus-fold > summary::before{content:"▸";color:var(--text-3);font-size:11px;margin-right:4px}
+.dr-consensus-fold[open] > summary::before{content:"▾"}
+.dr-fold-meta{margin-left:auto;font:11px var(--font-mono);font-weight:400;color:var(--text-3);
+  max-width:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dr-req-meta{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.dr-plan-excerpt{font-size:12.5px;line-height:1.6;color:var(--text-2);padding:7px 9px;
+  border-radius:var(--radius-sm);border:1px solid var(--hair);background:var(--silver-00)}
+.dr-inline-decisions .dec-list{margin-top:4px}
+.dr-inline-decisions .flow-actions{margin-top:4px}
 .dr-consensus-body{font-size:12.5px;line-height:1.6;color:var(--text-2);overflow-wrap:anywhere}
 .dr-accept-h{font:11px var(--font-mono);color:var(--text-3)}
 .dr-evidence{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
@@ -4557,8 +4570,9 @@ async function loadChildren(){
   }
 }
 
-const FLOW_STAGE = { classifying: '正在初判', verifying: '查证仓库中', planning: '正在出方案', developing: '开发中',
-  testing: '自动测试中', reviewing: '自动审阅中', blocked: '接力等待处理' };
+const FLOW_STAGE = { classifying: '正在初判', verifying: '查证仓库中', planning: '正在出方案',
+  plan_reviewing: '方案审阅中', developing: '开发中',
+  testing: '自动测试中', reviewing: '代码审阅中', blocked: '接力等待处理' };
 
 function cardFlow(t){
   if (t.status === 'done' || t.archived_at || t.merged_into) return '';
@@ -6634,7 +6648,7 @@ function drDocSource(t){
     if (task.payload?.urls?.length) parts.push('链接：\n' + task.payload.urls.join('\n'));
     return parts.join('\n\n');
   }
-  return String(task.brief || '');
+  return String(drEvidence.context?.body || task.brief || '');
 }
 
 function drDocRender(){
@@ -6901,7 +6915,9 @@ function buildSections(t){
   secs.push(materialsSection(t));
 
   secs.push({ heading: '决策与审理' });
-  const decisions = decisionsSection(t);
+  const decisions = drOverviewHasInlineDecisions(t)
+    ? { key: 'decisions', title: '决策记录 ' + drDecisions.length, body: '<div class="hint">当前待决定事项已在概览页展开。</div>' }
+    : decisionsSection(t);
   if (decisions) secs.push(decisions);
   secs.push(reviewSection(t));
   secs.push(runtimeSection(t));
@@ -7232,24 +7248,29 @@ function projectForTask(t){
     (t.project_id && p.id === t.project_id) || (!t.project_id && p.name === t.project)) || null;
 }
 
-/* 5 步阶段条：让人一眼看到自己在主流程的哪一步。 */
+/* 5 步阶段条：把「方案评审」和「开发实现」拆开，状态如实推进不跳步。 */
 function taskStage(t){
-  if (t.archived_at) return 5;
-  if (t.status === 'done' || drReviews.latest?.status === 'closed') return 5;
-  if (t.live_state?.stage === 'verifying') return 2;
-  if (['planning', 'developing'].includes(t.live_state?.stage)) return 3;
-  if (['testing', 'reviewing'].includes(t.live_state?.stage)) return 4;
-  if (t.delivery?.state === 'ready') return 5;
-  if ((drEvidence.artifacts || []).some(a => a.kind === 'diff')
-    || (drSessions.sessions || []).some(s => ['review', 'test'].includes(s.role))) return 4;
-  if ((drSessions.sessions || []).some(s => ['plan', 'dev'].includes(s.role))) return 3;
-  if (t.verification || t.verify_blocked || t.dev_ready === false) return 2;
+  if (t.archived_at || t.status === 'done' || drReviews.latest?.status === 'closed') return 5;
+  const sessions = drSessions.sessions || [];
+  const hasDev = sessions.some(s => s.role === 'dev');
+  const hasDiff = (drEvidence.artifacts || []).some(a => a.kind === 'diff');
+  const hasDelivery = !!t.delivery;
+  const hasPlan = sessions.some(s => s.role === 'plan') || !!t.pending_plan || !!t.plan_review || !!t.plan_synthesis;
+  const liveStage = t.live_state?.stage;
+  if (['classifying', 'verifying'].includes(liveStage)) return 1;
+  if (['planning', 'plan_reviewing'].includes(liveStage)) return 2;
+  if (liveStage === 'developing') return 3;
+  if (['testing', 'reviewing'].includes(liveStage)) return (hasDev || hasDiff || hasDelivery) ? 4 : 2;
+  if (hasDelivery || hasDiff || sessions.some(s => s.role === 'test')
+    || (hasDev && sessions.some(s => s.role === 'review'))) return 4;
+  if (hasDev) return 3;
+  if (hasPlan) return 2;
   return 1;
 }
 
 function drStageBar(t){
-  const steps = ['录入', '查证澄清', '规划开发', '测试审阅', '验收结案'];
-  const cur = t.pending_plan && !t.delivery && !t.live_state && t.status !== 'done' ? 3 : taskStage(t);
+  const steps = ['需求澄清', '方案评审', '开发实现', '测试验收', '已结案'];
+  const cur = taskStage(t);
   return '<div class="dr-stages" aria-label="任务阶段">'
     + steps.map((s, i) => '<span class="dr-stage' + (i + 1 === cur ? ' on' : '')
       + (i + 1 < cur ? ' done' : '') + '"' + (i + 1 === cur ? ' aria-current="step"' : '')
@@ -7305,12 +7326,15 @@ function drClarifyBlock(t){
     + '</span>' + esc(String(m.text).slice(0, 240)) + '</div>').join('');
   const waiting = t.classify_state === 'pending' || ['pending', 'running'].includes(t.verification?.state);
   const actions = projectReady ? '<div class="flow-actions">'
-    + '<button type="button" class="mini-btn primary" data-flow-dispatch="dev"'
-    + (waiting || t.blocked ? ' disabled' : '') + '>确认并交办开发</button>'
-    + '<button type="button" class="mini-btn" data-flow-dispatch="plan"'
+    + '<button type="button" class="mini-btn primary" data-flow-dispatch="plan"'
     + (waiting || t.blocked ? ' disabled' : '') + '>先出方案</button>'
-    + '<button type="button" class="mini-btn" data-flow-dispatch="fast"'
-    + (t.blocked ? ' disabled' : '') + '>直通开发</button></div>'
+    + (waiting
+      ? '<button type="button" class="mini-btn" data-flow-dispatch="fast"'
+        + (t.blocked ? ' disabled' : '') + '>跳过查证直接开发</button>'
+      : '<button type="button" class="mini-btn" data-flow-dispatch="dev"'
+        + (t.blocked ? ' disabled' : '') + '>直接开发</button>')
+    + '</div>'
+    + (groups ? '<div class="hint">确认以上澄清项后，点「先出方案」或「直接开发」将一并写入需求共识。</div>' : '')
     + '<details class="flow-adv"><summary>高级派工与模型覆盖</summary><div class="flow-options">'
     + '<button type="button" class="mini-btn" data-flow-blind-plan="1"'
     + (waiting || t.blocked ? ' disabled' : '') + '>双模型盲写</button>'
@@ -7319,7 +7343,7 @@ function drClarifyBlock(t){
     + '<div class="flow-options">' + drFlowModel('dev') + drFlowModel('plan') + '</div></details>'
     : '<div class="rel-act">' + (t.dev_ready === false
       ? '<button type="button" class="mini-btn" data-consensus-build="1">整理需求共识</button>' : '') + '</div>';
-  return '<section class="dr-clarify-wrap"><h3>' + (groups ? '快捷澄清' : '交办') + '</h3>'
+  return '<section class="dr-clarify-wrap"><h3>' + (groups ? '快捷澄清' : '下一步操作') + '</h3>'
     + '<div class="dr-clarify">' + groups + actions
     + '<details' + (drFlowAi || drFlowNote ? ' open' : '') + '><summary>补充说明 / AI 改卡</summary>'
     + '<div class="dr-clarify"><input class="flow-input" id="drFlowNote" aria-label="补充说明" value="'
@@ -7328,14 +7352,19 @@ function drClarifyBlock(t){
     + (thread ? '<div class="dr-clarify-thread">' + thread + '</div>' : '') + '</div></details></div></section>';
 }
 
-function drFlowProgress(t){
+function drFlowProgress(t, opts = {}){
   const live = t.live_state;
   if (!live) return '';
   const files = (live.files || []).map(file => '<li>' + esc(file) + '</li>').join('');
+  const session = opts.session || null;
+  const extra = opts.extraActions || '';
+  const actions = (live.stage === 'blocked' ? '' : '<button type="button" class="mini-btn" data-flow-action="stop">停止</button>')
+    + (session ? drViewButton('查看会话', 'agents', '', session.id) : '')
+    + extra;
   return '<section class="dr-next flow-detail" aria-label="执行进度"><h3>' + esc(FLOW_STAGE[live.stage] || live.stage)
     + '</h3><p role="status">' + esc(live.text) + '</p>'
     + (files ? '<details><summary>已改 ' + live.files.length + ' 个文件</summary><ul class="ver-list">' + files + '</ul></details>' : '')
-    + (live.stage === 'blocked' ? '' : '<div><button type="button" class="mini-btn" data-flow-action="stop">停止</button></div>')
+    + (actions ? '<div class="flow-actions">' + actions + '</div>' : '')
     + '</section>';
 }
 
@@ -7597,7 +7626,8 @@ function drReviewRoute(session){
     + '</div>';
 }
 
-function drFlowPlan(session, t){
+function drFlowPlan(session, t, opts = {}){
+  const compactForDecisions = !!opts.compactForDecisions;
   const turn = session.last_turn;
   const syn = t?.plan_synthesis || null;
   const synActive = !!syn && (String(syn.lead_turn_id) === String(turn.id)
@@ -7635,17 +7665,27 @@ function drFlowPlan(session, t){
     + (pr.state === 'blocked' && pr.message ? '<div class="hint">' + esc(pr.message) + '</div>' : '')
     + (review?.summary ? '<div class="doc-md">' + mdToHtml(review.summary) + '</div>' : '')
     + (mustFix ? '<div><h4>必改项</h4><ul class="ver-list">' + mustFix + '</ul></div>' : '')
-    + (need ? '<details class="flow-adv"><summary>审阅提出的问题 · ' + review.need_decision.length + '</summary>' + need + '</details>' : '')
+    + (need && !compactForDecisions ? '<details class="flow-adv"><summary>审阅提出的问题 · ' + review.need_decision.length + '</summary>' + need + '</details>' : '')
     + (optional ? '<div><h4>可选建议</h4><ul class="ver-list">' + optional + '</ul></div>' : '')
     + (roundText ? '<div class="hint">' + esc(roundText)
       + (pr.heterogeneous_warning ? ' · ' + esc(pr.heterogeneous_warning) : '') + '</div>' : '')
     + '</div>' : '';
   const planText = synActive ? syn.synthesis_text : turn.result_text || turn.summary;
+  const planDigest = !pr && planText ? drClipText(drDigestText(planText), 240) : '';
   const originals = synActive ? '<div class="flow-detail">'
     + '<details><summary>方案 A（主控原文）</summary><div class="doc-md">'
     + mdToHtml(String(syn.lead_text || '')) + '</div></details>'
     + '<details><summary>方案 B（异构对照原文）</summary><div class="doc-md">'
     + mdToHtml(String(syn.peer_text || '')) + '</div></details></div>' : '';
+  if (compactForDecisions) {
+    return '<details class="dr-consensus dr-consensus-fold"><summary><span>方案与审阅详情</span>'
+      + '<span class="dr-fold-meta">' + esc(roundText || (synActive ? '双模型合成方案' : '展开查看方案全文')) + '</span></summary>'
+      + reviewHtml
+      + '<div class="doc-md">' + mdToHtml(planText || '') + '</div>'
+      + (synActive && syn.heterogeneous_warning ? '<div class="hint">' + esc(syn.heterogeneous_warning) + '</div>' : '')
+      + originals
+      + '<div class="rel-act">' + drViewButton('查看规划会话', 'agents', '', session.id) + '</div></details>';
+  }
   const pending = Number(t.open_decision_count || 0);
   const missing = route && !route.primary.ok;
   const title = pending ? '还有 ' + pending + ' 项决定未处理' : savedChoices ? '已保存决定，待修订方案' : pr?.stale ? '共识已更新，请重新送审' : stateText
@@ -7661,6 +7701,7 @@ function drFlowPlan(session, t){
     : '先检查方案和待定口径。审阅结束后仍需你确认开发。';
   return '<section class="dr-next flow-detail" aria-label="方案与下一步">'
     + '<div class="dr-priority"><h4>' + esc(title) + '</h4><p>' + esc(next) + '</p>'
+    + (planDigest ? '<p class="dr-plan-excerpt">' + esc(planDigest) + '</p>' : '')
     + (t.verify_blocked ? '<p>查证仍有待确认项　' + drViewButton('查看查证依据', 'materials', 'verify') + '</p>' : '')
     + (ready && !blocked ? '<div class="flow-options">' + drFlowModel('dev') + '</div>' : '')
     + (hideReview ? '' : '<div class="flow-options"><label class="chk"><input type="checkbox" id="drStrongReview"'
@@ -7681,6 +7722,19 @@ function drFlowPlan(session, t){
     + (!blocked && !ready && !t.verify_blocked ? '<details class="flow-adv"><summary>跳过审阅，直接开发</summary>'
       + '<div class="flow-options">' + drFlowModel('dev') + adopt + '</div></details>' : '')
     + '</section>';
+}
+
+function drPlanSummaryFold(plan, t){
+  if (!plan?.last_turn) return '';
+  const syn = t?.plan_synthesis || null;
+  const synActive = !!syn && (String(syn.lead_turn_id) === String(plan.last_turn.id)
+    || String(syn.synthesis_turn_id) === String(plan.last_turn.id));
+  const planText = synActive ? syn.synthesis_text : plan.last_turn.result_text || plan.last_turn.summary;
+  if (!planText) return '';
+  return '<details class="dr-consensus dr-consensus-fold"><summary><span>当前方案</span>'
+    + '<span class="dr-fold-meta">' + esc(synActive ? '双模型合成 · 展开查看' : '展开查看') + '</span></summary>'
+    + '<div class="doc-md">' + mdToHtml(planText) + '</div>'
+    + '<div class="rel-act">' + drViewButton('查看规划会话', 'agents', '', plan.id) + '</div></details>';
 }
 
 async function drFlowAction(btn){
@@ -7755,28 +7809,78 @@ async function drFlowAction(btn){
   }
 }
 
-/* 需求共识：把「整理后的需求」和「当前共识」在概览里合成一块看。 */
-function drConsensusBlock(t){
+/* 需求与共识：优先展示需求共识，未整理时直接兜底展示原始需求正文，避免新卡空白。 */
+function drRawText(t){
+  const parts = [];
+  if (t?.payload?.text) parts.push(String(t.payload.text).trim());
+  if (t?.payload?.urls?.length) parts.push('链接：\n' + t.payload.urls.join('\n'));
+  return parts.filter(Boolean).join('\n\n');
+}
+
+function drConsensusBlock(t, { collapsed = false } = {}){
   const ctx = drEvidence.context;
-  const text = String(ctx?.body || t.brief || '').trim();
+  const ctxBody = String(ctx?.body || '').trim();
+  const briefBody = String(t.brief || '').trim();
+  const rawBody = drRawText(t);
+  const text = ctxBody || briefBody || rawBody;
+  const sourceKind = ctxBody ? 'context' : briefBody ? 'brief' : rawBody ? 'raw' : 'empty';
+  const heading = sourceKind === 'context' ? '需求共识 · v' + ctx.version
+    : sourceKind === 'brief' ? '需求说明'
+    : sourceKind === 'raw' ? '原始需求'
+    : '需求共识';
+  const limit = collapsed ? 320 : 520;
   const excerpt = text
-    ? esc(text.length > 320 ? text.slice(0, 320) + '…' : text)
+    ? esc(text.length > limit ? text.slice(0, limit) + '…' : text)
     : '';
   const accept = extractAcceptanceItems(text);
   const rules = ctx?.structured?.plan_rules || [];
-  return '<section class="dr-consensus"><h3>需求共识'
-    + (ctx ? ' · v' + ctx.version : '') + '</h3>'
-    + (text ? '<div class="dr-consensus-body">' + excerpt.replace(/\n/g, '<br>') + '</div>'
-      : '<div class="hint">交办时会保存需求共识。</div>')
+  const imgCount = t.payload?.images?.length || 0;
+  const fileCount = t.payload?.files?.length || 0;
+  const attachTags = [
+    imgCount ? drViewButton('含 ' + imgCount + ' 张图片', 'materials', 'imgs') : '',
+    fileCount ? drViewButton('含 ' + fileCount + ' 个附件', 'materials', 'files') : ''
+  ].filter(Boolean).join('');
+  const docMode = sourceKind === 'raw' ? 'raw' : '1';
+  const inner = (text
+      ? '<div class="dr-consensus-body">' + excerpt.replace(/\n/g, '<br>') + '</div>'
+      : '<div class="hint">暂无补充正文，可直接「先出方案」，或先补充需求说明。</div>')
+    + (attachTags ? '<div class="dr-req-meta">' + attachTags + '</div>' : '')
     + (accept.length ? '<div class="dr-accept-h">验收标准</div><ul class="ver-list">'
       + accept.slice(0, 6).map(x => '<li>' + esc(x) + '</li>').join('') + '</ul>' : '')
     + (rules.length ? '<details><summary>已确认口径 · ' + rules.length + ' 项</summary><ul class="ver-list">'
       + rules.map(r => '<li>' + esc(r.question) + '<br><strong>' + esc(r.answer) + '</strong></li>').join('') + '</ul></details>' : '')
-    + '<div class="rel-act">' + drViewButton('查看完整需求', 'materials', 'brief')
+    + '<div class="rel-act">'
+    + (text ? '<button type="button" class="mini-btn" data-doc-open="' + docMode + '">展开全文</button>'
+      : drViewButton('补充原文', 'materials', 'raw'))
     + drViewButton('编辑共识', 'materials', 'context')
     + ((t.merged_into || t.archived_at || t.status === 'done') ? ''
-      : '<button type="button" class="mini-btn" data-consensus-build="1">AI 重新整理</button>')
-    + '</div></section>';
+      : '<button type="button" class="mini-btn" data-consensus-build="1">' + (ctxBody || briefBody ? 'AI 重新整理' : 'AI 整理需求') + '</button>')
+    + '</div>';
+  if (collapsed) {
+    const meta = rules.length ? '已确认 ' + rules.length + ' 项口径'
+      : text ? drClipText(text, 34)
+      : '暂无正文';
+    return '<details class="dr-consensus dr-consensus-fold"><summary><span>' + esc(heading)
+      + '</span><span class="dr-fold-meta">' + esc(meta) + '</span></summary>' + inner + '</details>';
+  }
+  return '<section class="dr-consensus dr-req-card"><h3>' + esc(heading) + '</h3>' + inner + '</section>';
+}
+
+function drOverviewHasInlineDecisions(t){
+  if (!t || drTab !== 'req' || t.status === 'done' || t.archived_at || t.merged_into || t.runtime_state !== 'active') {
+    return false;
+  }
+  return drDecisions.some(d => ['pending', 'needs_evidence', 'deferred'].includes(d.status)
+    || ['failed', 'unknown'].includes(d.handoff?.status));
+}
+
+function drInlineDecisionsBlock(t){
+  if (!drOverviewHasInlineDecisions(t)) return '';
+  const sec = decisionsSection(t, { onlyOpen: true, namePrefix: 'ov-' });
+  if (!sec) return '';
+  return '<section class="dr-next attention dr-inline-decisions" aria-label="待决定事项">'
+    + '<div class="dr-next-label">需要你拍板</div><h3>' + esc(sec.title) + '</h3>'
+    + sec.body + '</section>';
 }
 
 /* 从需求说明里抽「## 验收标准」段落，用来预填审理授权。 */
@@ -7828,6 +7932,9 @@ function drSetOverview(html){
   if (host.querySelector('.sel-native')) {
     buildSels(host);
     selSync();
+  }
+  if (typeof bindDecisionHandlers === 'function' && host.querySelector('.dec-row')) {
+    bindDecisionHandlers(host);
   }
   if (label) [...host.querySelectorAll('button')].find(btn => buttonLabel(btn) === label)?.focus({ preventScroll:true });
 }
@@ -7916,122 +8023,175 @@ function drRenderOverview(t){
     </details>`;
   };
   const overview = content => drSetOverview(drStageBar(t) + content + drCollaborationReport(drSessions.collaboration));
+  const hasDev = sessions.some(s => s.role === 'dev');
+  const hasDiff = (drEvidence.artifacts || []).some(a => a.kind === 'diff');
   const flowBusy = busy && ['dev', 'plan', 'review'].includes(busy.role);
+  const inlineDecs = drInlineDecisionsBlock(t);
+
+  // 1. 执行中（查证/规划/方案审阅/开发/测试/代码审阅）：首屏给实时进度，下方保留折叠的方案与需求，不再清空。
   if ((t.live_state && t.live_state.stage !== 'blocked') || flowBusy) {
-    const progress = t.live_state || { stage: busy.role === 'dev' ? 'developing' : busy.role === 'plan' ? 'planning' : 'reviewing',
-      text: '执行中', files: [] };
-    overview(drFlowProgress({ live_state: progress }));
+    const busyStage = busy?.role === 'dev' ? 'developing'
+      : busy?.role === 'plan' ? 'planning'
+      : (['design_review', 'design_review_strong'].includes(busy?.slot) || (!hasDev && !hasDiff && !t.delivery))
+        ? 'plan_reviewing' : 'reviewing';
+    const progress = t.live_state || { stage: busyStage, text: '执行中', files: [] };
+    overview(drFlowProgress({ live_state: progress }, { session: busy })
+      + drPlanSummaryFold(plan, t)
+      + drConsensusBlock(t, { collapsed: true }));
     return;
   }
-  if ((t.status === 'done' || t.runtime_state === 'active') && !t.archived_at && !t.merged_into && ['ready', 'changes_requested', 'test_failed'].includes(t.delivery?.state)) {
-    overview(drFlowDelivery(t) + drFlowProgress(t));
+
+  // 2. 交付验收态（含受阻待核对）：首屏直接展示成果摘要、受阻/审阅结论与签字入口，下方保留折叠需求。
+  if ((t.status === 'done' || t.runtime_state === 'active') && !t.archived_at && !t.merged_into && ['ready', 'changes_requested', 'test_failed', 'blocked'].includes(t.delivery?.state)) {
+    overview(drFlowDelivery(t) + drFlowProgress(t) + inlineDecs
+      + (t.delivery?.state === 'blocked' ? drClarifyBlock(t) : '')
+      + drConsensusBlock(t, { collapsed: true }));
     return;
   }
-  if (canAdopt) { overview(drFlowPlan(plan, t) + drConsensusBlock(t)); return; }
+
+  // 3. 方案评审态：若有待决定口径，直接把待办项推到首屏拍板；否则展示方案操作卡（送审 / 修订复核 / 拍板开发）。
+  if (canAdopt) {
+    if (inlineDecs) {
+      overview(inlineDecs
+        + drFlowPlan(plan, t, { compactForDecisions: true })
+        + drConsensusBlock(t, { collapsed: true }));
+    } else {
+      overview(drFlowPlan(plan, t) + drConsensusBlock(t, { collapsed: true }));
+    }
+    return;
+  }
+
+  // 4. 仓库查证进行中：首屏展示查证进度与「跳过查证直接开发」，同时保留展开的需求正文。
   if (t.runtime_state === 'active' && ['pending', 'running'].includes(t.verification?.state)) {
-    overview(drFlowProgress({ live_state: { stage: 'verifying', text: '正在读取仓库快照', files: [] } })
-      + (projectForTask(t)?.dirs?.length && !t.blocked
-        ? '<div><button type="button" class="mini-btn" data-flow-dispatch="fast">直通开发</button></div>' : ''));
+    const skipBtn = projectForTask(t)?.dirs?.length && !t.blocked
+      ? '<button type="button" class="mini-btn" data-flow-dispatch="fast">跳过查证直接开发</button>' : '';
+    overview(drFlowProgress({ live_state: { stage: 'verifying', text: '正在读取仓库快照', files: [] } }, { extraActions: skipBtn })
+      + drConsensusBlock(t, { collapsed: false }));
     return;
   }
-  const dec = t.status === 'done' ? null : drDecisions.find(d => d.status === 'pending')
-    || drDecisions.find(d => ['needs_evidence', 'deferred'].includes(d.status)
-      || ['failed', 'unknown'].includes(d.handoff?.status));
+
   const review = t.status === 'done' ? null : drReviews.cases?.find(r => ['waiting_decision', 'blocked', 'paused'].includes(r.status));
   const stalled = sessions.find(s => ['unknown', 'unavailable'].includes(s.status) || s.last_turn?.status === 'failed');
-  let status = STATUS_LABEL[t.status] || '未开始';
-  let detail = t.runtime_note || '';
-  let action = '';
-  let attention = false;
-  if (t.merged_into) {
-    status = '已合并 · 只读';
-  } else if (t.archived_at) {
-    status = '已归档';
-    action = '<button type="button" class="mini-btn" id="drUnarchive">取回</button>';
-  } else if (t.status === 'done') {
-    status = drReviews.latest?.status === 'closed' ? '审理已结案' : '已完成';
-    detail = '可在资料与验收中查看处理记录。';
-  } else if (['paused', 'taken_over'].includes(t.runtime_state)) {
-    status = t.runtime_state === 'paused' ? '任务已暂停' : '人工接管中';
-    detail = detail || (busy ? sessionLabel(busy) + '仍在执行' : '恢复后可以继续派工。');
-    action = '<button type="button" class="mini-btn primary" id="drResume">恢复运行</button>';
-    attention = true;
-  } else if (dec) {
-    status = dec.status === 'resolved' ? '续办待核对' : DECISION_LABEL[dec.status];
-    detail = dec.question;
-    action = drViewButton('查看决定', 'action', 'decisions', dec.id, true);
-    attention = true;
-  } else if (review) {
-    const next = reviewStep(review);
-    status = next.status;
-    detail = next.reason || review.acceptance;
-    action = next.action === 'test' ? reviewTestButton(true)
-      : drViewButton(next.action === 'approve' ? '查看并确认' : '查看审理', 'action', 'review', review.id, true);
-    attention = true;
-  } else if (!t.merged_into && !t.archived_at && t.status === 'todo'
-    && !sessions.some(s => s.role === 'dev')
-    && projectForTask(t) && (projectForTask(t).dirs || []).length
-    && !projectForTask(t).verify_enabled) {
-    // 老项目默认没开查证。这里给一键入口，而不是把人赶去项目设置。
-    status = '可以开启只读查证';
-    detail = '项目已配源目录，但还没授权只读查证。开启后会先查仓库再定方案。';
-    action = '<button type="button" class="mini-btn primary" id="drVerifyEnable">开启本项目只读查证并查库</button>';
-  } else if (t.verify_blocked) {
-    status = '待确认查证结果';
-    action = drViewButton('查看待确认项', 'materials', 'verify', '', true);
-    attention = true;
-  } else if (t.dev_ready === false) {
-    status = '待澄清';
-    detail = t.dev_gaps?.[0] || '核对需求后再开工。';
-    action = '<button type="button" class="mini-btn primary" id="drReady">确认可以开工</button>';
-    attention = true;
-  } else if (['pending', 'running'].includes(t.verification?.state)) {
-    status = '需求查证中';
-    action = drViewButton('查看查证', 'materials', 'verify');
-  } else if (stalled || busy) {
-    const session = stalled || busy;
-    status = sessionLabel(session) + ' · ' + agentStatusText(session);
-    detail = session.last_turn?.error || '';
-    action = drViewButton(stalled ? '核对会话' : '查看会话', 'agents', '', session.id, !!stalled)
-      + (stalled ? drViewButton('运行与接管', 'more', 'runtime') : '');
-    attention = !!stalled;
-  } else if (drReviews.latest?.status === 'closed') {
-    status = '审理已结案';
-  } else if (!t.merged_into && !t.archived_at && t.status !== 'done') {
-    // 正常推进态不能留白：任何时刻打开卡片都要有一个「下一步」。
-    const diff = (drEvidence.artifacts || []).find(a => a.kind === 'diff' && a.check_state === 'checked');
-    const hasDev = sessions.some(s => s.role === 'dev');
-    const planDone = sessions.some(s => s.role === 'plan' && s.last_turn?.status === 'completed');
-    if (diff) {
-      status = '有新的变更，待测试 / 送审';
-      detail = '先跑项目测试，再发起验收或查看审阅。';
-      action = reviewTestButton(true) + drViewButton('查看审阅', 'materials', 'review');
-    } else if (planDone && !hasDev) {
-      status = '规划完成，开始开发';
-      detail = '规划会话已给出方案，可以按角色默认模型开始实现。';
-      action = '<button type="button" class="mini-btn primary" id="drStartDev">开始开发</button>'
-        + drViewButton('查看规划会话', 'agents');
-    } else if (!projectForTask(t)?.dirs?.length) {
-      status = t.status === 'doing' ? '继续推进' : '可以开工';
-      detail = t.status === 'doing'
-        ? '按当前共识继续；需要外部 Agent 就启动一个会话。'
-        : '需求已就绪。可以直接启动开发，或先让规划角色出方案。';
-      action = '<button type="button" class="mini-btn primary" id="drStartDev">开始开发</button>'
-        + '<button type="button" class="mini-btn" id="drStartPlan">先做规划</button>'
-        + (t.status === 'doing' ? drViewButton('查看会话', 'agents') : '');
-    }
-  }
+  const project = projectForTask(t);
+  const projectReady = !!(project?.dirs?.length && !project.archived_at);
   const progress = timelineSection(3);
-  // 先把「现在要做什么」放在最上面，执行进度、交付单和共识都排在它后面。
-  overview('<section class="dr-next' + (attention ? ' attention' : '') + '">'
-    + '<div class="dr-next-label">' + (attention ? '需要处理' : '当前状态') + '</div><h3>' + esc(status) + '</h3>'
-    + (detail ? '<p>' + esc(detail) + '</p>' : '')
-    + (action ? '<div class="dr-cta">' + action + '</div>' : '') + '</section>'
-    + drFlowProgress(t) + (t.delivery ? drFlowDelivery(t) : '')
+
+  // 5. 特殊态 / 终态 / 中断态：优先显示状态与恢复入口，下方保留折叠需求与动态。
+  if (t.merged_into || t.archived_at || t.status === 'done' || ['paused', 'taken_over'].includes(t.runtime_state)) {
+    let status = STATUS_LABEL[t.status] || '未开始';
+    let detail = t.runtime_note || '';
+    let action = '';
+    let attention = false;
+    if (t.merged_into) {
+      status = '已合并 · 只读';
+    } else if (t.archived_at) {
+      status = '已归档';
+      action = '<button type="button" class="mini-btn" id="drUnarchive">取回</button>';
+    } else if (t.status === 'done') {
+      status = drReviews.latest?.status === 'closed' ? '审理已结案' : '已完成';
+      detail = '可在「资料与验收」查看完整交付与验证记录。';
+      action = drViewButton('查看资料与记录', 'materials', 'artifacts');
+    } else {
+      status = t.runtime_state === 'paused' ? '任务已暂停' : '人工接管中';
+      detail = detail || (busy ? sessionLabel(busy) + '仍在执行' : '恢复后可以继续派工。');
+      action = '<button type="button" class="mini-btn primary" id="drResume">恢复运行</button>';
+      attention = true;
+    }
+    overview('<section class="dr-next' + (attention ? ' attention' : '') + '">'
+      + '<div class="dr-next-label">' + (attention ? '需要处理' : '当前状态') + '</div><h3>' + esc(status) + '</h3>'
+      + (detail ? '<p>' + esc(detail) + '</p>' : '')
+      + (action ? '<div class="dr-cta">' + action + '</div>' : '') + '</section>'
+      + drFlowProgress(t) + (t.delivery ? drFlowDelivery(t) : '')
+      + drConsensusBlock(t, { collapsed: true })
+      + (progress ? '<h3>最近进展</h3>' + progress.body : ''));
+    return;
+  }
+
+  // 6. 活跃任务存在独立待决定事项（非 canAdopt 场景，如查证或开发中提起的决策）：首屏直接处理待办。
+  if (inlineDecs) {
+    overview(inlineDecs
+      + drFlowProgress(t)
+      + drConsensusBlock(t, { collapsed: true })
+      + (progress ? '<h3>最近进展</h3>' + progress.body : ''));
+    return;
+  }
+
+  // 7. 审理中 / 会话异常 / 已有代码改动待测 / 已完成规划待开发：首屏聚焦当前进度卡。
+  if (review || stalled || busy) {
+    let status = '', detail = '', action = '', attention = false;
+    if (review) {
+      const next = reviewStep(review);
+      status = next.status;
+      detail = next.reason || review.acceptance;
+      action = next.action === 'test' ? reviewTestButton(true)
+        : drViewButton(next.action === 'approve' ? '查看并确认' : '查看审理', 'action', 'review', review.id, true);
+      attention = true;
+    } else {
+      const session = stalled || busy;
+      status = sessionLabel(session) + ' · ' + agentStatusText(session);
+      detail = session.last_turn?.error || '';
+      action = drViewButton(stalled ? '核对会话' : '查看会话', 'agents', '', session.id, !!stalled)
+        + (stalled ? drViewButton('运行与接管', 'more', 'runtime') : '');
+      attention = !!stalled;
+    }
+    overview('<section class="dr-next' + (attention ? ' attention' : '') + '">'
+      + '<div class="dr-next-label">' + (attention ? '需要处理' : '当前状态') + '</div><h3>' + esc(status) + '</h3>'
+      + (detail ? '<p>' + esc(detail) + '</p>' : '')
+      + (action ? '<div class="dr-cta">' + action + '</div>' : '') + '</section>'
+      + drFlowProgress(t) + (t.delivery ? drFlowDelivery(t) : '')
+      + drConsensusBlock(t, { collapsed: true })
+      + (progress ? '<h3>最近进展</h3>' + progress.body : ''));
+    return;
+  }
+
+  const checkedDiff = (drEvidence.artifacts || []).find(a => a.kind === 'diff' && a.check_state === 'checked');
+  const planDone = sessions.some(s => s.role === 'plan' && s.last_turn?.status === 'completed');
+  if (checkedDiff || (planDone && !hasDev)) {
+    const status = checkedDiff ? '有新的代码改动，待测试 / 审阅' : '方案已就绪，待开始开发';
+    const detail = checkedDiff ? '先运行项目测试，再发起或查看代码审阅。' : '规划会话已给出方案，可确认后启动开发。';
+    const action = checkedDiff
+      ? reviewTestButton(true) + drViewButton('查看审阅', 'materials', 'review')
+      : '<button type="button" class="mini-btn primary" id="drStartDev">开始开发</button>'
+        + drViewButton('查看规划会话', 'agents');
+    overview('<section class="dr-next"><div class="dr-next-label">当前进度</div><h3>' + esc(status) + '</h3>'
+      + '<p>' + esc(detail) + '</p><div class="dr-cta">' + action + '</div></section>'
+      + drFlowProgress(t) + (t.delivery ? drFlowDelivery(t) : '')
+      + drConsensusBlock(t, { collapsed: true })
+      + (progress ? '<h3>最近进展</h3>' + progress.body : ''));
+    return;
+  }
+
+  // 8. 阶段 1（需求澄清 / 待启动）：首屏先看需求正文，紧接着给出清晰的澄清与下一步入口（先出方案为主）。
+  let notice = '';
+  if (t.status === 'todo' && !hasDev && projectReady && !project.verify_enabled) {
+    notice = '<section class="dr-next"><div class="dr-next-label">可选加速</div><h3>可以开启项目只读查证</h3>'
+      + '<p>项目已配源目录，开启只读查证后会先查仓库事实再出方案。</p>'
+      + '<div class="dr-cta"><button type="button" class="mini-btn" id="drVerifyEnable">开启本项目只读查证并查库</button></div></section>';
+  } else if (t.verify_blocked && !drFlowQuestions(t).length) {
+    notice = '<section class="dr-next attention"><div class="dr-next-label">需要处理</div><h3>待确认查证结果</h3>'
+      + '<div class="dr-cta">' + drViewButton('查看待确认项', 'materials', 'verify', '', true) + '</div></section>';
+  } else if (!projectReady) {
+    const noDirStatus = t.dev_ready === false ? '待澄清' : t.status === 'doing' ? '继续推进' : '准备就绪';
+    const noDirDetail = t.dev_ready === false
+      ? (t.dev_gaps?.[0] || '先补齐需求细节，再决定是否启动会话。')
+      : t.status === 'doing'
+        ? '按当前共识继续推进；需要外部 Agent 时可启动会话。'
+        : '建议先由规划角色梳理方案，简单任务也可以直接开发。';
+    const noDirAction = t.dev_ready === false
+      ? '<button type="button" class="mini-btn primary" id="drReady">确认需求清晰</button>'
+      : '<button type="button" class="mini-btn primary" id="drStartPlan">先出方案</button>'
+        + '<button type="button" class="mini-btn" id="drStartDev">直接开发</button>'
+        + (t.status === 'doing' ? drViewButton('查看会话', 'agents') : '');
+    notice = '<section class="dr-next' + (t.dev_ready === false ? ' attention' : '') + '">'
+      + '<div class="dr-next-label">' + (t.dev_ready === false ? '需要处理' : '下一步') + '</div><h3>' + esc(noDirStatus) + '</h3>'
+      + '<p>' + esc(noDirDetail) + '</p><div class="dr-cta">' + noDirAction + '</div></section>';
+  }
+
+  overview(drConsensusBlock(t, { collapsed: false })
+    + drFlowProgress(t)
+    + notice
     + drClarifyBlock(t)
-    + drConsensusBlock(t)
-    + (progress ? '<h3>最近进展</h3>' + progress.body : '')
-    + '<div class="dr-cta">' + drViewButton('查看需求', 'materials', 'raw') + '</div>');
+    + (progress ? '<h3>最近进展</h3>' + progress.body : ''));
 }
 
 /* 确认后等外部回执，拿到 delivered/failed/unknown 再刷新决策区。 */
@@ -8068,16 +8228,22 @@ function decisionResolveLabel(d, destValue){
 }
 
 /* 1C-2：待决策卡。确认后由服务端生成固定 Handoff 回原 Session。 */
-function decisionsSection(t){
-  const selectedId = drTarget?.section === 'decisions' && drTarget.record;
+function decisionsSection(t, opts = {}){
+  const onlyOpen = !!opts.onlyOpen;
+  const namePrefix = opts.namePrefix || '';
+  const selectedId = !onlyOpen && drTarget?.section === 'decisions' && drTarget.record;
   const review = t.plan_review;
   const pending = drDecisions.filter(d => ['pending','needs_evidence','deferred'].includes(d.status));
+  const activeOpen = drDecisions.filter(d => ['pending', 'needs_evidence', 'deferred'].includes(d.status)
+    || ['failed', 'unknown'].includes(d.handoff?.status));
   const batch = review?.state === 'needs_decision' && !review.stale && t.runtime_state === 'active'
     && !t.archived_at && !t.merged_into && t.status !== 'done'
     && pending.length > 0 && pending.length === t.open_decision_count
     && pending.every(d => d.status === 'pending' && d.evidence?.plan_review_artifact_id === review.id)
     && (!selectedId || pending.some(d => d.id === selectedId));
-  const decisions = batch ? pending : selectedId ? drDecisions.filter(d => d.id === selectedId) : drDecisions.slice(0, 20);
+  const decisions = batch ? pending
+    : onlyOpen ? activeOpen.slice(0, 20)
+    : selectedId ? drDecisions.filter(d => d.id === selectedId) : drDecisions.slice(0, 20);
   if (!decisions.length) return null;
   const known = new Set(drDecisions.map(d => d.id));
   for (const id of decisionOptionDrafts.keys()) if (!known.has(id)) decisionOptionDrafts.delete(id);
@@ -8132,7 +8298,7 @@ function decisionsSection(t){
     const choices = showChoices
       ? '<div class="dec-choices" role="radiogroup" aria-label="' + esc('选择决定：' + d.question) + '">'
         + allChoices.map(o => '<label class="chk dec-choice">'
-          + '<input type="radio" name="dec-' + esc(d.id) + '" value="' + esc(o.id) + '"'
+          + '<input type="radio" name="' + esc(namePrefix) + 'dec-' + esc(d.id) + '" value="' + esc(o.id) + '"'
           + (o.id === chosenId ? ' checked' : '') + (done ? ' disabled' : '') + '>'
           + '<span class="box" aria-hidden="true"></span>'
           + '<span class="dec-choice-main"><span class="dec-choice-label">' + esc(o.label) + '</span>'
@@ -8190,11 +8356,208 @@ function decisionsSection(t){
   }).join('');
   if (batch) return {key:'decisions', title:'确认方案口径 · ' + pending.length + ' 项',
     body:'<p class="dr-consensus-body">选定后写入共识。' + (t.autopilot === false ? '此任务已关闭自动接力。' : '可自动修订并复核，开发前仍需你确认。') + '</p>'
-      + '<div class="dec-list dec-batch">' + rows + '</div><button class="mini-btn primary" data-plan-choices="'
+      + '<div class="dec-list dec-batch">' + rows + '</div><div class="flow-actions"><button class="mini-btn primary" data-plan-choices="'
       + esc(review.id) + '">确认并写入共识</button>'
-      + (t.autopilot === false ? '' : '<button class="mini-btn" data-plan-save-only>只保存，稍后复核</button>')};
-  return { key: 'decisions', title: selectedId ? '决定与续办' : '决策记录 ' + drDecisions.length,
+      + (t.autopilot === false ? '' : '<button class="mini-btn" data-plan-save-only>只保存，稍后复核</button>') + '</div>'};
+  return { key: 'decisions', title: onlyOpen ? '待决定事项 · ' + decisions.length + ' 项' : selectedId ? '决定与续办' : '决策记录 ' + drDecisions.length,
     body: '<div class="dec-list">' + rows + '</div>' };
+}
+
+/* 决策卡交互绑定：概览首屏与资料/待处理页签共用，保证草稿与校验一致。 */
+function bindDecisionHandlers(host){
+  const decisionRowAnswer = (row) => {
+    const chosen = row?.querySelector('.dec-choice input[type=radio]:checked');
+    const noteEl = row?.querySelector('[data-decision-note]');
+    const optionId = chosen?.value || '';
+    const note = String(noteEl?.value || '').trim();
+    const ready = !!optionId && (optionId !== CUSTOM_DECISION_ID || !!note);
+    return { optionId, note, ready, noteEl };
+  };
+  const syncDecisionRow = (row) => {
+    if (!row) return;
+    const { optionId, ready, noteEl } = decisionRowAnswer(row);
+    if (noteEl) {
+      noteEl.placeholder = optionId === CUSTOM_DECISION_ID
+        ? '请填写你的决定或口径说明（必填）'
+        : '补充说明（可选，例如例外条件或后续要求）';
+    }
+    const btn = row.querySelector('[data-decision-resolve]');
+    if (btn && row.dataset.decisionDone !== '1') {
+      btn.disabled = !ready;
+      btn.classList.toggle('primary', ready);
+    }
+  };
+  host.querySelectorAll('.dec-choice input[type=radio]').forEach(input => {
+    input.addEventListener('change', () => {
+      const row = input.closest('.dec-row');
+      const id = row?.dataset.decisionId;
+      if (!id || !input.checked) return;
+      decisionOptionDrafts.set(id, input.value);
+      syncDecisionRow(row);
+      if (input.value === CUSTOM_DECISION_ID) row.querySelector('[data-decision-note]')?.focus();
+    });
+  });
+  host.querySelectorAll('[data-decision-note]').forEach(noteEl => {
+    noteEl.addEventListener('input', () => {
+      const row = noteEl.closest('.dec-row');
+      const id = row?.dataset.decisionId;
+      if (!id) return;
+      if (noteEl.value) decisionNoteDrafts.set(id, noteEl.value);
+      else decisionNoteDrafts.delete(id);
+      syncDecisionRow(row);
+    });
+  });
+
+  const saveChoices = host.querySelector('[data-plan-choices]');
+  if (saveChoices) {
+    const id = drTaskId;
+    const saveOnly = host.querySelector('[data-plan-save-only]');
+    const rows = [...host.querySelectorAll('.dec-batch .dec-row[data-decision-id]')];
+    const update = () => {
+      const n = rows.filter(row => decisionRowAnswer(row).ready).length;
+      saveChoices.disabled = n !== rows.length || !n;
+      if (saveOnly) saveOnly.disabled = saveChoices.disabled;
+      saveChoices.textContent = (saveOnly ? '确认并自动修订复核 · ' : '确认并写入共识 · ') + n + '/' + rows.length;
+    };
+    rows.forEach(row => {
+      row.addEventListener('change', update);
+      row.addEventListener('input', update);
+    });
+    update();
+    const submitChoices = async resume => {
+      if (drBusy || id !== drTaskId) return;
+      const answers = rows.map(row => {
+        const { optionId, note } = decisionRowAnswer(row);
+        return { id: row.dataset.decisionId, optionId, ...(note ? { note } : {}) };
+      });
+      drBusy = saveChoices.disabled = true;
+      try {
+        if (saveOnly) saveOnly.disabled = true;
+        const result = await api('POST', '/api/tasks/' + encodeURIComponent(id) + '/plan-choices',
+          {reviewId:saveChoices.dataset.planChoices, answers, resume});
+        answers.forEach(answer => {
+          decisionOptionDrafts.delete(answer.id);
+          decisionNoteDrafts.delete(answer.id);
+        });
+        if (id === drTaskId) {
+          if (drTab !== 'req') drShow('req');
+          await drLoad();
+        }
+        await syncAfterDecision();
+        toast(result.queued ? '决定已保存，正在修订方案并复核' : '决定已保存，' + (result.reason || '可稍后复核'));
+      } catch (err) { update(); toast(err.message); }
+      finally { drBusy = false; }
+    };
+    saveChoices.addEventListener('click', () => submitChoices(!!saveOnly));
+    saveOnly?.addEventListener('click', () => submitChoices(false));
+  }
+
+  // 去向改变时，确认按钮同步写清会投到哪里。
+  host.querySelectorAll('.dec-dest').forEach(sel => {
+    sel.addEventListener('change', () => {
+      const row = sel.closest('.dec-row');
+      const id = row?.dataset.decisionId;
+      if (!id) return;
+      decisionDestDrafts.set(id, sel.value);
+      const d = drDecisions.find(x => x.id === id);
+      const btn = row.querySelector('[data-decision-resolve]');
+      if (d && btn) btn.textContent = decisionResolveLabel(d, sel.value);
+    });
+  });
+
+  // 决策确认 / 生命周期
+  host.querySelectorAll('[data-decision-resolve]').forEach(decResolve => {
+    decResolve.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const id = decResolve.dataset.decisionResolve;
+      const d = drDecisions.find(x => x.id === id);
+      const row = decResolve.closest('.dec-row');
+      const { optionId, note, ready } = decisionRowAnswer(row);
+      const destSel = row?.querySelector('.dec-dest');
+      if (!d || !optionId) { toast('先选择一个选项'); return; }
+      if (!ready) { toast('选择「其他」时请先填写补充说明'); row?.querySelector('[data-decision-note]')?.focus(); return; }
+      if (drTask?.status === 'done') { toast('任务已完成，无法续办'); return; }
+      decResolve.disabled = true;
+      try {
+        let targetSessionId = d.target_session_id || null;
+        if (!targetSessionId && destSel) {
+          const v = String(destSel.value || 'context');
+          if (v.startsWith('session:')) targetSessionId = v.slice('session:'.length);
+          else if (v.startsWith('new:')) {
+            const role = v.slice('new:'.length);
+            const project = projectForTask(drTask);
+            const primary = ((project && project.dirs) || []).find(x => x.primary)
+              || ((project && project.dirs) || [])[0];
+            if (!primary) throw new Error('先给项目配一个工作目录，才能新建会话');
+            const created = await api('POST', '/api/tasks/' + encodeURIComponent(drTaskId) + '/sessions', {
+              role, working_directory: primary.path
+            });
+            targetSessionId = created.session.id;
+          }
+        }
+        const r = await api('POST', '/api/decisions/' + encodeURIComponent(id) + '/resolve', {
+          optionId, ...(note ? { note } : {}), ...(targetSessionId ? { targetSessionId } : {})
+        });
+        decisionOptionDrafts.delete(id);
+        decisionNoteDrafts.delete(id);
+        decisionDestDrafts.delete(id);
+        toast(r.queued ? '已确认，正在投递'
+          : targetSessionId ? '决策已确认并记录' : '决策已确认，写入需求共识');
+        await drLoad();
+        await syncAfterDecision();
+        if (r.queued) watchDecisionHandoff(id);
+      } catch (err) {
+        toast('确认失败：' + err.message);
+        decResolve.disabled = false;
+      }
+    });
+  });
+
+  host.querySelectorAll('[data-decision-retry]').forEach(btn => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const id = btn.dataset.decisionRetry;
+      const d = drDecisions.find(x => x.id === id);
+      if (!d || !d.selected_option_id) { toast('这笔决定还没有选择选项'); return; }
+      if (!d.target_session_id) { toast('这张决策卡没有绑定原目标 Session'); return; }
+      if (drTask?.status === 'done') { toast('任务已完成，无法续办'); return; }
+      btn.disabled = true;
+      btn.textContent = '重试中…';
+      try {
+        const r = await api('POST', '/api/decisions/' + encodeURIComponent(id) + '/resolve', {
+          optionId: d.selected_option_id, ...(d.decision_note ? { note: d.decision_note } : {}), targetSessionId: d.target_session_id
+        });
+        toast(r.queued ? '已重新发送到原 Session' : (r.handoff ? '续办状态：' + r.handoff.status : '决策已确认'));
+        await drLoad();
+        await syncAfterDecision();
+        if (r.queued) watchDecisionHandoff(id);
+      } catch (err) {
+        toast('重试失败：' + err.message);
+        btn.disabled = false;
+        btn.textContent = '重试续办';
+      }
+    });
+  });
+
+  host.querySelectorAll('[data-decision-action]').forEach(btn => {
+    btn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const action = btn.dataset.decisionAction;
+      const id = btn.dataset.id;
+      try {
+        await api('POST', '/api/decisions/' + encodeURIComponent(id) + '/transition',
+          { action });
+        decisionDestDrafts.delete(id);
+        if (['cancel', 'supersede'].includes(action)) {
+          decisionOptionDrafts.delete(id);
+          decisionNoteDrafts.delete(id);
+        }
+        await drLoad();
+        await syncAfterDecision();
+        toast('决策状态已更新');
+      } catch (err) { toast('更新失败：' + err.message); }
+    });
+  });
 }
 
 function evidenceLinks(ids){
@@ -8603,7 +8966,7 @@ function drSyncTabs() {
 }
 
 function drShow(view, section = '', record = ''){
-  const rerender = !!drTarget || view === 'action';
+  const rerender = !!drTarget || view === 'action' || drDecisions.length > 0;
   drTarget = view === 'action' ? { section, record } : null;
   drTab = view;
   $('#drMore').open = false;
@@ -8932,7 +9295,8 @@ function drRenderDetail(t){
   host.innerHTML = secs.map(sec => {
     if (sec.heading) return '<h3 class="sect-group-h" data-view="materials">' + esc(sec.heading) + '</h3>';
     const open = opened.has(sec.key) || sec.key === drTarget?.section;
-    const view = sec.key === 'gaps' ? 'req' : sec.key === 'materials' ? 'more materials'
+    const view = sec.key === 'gaps' ? (t.runtime_state === 'active' && !t.archived_at && !t.merged_into && t.status !== 'done' ? 'materials' : 'req')
+      : sec.key === 'materials' ? 'more materials'
       : ['runtime', 'rel', 'auto-review', 'verify-auto'].includes(sec.key) ? 'more' : 'materials';
     return '<section class="sect' + (open ? ' open' : '') + '" data-k="' + sec.key + '" data-view="' + view + '">'
       + '<div class="sect-h"><button type="button" class="sect-toggle" aria-expanded="' + open + '" aria-controls="dr-sec-' + sec.key + '">'
@@ -8950,10 +9314,6 @@ function drRenderDetail(t){
       const open = h.parentElement.classList.toggle('open');
       h.querySelector('.sect-toggle').setAttribute('aria-expanded', String(open));
     });
-  });
-
-  host.querySelectorAll('[data-doc-open]').forEach(btn => {
-    btn.addEventListener('click', () => drDocOpen(btn.dataset.docOpen === 'raw' ? 'raw' : 'brief'));
   });
 
   // 原文就地编辑：「编辑」把正文换成 textarea，保存走 PATCH payload.text
@@ -9265,196 +9625,7 @@ function drRenderDetail(t){
     });
   });
 
-  // 平铺单选与补充说明：选预设项可附补充说明，选「其他」须填说明后才启用确认；重绘后从草稿恢复。
-  const decisionRowAnswer = (row) => {
-    const chosen = row?.querySelector('.dec-choice input[type=radio]:checked');
-    const noteEl = row?.querySelector('[data-decision-note]');
-    const optionId = chosen?.value || '';
-    const note = String(noteEl?.value || '').trim();
-    const ready = !!optionId && (optionId !== CUSTOM_DECISION_ID || !!note);
-    return { optionId, note, ready, noteEl };
-  };
-  const syncDecisionRow = (row) => {
-    if (!row) return;
-    const { optionId, ready, noteEl } = decisionRowAnswer(row);
-    if (noteEl) {
-      noteEl.placeholder = optionId === CUSTOM_DECISION_ID
-        ? '请填写你的决定或口径说明（必填）'
-        : '补充说明（可选，例如例外条件或后续要求）';
-    }
-    const btn = row.querySelector('[data-decision-resolve]');
-    if (btn && row.dataset.decisionDone !== '1') {
-      btn.disabled = !ready;
-      btn.classList.toggle('primary', ready);
-    }
-  };
-  host.querySelectorAll('.dec-choice input[type=radio]').forEach(input => {
-    input.addEventListener('change', () => {
-      const row = input.closest('.dec-row');
-      const id = row?.dataset.decisionId;
-      if (!id || !input.checked) return;
-      decisionOptionDrafts.set(id, input.value);
-      syncDecisionRow(row);
-      if (input.value === CUSTOM_DECISION_ID) row.querySelector('[data-decision-note]')?.focus();
-    });
-  });
-  host.querySelectorAll('[data-decision-note]').forEach(noteEl => {
-    noteEl.addEventListener('input', () => {
-      const row = noteEl.closest('.dec-row');
-      const id = row?.dataset.decisionId;
-      if (!id) return;
-      if (noteEl.value) decisionNoteDrafts.set(id, noteEl.value);
-      else decisionNoteDrafts.delete(id);
-      syncDecisionRow(row);
-    });
-  });
-
-  const saveChoices = host.querySelector('[data-plan-choices]');
-  if (saveChoices) {
-    const id = drTaskId;
-    const saveOnly = host.querySelector('[data-plan-save-only]');
-    const rows = [...host.querySelectorAll('.dec-batch .dec-row[data-decision-id]')];
-    const update = () => {
-      const n = rows.filter(row => decisionRowAnswer(row).ready).length;
-      saveChoices.disabled = n !== rows.length || !n;
-      if (saveOnly) saveOnly.disabled = saveChoices.disabled;
-      saveChoices.textContent = (saveOnly ? '确认并自动修订复核 · ' : '确认并写入共识 · ') + n + '/' + rows.length;
-    };
-    rows.forEach(row => {
-      row.addEventListener('change', update);
-      row.addEventListener('input', update);
-    });
-    update();
-    const submitChoices = async resume => {
-      if (drBusy || id !== drTaskId) return;
-      const answers = rows.map(row => {
-        const { optionId, note } = decisionRowAnswer(row);
-        return { id: row.dataset.decisionId, optionId, ...(note ? { note } : {}) };
-      });
-      drBusy = saveChoices.disabled = true;
-      try {
-        if (saveOnly) saveOnly.disabled = true;
-        const result = await api('POST', '/api/tasks/' + encodeURIComponent(id) + '/plan-choices',
-          {reviewId:saveChoices.dataset.planChoices, answers, resume});
-        answers.forEach(answer => {
-          decisionOptionDrafts.delete(answer.id);
-          decisionNoteDrafts.delete(answer.id);
-        });
-        if (id === drTaskId) { drShow('req'); await drLoad(); }
-        await syncAfterDecision();
-        toast(result.queued ? '决定已保存，正在修订方案并复核' : '决定已保存，' + (result.reason || '可稍后复核'));
-      } catch (err) { update(); toast(err.message); }
-      finally { drBusy = false; }
-    };
-    saveChoices.addEventListener('click', () => submitChoices(!!saveOnly));
-    saveOnly?.addEventListener('click', () => submitChoices(false));
-  }
-
-  // 去向改变时，确认按钮同步写清会投到哪里。
-  host.querySelectorAll('.dec-dest').forEach(sel => {
-    sel.addEventListener('change', () => {
-      const row = sel.closest('.dec-row');
-      const id = row?.dataset.decisionId;
-      if (!id) return;
-      decisionDestDrafts.set(id, sel.value);
-      const d = drDecisions.find(x => x.id === id);
-      const btn = row.querySelector('[data-decision-resolve]');
-      if (d && btn) btn.textContent = decisionResolveLabel(d, sel.value);
-    });
-  });
-
-  // 决策确认 / 生命周期
-  host.querySelectorAll('[data-decision-resolve]').forEach(decResolve => {
-    decResolve.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      const id = decResolve.dataset.decisionResolve;
-      const d = drDecisions.find(x => x.id === id);
-      const row = decResolve.closest('.dec-row');
-      const { optionId, note, ready } = decisionRowAnswer(row);
-      const destSel = row?.querySelector('.dec-dest');
-      if (!d || !optionId) { toast('先选择一个选项'); return; }
-      if (!ready) { toast('选择「其他」时请先填写补充说明'); row?.querySelector('[data-decision-note]')?.focus(); return; }
-      if (drTask?.status === 'done') { toast('任务已完成，无法续办'); return; }
-      decResolve.disabled = true;
-      try {
-        let targetSessionId = d.target_session_id || null;
-        if (!targetSessionId && destSel) {
-          const v = String(destSel.value || 'context');
-          if (v.startsWith('session:')) targetSessionId = v.slice('session:'.length);
-          else if (v.startsWith('new:')) {
-            const role = v.slice('new:'.length);
-            const project = projectForTask(drTask);
-            const primary = ((project && project.dirs) || []).find(x => x.primary)
-              || ((project && project.dirs) || [])[0];
-            if (!primary) throw new Error('先给项目配一个工作目录，才能新建会话');
-            const created = await api('POST', '/api/tasks/' + encodeURIComponent(drTaskId) + '/sessions', {
-              role, working_directory: primary.path
-            });
-            targetSessionId = created.session.id;
-          }
-        }
-        const r = await api('POST', '/api/decisions/' + encodeURIComponent(id) + '/resolve', {
-          optionId, ...(note ? { note } : {}), ...(targetSessionId ? { targetSessionId } : {})
-        });
-        decisionOptionDrafts.delete(id);
-        decisionNoteDrafts.delete(id);
-        decisionDestDrafts.delete(id);
-        toast(r.queued ? '已确认，正在投递'
-          : targetSessionId ? '决策已确认并记录' : '决策已确认，写入需求共识');
-        await drLoad();
-        await syncAfterDecision();
-        if (r.queued) watchDecisionHandoff(id);
-      } catch (err) {
-        toast('确认失败：' + err.message);
-        decResolve.disabled = false;
-      }
-    });
-  });
-  host.querySelectorAll('[data-decision-retry]').forEach(btn => {
-    btn.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      const id = btn.dataset.decisionRetry;
-      const d = drDecisions.find(x => x.id === id);
-      if (!d || !d.selected_option_id) { toast('这笔决定还没有选择选项'); return; }
-      if (!d.target_session_id) { toast('这张决策卡没有绑定原目标 Session'); return; }
-      if (drTask?.status === 'done') { toast('任务已完成，无法续办'); return; }
-      btn.disabled = true;
-      btn.textContent = '重试中…';
-      try {
-        const r = await api('POST', '/api/decisions/' + encodeURIComponent(id) + '/resolve', {
-          optionId: d.selected_option_id, ...(d.decision_note ? { note: d.decision_note } : {}), targetSessionId: d.target_session_id
-        });
-        toast(r.queued ? '已重新发送到原 Session' : (r.handoff ? '续办状态：' + r.handoff.status : '决策已确认'));
-        await drLoad();
-        await syncAfterDecision();
-        if (r.queued) watchDecisionHandoff(id);
-      } catch (err) {
-        toast('重试失败：' + err.message);
-        btn.disabled = false;
-        btn.textContent = '重试续办';
-      }
-    });
-  });
-
-  host.querySelectorAll('[data-decision-action]').forEach(btn => {
-    btn.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      const action = btn.dataset.decisionAction;
-      const id = btn.dataset.id;
-      try {
-        await api('POST', '/api/decisions/' + encodeURIComponent(id) + '/transition',
-          { action });
-        decisionDestDrafts.delete(id);
-        if (['cancel', 'supersede'].includes(action)) {
-          decisionOptionDrafts.delete(id);
-          decisionNoteDrafts.delete(id);
-        }
-        await drLoad();
-        await syncAfterDecision();
-        toast('决策状态已更新');
-      } catch (err) { toast('更新失败：' + err.message); }
-    });
-  });
+  bindDecisionHandlers(host);
 
   // 1B-1：保存共识；expectedVersion 防止两个窗口互相覆盖。
   const ctxBtn = host.querySelector('[data-context-save]');
@@ -10254,6 +10425,8 @@ $('#drawer').addEventListener('click', async e => {
     const row = $('#roleDefaults [data-role="' + role + '"]');
     row?.scrollIntoView({block:'center'});
     row?.querySelector('button, input')?.focus({preventScroll:true});
+  } else if (btn.dataset.docOpen) {
+    drDocOpen(btn.dataset.docOpen === 'raw' ? 'raw' : 'brief');
   } else if (btn.dataset.drGo) {
     drShow(btn.dataset.drGo, btn.dataset.drSection, btn.dataset.drRecord);
   } else if (btn.hasAttribute('data-flow-composer')) {

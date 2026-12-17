@@ -383,8 +383,8 @@ body.col-resizing .drawer{transition:none}
 .dr-next .dr-priority{gap:9px}
 .dr-stage{padding:3px 8px;border:1px solid var(--hair);border-radius:999px;
   font-size:11px;color:var(--text-3);background:var(--silver-00)}
-.dr-stage.done{color:var(--text-2)}
-.dr-stage.on{border-color:var(--orange-soft-edge);color:var(--accent-text);background:var(--orange-soft)}
+.dr-stage.done{color:var(--text-2);background:var(--silver-50)}
+.dr-stage.on{border-color:var(--orange-soft-edge);color:var(--accent-text);background:var(--orange-soft);font-weight:600}
 .dr-clarify-wrap{border:1px solid var(--hair);border-radius:var(--radius-md);
   padding:10px 12px;background:var(--silver-00);display:grid;gap:8px}
 .dr-clarify-wrap > summary{cursor:pointer;font-size:12.5px;color:var(--text-2)}
@@ -429,6 +429,19 @@ body.col-resizing .drawer{transition:none}
 .dr-clarify-msg span{display:block;font:10px var(--font-mono);color:var(--text-3)}
 .dr-consensus{border:1px solid var(--hair);border-radius:var(--radius-md);
   padding:10px 12px;background:var(--silver-00);display:grid;gap:7px}
+.dr-req-card{background:var(--table-bg)}
+.dr-consensus-fold > summary{display:flex;align-items:center;justify-content:space-between;gap:8px;
+  cursor:pointer;font-size:12.5px;font-weight:600;color:var(--text-1);list-style:none}
+.dr-consensus-fold > summary::-webkit-details-marker{display:none}
+.dr-consensus-fold > summary::before{content:"▸";color:var(--text-3);font-size:11px;margin-right:4px}
+.dr-consensus-fold[open] > summary::before{content:"▾"}
+.dr-fold-meta{margin-left:auto;font:11px var(--font-mono);font-weight:400;color:var(--text-3);
+  max-width:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dr-req-meta{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.dr-plan-excerpt{font-size:12.5px;line-height:1.6;color:var(--text-2);padding:7px 9px;
+  border-radius:var(--radius-sm);border:1px solid var(--hair);background:var(--silver-00)}
+.dr-inline-decisions .dec-list{margin-top:4px}
+.dr-inline-decisions .flow-actions{margin-top:4px}
 .dr-consensus-body{font-size:12.5px;line-height:1.6;color:var(--text-2);overflow-wrap:anywhere}
 .dr-accept-h{font:11px var(--font-mono);color:var(--text-3)}
 .dr-evidence{display:flex;flex-wrap:wrap;gap:6px;align-items:center}

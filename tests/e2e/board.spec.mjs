@@ -43,7 +43,8 @@ test('抽屉打开与页签切换', async ({ page, request }) => {
   await firstCard.focus();
   await firstCard.press('Enter');
   await expect(page.locator('#drawer')).toHaveClass(/on/);
-  await expect(page.locator('#drOverview')).toContainText('当前状态');
+  await expect(page.locator('#drOverview')).toContainText('原始需求');
+  await expect(page.locator('#drOverview')).toContainText('长需求');
   await page.click('[data-dr-tab="agents"]');
   await expect(page.locator('#drTabBody')).toHaveAttribute('data-tab', 'agents');
   await expect(page.locator('#drMeta').getByRole('button', { name: /任务状态/ })).toBeVisible();
@@ -56,14 +57,13 @@ test('抽屉打开与页签切换', async ({ page, request }) => {
   await page.setViewportSize({ width: 560, height: 750 });
   await firstCard.click();
   await expect(page.locator('#app')).toHaveAttribute('inert', '');
-  await page.getByRole('button', { name: '查看需求' }).click();
-  await page.locator('[data-doc-open="raw"]').click();
+  await page.locator('#drOverview [data-doc-open="raw"]').click();
   await expect(page.locator('#drawer')).toHaveClass(/doc-full/);
   await expect(page.locator('#drDocBody')).toContainText('长需求');
   await expect(page.locator('#drDocClose')).toBeFocused();
   await page.keyboard.press('Escape');
-  await expect(page.locator('#drTabBody')).toHaveAttribute('data-tab', 'materials');
-  await expect(page.locator('[data-doc-open="raw"]')).toBeFocused();
+  await expect(page.locator('#drTabBody')).toHaveAttribute('data-tab', 'req');
+  await expect(page.locator('#drOverview [data-doc-open="raw"]')).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(firstCard).toBeFocused();
 });

@@ -753,7 +753,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
           const roundText = maxRounds
             ? '第 ' + Math.min(round + 1, maxRounds) + '/' + maxRounds + ' 轮'
             : '未开启自动打回';
-          setJobLive(id, job, 'reviewing',
+          setJobLive(id, job, 'plan_reviewing',
             (reviewer === strong ? '强模型复核 · ' : '方案审阅互搏 · ') + roundText);
           const preview = planReviewMaterial(current, planTurn, reviewer, lastReview);
           skillFallback = preview.skill_fallback;
@@ -841,7 +841,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
         }
       }
     });
-    setLive(id, 'reviewing', '方案审阅准备中');
+    setLive(id, 'plan_reviewing', '方案审阅准备中');
     return { queued: true, done: jobDone };
   }
 
@@ -1225,7 +1225,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
   function signOff(id, acknowledgedDeliveryId, note) {
     const task = checkTask(id);
     const sheet = latestDelivery(id, task);
-    if (jobs.has(id) || ['developing', 'testing', 'reviewing'].includes(live.get(id)?.stage)
+    if (jobs.has(id) || ['developing', 'testing', 'reviewing', 'plan_reviewing'].includes(live.get(id)?.stage)
       || core.listSessions(id).some(s => core.openTurn(s.id))) throw new Error('请等待当前执行结束');
     if (!['ready', 'changes_requested'].includes(sheet?.state) || !sheet.review_id
       || sheet.context_version !== (core.getTaskContext(id)?.version || 0)
@@ -1247,7 +1247,14 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
 
   function agentProgress({ session, event, files }) {
     const id = session.task_id;
-    const stage = session.role === 'dev' ? 'developing' : session.role === 'plan' ? 'planning' : 'reviewing';
+    const isPlanReview = session.role === 'review' && (
+      ['design_review', 'design_review_strong'].includes(session.slot)
+      || (!core.listSessions(id).some(s => s.role === 'dev')
+        && !core.listArtifacts(id, { kind: 'diff', limit: 1 }).length)
+    );
+    const stage = session.role === 'dev' ? 'developing'
+      : session.role === 'plan' ? 'planning'
+      : isPlanReview ? 'plan_reviewing' : 'reviewing';
     if (!['dev', 'plan', 'review'].includes(session.role)) return;
     const job = jobs.get(id);
     if (job?.label) {
@@ -1257,6 +1264,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     const file = files.at(-1);
     const text = file ? '正在处理 ' + file + '（已改 ' + files.length + ' 个文件）'
       : event?.item?.type === 'command_execution' ? '正在执行项目命令'
+      : stage === 'plan_reviewing' ? '正在审阅方案材料'
       : stage === 'reviewing' ? '正在读取审阅材料' : stage === 'planning' ? '正在分析方案' : '正在处理工作区';
     setLive(id, stage, text, files.slice(0, 100));
   }

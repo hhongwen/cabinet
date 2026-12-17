@@ -238,7 +238,7 @@ function drSyncTabs() {
 }
 
 function drShow(view, section = '', record = ''){
-  const rerender = !!drTarget || view === 'action';
+  const rerender = !!drTarget || view === 'action' || drDecisions.length > 0;
   drTarget = view === 'action' ? { section, record } : null;
   drTab = view;
   $('#drMore').open = false;
@@ -567,7 +567,8 @@ function drRenderDetail(t){
   host.innerHTML = secs.map(sec => {
     if (sec.heading) return '<h3 class="sect-group-h" data-view="materials">' + esc(sec.heading) + '</h3>';
     const open = opened.has(sec.key) || sec.key === drTarget?.section;
-    const view = sec.key === 'gaps' ? 'req' : sec.key === 'materials' ? 'more materials'
+    const view = sec.key === 'gaps' ? (t.runtime_state === 'active' && !t.archived_at && !t.merged_into && t.status !== 'done' ? 'materials' : 'req')
+      : sec.key === 'materials' ? 'more materials'
       : ['runtime', 'rel', 'auto-review', 'verify-auto'].includes(sec.key) ? 'more' : 'materials';
     return '<section class="sect' + (open ? ' open' : '') + '" data-k="' + sec.key + '" data-view="' + view + '">'
       + '<div class="sect-h"><button type="button" class="sect-toggle" aria-expanded="' + open + '" aria-controls="dr-sec-' + sec.key + '">'
@@ -585,10 +586,6 @@ function drRenderDetail(t){
       const open = h.parentElement.classList.toggle('open');
       h.querySelector('.sect-toggle').setAttribute('aria-expanded', String(open));
     });
-  });
-
-  host.querySelectorAll('[data-doc-open]').forEach(btn => {
-    btn.addEventListener('click', () => drDocOpen(btn.dataset.docOpen === 'raw' ? 'raw' : 'brief'));
   });
 
   // 原文就地编辑：「编辑」把正文换成 textarea，保存走 PATCH payload.text
@@ -900,196 +897,7 @@ function drRenderDetail(t){
     });
   });
 
-  // 平铺单选与补充说明：选预设项可附补充说明，选「其他」须填说明后才启用确认；重绘后从草稿恢复。
-  const decisionRowAnswer = (row) => {
-    const chosen = row?.querySelector('.dec-choice input[type=radio]:checked');
-    const noteEl = row?.querySelector('[data-decision-note]');
-    const optionId = chosen?.value || '';
-    const note = String(noteEl?.value || '').trim();
-    const ready = !!optionId && (optionId !== CUSTOM_DECISION_ID || !!note);
-    return { optionId, note, ready, noteEl };
-  };
-  const syncDecisionRow = (row) => {
-    if (!row) return;
-    const { optionId, ready, noteEl } = decisionRowAnswer(row);
-    if (noteEl) {
-      noteEl.placeholder = optionId === CUSTOM_DECISION_ID
-        ? '请填写你的决定或口径说明（必填）'
-        : '补充说明（可选，例如例外条件或后续要求）';
-    }
-    const btn = row.querySelector('[data-decision-resolve]');
-    if (btn && row.dataset.decisionDone !== '1') {
-      btn.disabled = !ready;
-      btn.classList.toggle('primary', ready);
-    }
-  };
-  host.querySelectorAll('.dec-choice input[type=radio]').forEach(input => {
-    input.addEventListener('change', () => {
-      const row = input.closest('.dec-row');
-      const id = row?.dataset.decisionId;
-      if (!id || !input.checked) return;
-      decisionOptionDrafts.set(id, input.value);
-      syncDecisionRow(row);
-      if (input.value === CUSTOM_DECISION_ID) row.querySelector('[data-decision-note]')?.focus();
-    });
-  });
-  host.querySelectorAll('[data-decision-note]').forEach(noteEl => {
-    noteEl.addEventListener('input', () => {
-      const row = noteEl.closest('.dec-row');
-      const id = row?.dataset.decisionId;
-      if (!id) return;
-      if (noteEl.value) decisionNoteDrafts.set(id, noteEl.value);
-      else decisionNoteDrafts.delete(id);
-      syncDecisionRow(row);
-    });
-  });
-
-  const saveChoices = host.querySelector('[data-plan-choices]');
-  if (saveChoices) {
-    const id = drTaskId;
-    const saveOnly = host.querySelector('[data-plan-save-only]');
-    const rows = [...host.querySelectorAll('.dec-batch .dec-row[data-decision-id]')];
-    const update = () => {
-      const n = rows.filter(row => decisionRowAnswer(row).ready).length;
-      saveChoices.disabled = n !== rows.length || !n;
-      if (saveOnly) saveOnly.disabled = saveChoices.disabled;
-      saveChoices.textContent = (saveOnly ? '确认并自动修订复核 · ' : '确认并写入共识 · ') + n + '/' + rows.length;
-    };
-    rows.forEach(row => {
-      row.addEventListener('change', update);
-      row.addEventListener('input', update);
-    });
-    update();
-    const submitChoices = async resume => {
-      if (drBusy || id !== drTaskId) return;
-      const answers = rows.map(row => {
-        const { optionId, note } = decisionRowAnswer(row);
-        return { id: row.dataset.decisionId, optionId, ...(note ? { note } : {}) };
-      });
-      drBusy = saveChoices.disabled = true;
-      try {
-        if (saveOnly) saveOnly.disabled = true;
-        const result = await api('POST', '/api/tasks/' + encodeURIComponent(id) + '/plan-choices',
-          {reviewId:saveChoices.dataset.planChoices, answers, resume});
-        answers.forEach(answer => {
-          decisionOptionDrafts.delete(answer.id);
-          decisionNoteDrafts.delete(answer.id);
-        });
-        if (id === drTaskId) { drShow('req'); await drLoad(); }
-        await syncAfterDecision();
-        toast(result.queued ? '决定已保存，正在修订方案并复核' : '决定已保存，' + (result.reason || '可稍后复核'));
-      } catch (err) { update(); toast(err.message); }
-      finally { drBusy = false; }
-    };
-    saveChoices.addEventListener('click', () => submitChoices(!!saveOnly));
-    saveOnly?.addEventListener('click', () => submitChoices(false));
-  }
-
-  // 去向改变时，确认按钮同步写清会投到哪里。
-  host.querySelectorAll('.dec-dest').forEach(sel => {
-    sel.addEventListener('change', () => {
-      const row = sel.closest('.dec-row');
-      const id = row?.dataset.decisionId;
-      if (!id) return;
-      decisionDestDrafts.set(id, sel.value);
-      const d = drDecisions.find(x => x.id === id);
-      const btn = row.querySelector('[data-decision-resolve]');
-      if (d && btn) btn.textContent = decisionResolveLabel(d, sel.value);
-    });
-  });
-
-  // 决策确认 / 生命周期
-  host.querySelectorAll('[data-decision-resolve]').forEach(decResolve => {
-    decResolve.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      const id = decResolve.dataset.decisionResolve;
-      const d = drDecisions.find(x => x.id === id);
-      const row = decResolve.closest('.dec-row');
-      const { optionId, note, ready } = decisionRowAnswer(row);
-      const destSel = row?.querySelector('.dec-dest');
-      if (!d || !optionId) { toast('先选择一个选项'); return; }
-      if (!ready) { toast('选择「其他」时请先填写补充说明'); row?.querySelector('[data-decision-note]')?.focus(); return; }
-      if (drTask?.status === 'done') { toast('任务已完成，无法续办'); return; }
-      decResolve.disabled = true;
-      try {
-        let targetSessionId = d.target_session_id || null;
-        if (!targetSessionId && destSel) {
-          const v = String(destSel.value || 'context');
-          if (v.startsWith('session:')) targetSessionId = v.slice('session:'.length);
-          else if (v.startsWith('new:')) {
-            const role = v.slice('new:'.length);
-            const project = projectForTask(drTask);
-            const primary = ((project && project.dirs) || []).find(x => x.primary)
-              || ((project && project.dirs) || [])[0];
-            if (!primary) throw new Error('先给项目配一个工作目录，才能新建会话');
-            const created = await api('POST', '/api/tasks/' + encodeURIComponent(drTaskId) + '/sessions', {
-              role, working_directory: primary.path
-            });
-            targetSessionId = created.session.id;
-          }
-        }
-        const r = await api('POST', '/api/decisions/' + encodeURIComponent(id) + '/resolve', {
-          optionId, ...(note ? { note } : {}), ...(targetSessionId ? { targetSessionId } : {})
-        });
-        decisionOptionDrafts.delete(id);
-        decisionNoteDrafts.delete(id);
-        decisionDestDrafts.delete(id);
-        toast(r.queued ? '已确认，正在投递'
-          : targetSessionId ? '决策已确认并记录' : '决策已确认，写入需求共识');
-        await drLoad();
-        await syncAfterDecision();
-        if (r.queued) watchDecisionHandoff(id);
-      } catch (err) {
-        toast('确认失败：' + err.message);
-        decResolve.disabled = false;
-      }
-    });
-  });
-  host.querySelectorAll('[data-decision-retry]').forEach(btn => {
-    btn.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      const id = btn.dataset.decisionRetry;
-      const d = drDecisions.find(x => x.id === id);
-      if (!d || !d.selected_option_id) { toast('这笔决定还没有选择选项'); return; }
-      if (!d.target_session_id) { toast('这张决策卡没有绑定原目标 Session'); return; }
-      if (drTask?.status === 'done') { toast('任务已完成，无法续办'); return; }
-      btn.disabled = true;
-      btn.textContent = '重试中…';
-      try {
-        const r = await api('POST', '/api/decisions/' + encodeURIComponent(id) + '/resolve', {
-          optionId: d.selected_option_id, ...(d.decision_note ? { note: d.decision_note } : {}), targetSessionId: d.target_session_id
-        });
-        toast(r.queued ? '已重新发送到原 Session' : (r.handoff ? '续办状态：' + r.handoff.status : '决策已确认'));
-        await drLoad();
-        await syncAfterDecision();
-        if (r.queued) watchDecisionHandoff(id);
-      } catch (err) {
-        toast('重试失败：' + err.message);
-        btn.disabled = false;
-        btn.textContent = '重试续办';
-      }
-    });
-  });
-
-  host.querySelectorAll('[data-decision-action]').forEach(btn => {
-    btn.addEventListener('click', async (e) => {
-      e.stopPropagation();
-      const action = btn.dataset.decisionAction;
-      const id = btn.dataset.id;
-      try {
-        await api('POST', '/api/decisions/' + encodeURIComponent(id) + '/transition',
-          { action });
-        decisionDestDrafts.delete(id);
-        if (['cancel', 'supersede'].includes(action)) {
-          decisionOptionDrafts.delete(id);
-          decisionNoteDrafts.delete(id);
-        }
-        await drLoad();
-        await syncAfterDecision();
-        toast('决策状态已更新');
-      } catch (err) { toast('更新失败：' + err.message); }
-    });
-  });
+  bindDecisionHandlers(host);
 
   // 1B-1：保存共识；expectedVersion 防止两个窗口互相覆盖。
   const ctxBtn = host.querySelector('[data-context-save]');

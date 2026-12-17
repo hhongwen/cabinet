@@ -18,6 +18,7 @@ test('概览：待澄清展开、快捷澄清入口与一键查证', async ({ pa
   const task = await (await request.post('/api/tasks', {
     data: {
       classify: false, project: projectName, title: title('待澄清'),
+      text: '需要把报表查询耗时优化到 3 秒内',
       dev_ready: false, dev_gaps: ['目标数据库是哪个？', '要优化到几秒？']
     }
   })).json();
@@ -27,13 +28,15 @@ test('概览：待澄清展开、快捷澄清入口与一键查证', async ({ pa
   await page.locator(`.card[data-id="${task.id}"]`).click();
 
   const ov = page.locator('#drOverview');
+  await expect(ov.locator('.dr-stages .dr-stage.on')).toContainText('需求澄清');
+  await expect(ov).toContainText('原始需求');
+  await expect(ov).toContainText('需要把报表查询耗时优化到 3 秒内');
   await expect(ov).toContainText('快捷澄清');
   await expect(ov).toContainText('目标数据库是哪个？');
   await expect(ov).toContainText('要优化到几秒？');
-  await expect(ov.getByRole('button', { name: '确认并交办开发' })).toBeVisible();
-  await expect(ov.getByRole('button', { name: '直通开发' })).toBeVisible();
+  await expect(ov.getByRole('button', { name: '先出方案' })).toHaveClass(/primary/);
+  await expect(ov.getByRole('button', { name: '直接开发' })).toBeVisible();
   await expect(ov.getByRole('button', { name: '开启本项目只读查证并查库' })).toBeVisible();
-  await expect(ov).toContainText('需求共识');
   // 阶段条存在
   await expect(ov.locator('.dr-stages')).toBeVisible();
 });

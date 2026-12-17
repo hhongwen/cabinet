@@ -356,6 +356,8 @@ $('#drawer').addEventListener('click', async e => {
     const row = $('#roleDefaults [data-role="' + role + '"]');
     row?.scrollIntoView({block:'center'});
     row?.querySelector('button, input')?.focus({preventScroll:true});
+  } else if (btn.dataset.docOpen) {
+    drDocOpen(btn.dataset.docOpen === 'raw' ? 'raw' : 'brief');
   } else if (btn.dataset.drGo) {
     drShow(btn.dataset.drGo, btn.dataset.drSection, btn.dataset.drRecord);
   } else if (btn.hasAttribute('data-flow-composer')) {

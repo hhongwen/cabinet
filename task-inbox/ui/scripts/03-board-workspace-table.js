@@ -65,8 +65,9 @@ async function loadChildren(){
   }
 }
 
-const FLOW_STAGE = { classifying: '正在初判', verifying: '查证仓库中', planning: '正在出方案', developing: '开发中',
-  testing: '自动测试中', reviewing: '自动审阅中', blocked: '接力等待处理' };
+const FLOW_STAGE = { classifying: '正在初判', verifying: '查证仓库中', planning: '正在出方案',
+  plan_reviewing: '方案审阅中', developing: '开发中',
+  testing: '自动测试中', reviewing: '代码审阅中', blocked: '接力等待处理' };
 
 function cardFlow(t){
   if (t.status === 'done' || t.archived_at || t.merged_into) return '';
