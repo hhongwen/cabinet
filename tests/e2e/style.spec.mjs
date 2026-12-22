@@ -71,7 +71,7 @@ test('Agent 会话弹窗：字段与按钮同一套形状', async ({ page, reque
 
   // 1) 字段：下拉和输入框必须是同一档高度、同一种圆角
   //    36px 是「表单字段」那一档（.sel--field 也是 36px）
-  expect(m.fields.length).toBe(4);
+  expect(m.fields.length).toBe(6);
   for (const f of m.fields) {
     expect(f.height, `字段高度不一致：${JSON.stringify(m.fields)}`).toBe(36);
     expect(f.radius, `字段圆角不一致：${JSON.stringify(m.fields)}`).toBe('9px');

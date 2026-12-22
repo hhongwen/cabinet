@@ -697,7 +697,8 @@ select.sel-fallback{max-width:100%;min-height:36px;color:var(--ink);background:v
 /* 36px 是「表单字段」那一档（.sel--field 也是 36px）。
    同一个表单里下拉 36、输入框 32 会被看成"两个控件类型"，不是同一行。 */
 .agent-dir-row{display:flex;gap:6px;align-items:center}
-.agent-dir-row input{flex:1;min-width:0;font:12px var(--font-mono);padding:0 10px;height:36px}
+.agent-dir-row input{flex:1}
+.agent-form .agent-ext-id,.agent-dir-row input{min-width:0;font:12px var(--font-mono);padding:0 10px;height:36px}
 .agent-dir-row .mini-btn{flex:0 0 auto;height:36px;padding:0 12px;font-size:11.5px}
 /* 被合并的卡：头部一行灰字，说清"为什么改不动"。只读闸门在后端，
    这行只是让人别白点 —— 灰字而不是报错色，它不是错误。 */
