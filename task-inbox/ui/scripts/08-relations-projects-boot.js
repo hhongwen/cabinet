@@ -384,6 +384,22 @@ $('#drawer').addEventListener('click', async e => {
     await drRegisterTestEvidence(btn);
   } else if (btn.dataset.runTests) {
     await drRunProjectTest(btn);
+  } else if (btn.dataset.acceptanceRejectUnchecked) {
+    const unchecked = [...$('#drOverview').querySelectorAll('.dr-ac-row')]
+      .filter(row => row.querySelector('[data-acceptance-mode]')?.getAttribute('aria-checked') !== 'true')
+      .map(row => row.querySelector('[data-acceptance-reject]')?.dataset.acceptanceReject)
+      .filter(Boolean);
+    const noteEl = $('#drOverview').querySelector('#drReworkNote');
+    if (noteEl && unchecked.length) {
+      const existing = noteEl.value.trim();
+      const lines = unchecked
+        .filter(text => !existing.includes('验收不符合：' + text))
+        .map(text => '验收不符合：' + text + ' — 请补齐实现或验证证据');
+      if (lines.length) noteEl.value = existing ? existing + '\n' + lines.join('\n') : lines.join('\n');
+      noteEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      noteEl.focus();
+      toast('已带入 ' + unchecked.length + ' 条未勾选验收项，确认说明后点「退回开发修复」');
+    }
   } else if (btn.dataset.acceptanceReject) {
     const itemText = btn.dataset.acceptanceReject;
     const noteEl = $('#drOverview').querySelector('#drReworkNote');

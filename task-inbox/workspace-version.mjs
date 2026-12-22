@@ -61,6 +61,29 @@ export function gitWorkspaceSummary(dir, maxChars = 4000) {
   return text.length > maxChars ? text.slice(0, maxChars) + '\n[变更清单已截断]' : text;
 }
 
+export function gitWorktreeStatus(dir) {
+  if (!dir) return null;
+  let root;
+  try { root = gitWorkspaceRoot(dir); } catch { return null; }
+  if (!root) return null;
+  const branch = gitCurrentBranch(root);
+  const r = spawnSync('git', ['-C', root, '-c', 'core.fsmonitor=false', 'status', '--porcelain=v1'], {
+    ...GIT_OPTIONS, encoding: 'utf8', env: gitEnvironment()
+  });
+  if (r.error || r.status !== 0) return { branch, modified: [], untracked: [], dirtyCount: 0 };
+  const modified = [];
+  const untracked = [];
+  for (const line of String(r.stdout || '').split('\n')) {
+    if (!line || line.length < 4) continue;
+    const code = line.slice(0, 2);
+    const file = line.slice(3).trim();
+    if (!file) continue;
+    if (code === '??') untracked.push(file);
+    else modified.push(file);
+  }
+  return { branch, modified, untracked, dirtyCount: modified.length + untracked.length };
+}
+
 function readHead(root) {
   const result = spawnSync('git', ['-C', root, 'rev-parse', '--verify', '--quiet', 'HEAD'], {
     ...GIT_OPTIONS, encoding: 'utf8', env: gitEnvironment()

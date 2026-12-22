@@ -9,6 +9,7 @@ import {
   buildMaterialPreview, parseReviewResult, REVIEW_OUTPUT, REVIEW_SCHEMA, ROLE_PROMPTS
 } from './collaboration.mjs';
 import { matchesDiffVersion, readWorkspaceVersion, runProjectTest } from './project-tests.mjs';
+import { gitWorktreeStatus } from './workspace-version.mjs';
 import { signOffDelivery, startReview } from './review.mjs';
 import { skillText } from './skills.mjs';
 import { authorizationSnapshot, requirementHash } from './verification.mjs';
@@ -1617,9 +1618,13 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
       ? latest.screenshot_ids.map(sid => core.getArtifact(sid)).filter(Boolean)
       : core.listArtifacts(id, { kind: 'screenshot', sourceId: latest.turn_id, limit: 6 }));
     const rawReport = [turn?.summary, turn?.result_text].filter(Boolean).join('\n\n');
+    const workspace = diffArt?.meta?.workspace
+      || projectFor(t)?.dirs?.find(d => d.primary)?.path
+      || projectFor(t)?.dirs?.[0]?.path || '';
     return { ...latest,
       summary: turn?.summary || excerpt(turn?.result_text, 2400),
       guide: extractDeliveryGuide(rawReport),
+      git_status: workspace ? gitWorktreeStatus(workspace) : null,
       screenshots: shotArtifacts.map(a => ({
         id: a.id,
         name: a.meta?.name || path.basename(a.path),

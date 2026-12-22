@@ -7707,23 +7707,29 @@ function drAcceptanceBlock(sheet, { signed = false, interactive = false } = {}){
   const checks = sheet.acceptance_checks || {};
   if (interactive) {
     const confirmed = items.filter(item => checks[item.id]).length;
+    const uncheckedCount = items.length - confirmed;
     const rows = items.map(item => {
       const saved = !!checks[item.id];
+      const savedNote = String(checks[item.id]?.note || '').trim();
       const left = sheet.review_id
         ? '<button type="button" role="checkbox" aria-checked="' + (saved ? 'true' : 'false') + '"'
           + ' class="dr-ac-toggle' + (saved ? ' is-checked' : '') + '"'
           + ' data-acceptance-mode="' + (saved ? 'clear' : 'manual') + '"'
           + ' data-acceptance-item="' + esc(item.id) + '" data-review-id="' + esc(sheet.review_id) + '">'
           + '<span class="dr-ac-box" aria-hidden="true"></span>'
-          + '<span class="dr-ac-text">' + esc(item.text) + '</span></button>'
+          + '<span class="dr-ac-text">' + esc(item.text)
+          + (savedNote ? ' <small>（' + esc(savedNote) + '）</small>' : '') + '</span></button>'
         : '<span class="dr-ac-text">· ' + esc(item.text) + '</span>';
       const rejectBtn = '<button type="button" class="mini-btn dr-ac-reject" data-acceptance-reject="'
         + esc(item.text) + '">不符合</button>';
       return '<li class="dr-ac-row">' + left + rejectBtn + '</li>';
     }).join('');
+    const batchReject = uncheckedCount > 0 && uncheckedCount < items.length
+      ? '<button type="button" class="mini-btn" data-acceptance-reject-unchecked="1">将未勾选项（' + uncheckedCount + '）带入退回说明</button>'
+      : '';
     return '<div class="dr-ac-block">'
       + '<div class="dr-ac-head"><h5>验收标准核对 · 已确认 ' + confirmed + '/' + items.length + '</h5>'
-      + '<span class="dr-ac-hint">点条目勾选符合，有问题点「不符合」带入退回说明</span></div>'
+      + '<span class="dr-ac-hint">点条目勾选符合，有问题点「不符合」带入退回说明</span>' + batchReject + '</div>'
       + '<ul class="dr-ac-list">' + rows + '</ul></div>';
   }
   if (signed) {
@@ -7734,15 +7740,30 @@ function drAcceptanceBlock(sheet, { signed = false, interactive = false } = {}){
     + '<ul class="ver-list">' + items.map(item => '<li>' + (checks[item.id] ? '✓ ' : '') + esc(item.text) + '</li>').join('') + '</ul></details>';
 }
 
+function drGitClosureHint(sheet){
+  const gs = sheet?.git_status;
+  if (!gs) return '';
+  const branch = gs.branch || 'detached HEAD';
+  const mod = Array.isArray(gs.modified) ? gs.modified.length : 0;
+  const unt = Array.isArray(gs.untracked) ? gs.untracked : [];
+  const summary = gs.dirtyCount
+    ? '当前分支 <code>' + esc(branch) + '</code> 有 ' + mod + ' 个已修改、' + unt.length + ' 个未跟踪文件尚未提交。签字结案后请记得按分支流程提交'
+      + (unt.length ? '（注意核对未跟踪文件：' + unt.slice(0, 3).map(f => '<code>' + esc(f) + '</code>').join('、')
+        + (unt.length > 3 ? ' 等 ' + unt.length + ' 个' : '') + '）' : '') + '。'
+    : '当前分支 <code>' + esc(branch) + '</code> 工作区干净（无未提交改动）。';
+  return '<div class="hint">Git 收口检查：' + summary + '</div>';
+}
+
 function drDeliveryNext(sheet, { t, signed, active, testFailed, reviewItems, findingsHtml, canResolveFindings, readyNote }){
   if (signed) {
     return '<section class="dr-next dr-priority is-done" aria-label="下一步"><div class="dr-priority-label">下一步</div>'
-      + '<h4>已完成验收</h4><p>交付与验收标准已确认，无需继续处理。</p></section>';
+      + '<h4>已完成验收</h4><p>交付与验收标准已确认，无需继续处理。</p>' + drGitClosureHint(sheet) + '</section>';
   }
   if (sheet.state === 'ready' && active) {
     const checklist = drAcceptanceBlock(sheet, { interactive: true });
     return '<section class="dr-next dr-priority" aria-label="下一步"><div class="dr-priority-label">下一步 · 待签字</div>'
       + '<h4>确认交付并签字</h4><p>' + esc(readyNote) + '</p>'
+      + drGitClosureHint(sheet)
       + checklist
       + '<textarea class="dec-note" id="drReworkNote" rows="2" maxlength="3000" aria-label="验收备注或不符合说明" placeholder="验收备注（可选）；如发现不符合项，点上方「不符合」或直接写明问题再退回开发"></textarea>'
       + '<div class="dr-cta"><button type="button" class="mini-btn primary" data-flow-action="sign-off"'
@@ -7826,7 +7847,7 @@ function drDeliveryNext(sheet, { t, signed, active, testFailed, reviewItems, fin
       + '<p>' + esc(sheet.message || '当前交付单无法自动推进，请核对开发输出或工作区状态。') + '</p>'
       + '<div class="dr-cta">'
       + (sheet.diff_id ? '<button type="button" class="mini-btn primary" data-flow-action="confirm-delivery" data-flow-diff="'
-        + esc(sheet.diff_id) + '">继续测试 / 送审</button>' : '')
+        + esc(sheet.diff_id) + '">' + (sheet.test_command ? '继续测试并重跑实现审阅' : '仅重跑实现审阅（不改代码）') + '</button>' : '')
       + devBtn(!sheet.diff_id)
       + (projectReady && !t.blocked ? '<button type="button" class="mini-btn" data-flow-dispatch="dev">继续开发</button>' : '')
       + waiveBtn + '</div></section>';
@@ -8031,7 +8052,7 @@ function drFlowPlan(session, t, opts = {}){
     + '" data-flow-review-plan="' + esc(planTurnId) + '"'
     + (showInlinePlanIssues ? ' data-flow-revise="1"' : '')
     + (missing ? ' disabled' : '') + '>'
-    + (savedChoices ? '修订并复核' : incomplete ? '重新送审完整方案' : showInlinePlanIssues && pr.state === 'changes_requested' ? '按意见修订并复核' : retryReview || rawPr ? '重新送审' : '送方案审阅') + '</button>';
+    + (savedChoices ? '修订并复核' : incomplete ? '重新送审完整方案' : showInlinePlanIssues && pr.state === 'changes_requested' ? '按意见修订并复核' : retryReview || rawPr ? '重新审阅方案' : '送方案审阅') + '</button>';
   const next = pending ? '先确认业务口径，处理完再复核方案。'
     : ready ? '方案已通过 AI 审阅。核对下方方案摘要和开发模型后，由你确认开工。'
     : missing ? route.primary.error
@@ -11168,6 +11189,22 @@ $('#drawer').addEventListener('click', async e => {
     await drRegisterTestEvidence(btn);
   } else if (btn.dataset.runTests) {
     await drRunProjectTest(btn);
+  } else if (btn.dataset.acceptanceRejectUnchecked) {
+    const unchecked = [...$('#drOverview').querySelectorAll('.dr-ac-row')]
+      .filter(row => row.querySelector('[data-acceptance-mode]')?.getAttribute('aria-checked') !== 'true')
+      .map(row => row.querySelector('[data-acceptance-reject]')?.dataset.acceptanceReject)
+      .filter(Boolean);
+    const noteEl = $('#drOverview').querySelector('#drReworkNote');
+    if (noteEl && unchecked.length) {
+      const existing = noteEl.value.trim();
+      const lines = unchecked
+        .filter(text => !existing.includes('验收不符合：' + text))
+        .map(text => '验收不符合：' + text + ' — 请补齐实现或验证证据');
+      if (lines.length) noteEl.value = existing ? existing + '\n' + lines.join('\n') : lines.join('\n');
+      noteEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      noteEl.focus();
+      toast('已带入 ' + unchecked.length + ' 条未勾选验收项，确认说明后点「退回开发修复」');
+    }
   } else if (btn.dataset.acceptanceReject) {
     const itemText = btn.dataset.acceptanceReject;
     const noteEl = $('#drOverview').querySelector('#drReworkNote');
