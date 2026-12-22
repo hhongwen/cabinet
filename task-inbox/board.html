@@ -7786,6 +7786,11 @@ function drAcceptanceBlock(sheet, { signed = false, interactive = false } = {}){
 function drGitClosureHint(sheet){
   const gs = sheet?.git_status;
   if (!gs) return '';
+  if (gs.failed) {
+    // Git 状态拿不到时不能当成干净工作区收口，必须明说并留人工核对动作。
+    return '<div class="hint">Git 收口检查：Git 状态获取失败（' + esc(gs.error || '未知原因')
+      + '），无法确认工作区是否干净。签字结案前请自行运行 git status 核对未提交改动。</div>';
+  }
   const branch = gs.branch || 'detached HEAD';
   const mod = Array.isArray(gs.modified) ? gs.modified.length : 0;
   const unt = Array.isArray(gs.untracked) ? gs.untracked : [];
@@ -7800,7 +7805,7 @@ function drGitClosureHint(sheet){
 function drDeliveryNext(sheet, { t, signed, active, testFailed, reviewItems, findingsHtml, canResolveFindings, readyNote }){
   if (signed) {
     return '<section class="dr-next dr-priority is-done" aria-label="下一步"><div class="dr-priority-label">下一步</div>'
-      + '<h4>已完成验收</h4><p>交付与验收标准已确认，无需继续处理。</p>' + drGitClosureHint(sheet) + '</section>';
+      + '<h4>已完成验收</h4><p>交付与验收标准已确认。提交与发布进度请另行核对。</p>' + drGitClosureHint(sheet) + '</section>';
   }
   if (sheet.state === 'ready' && active) {
     const checklist = drAcceptanceBlock(sheet, { interactive: true });
@@ -7976,22 +7981,36 @@ function drFlowDelivery(t){
       ? drViewButton('审阅记录', 'materials', 'review') : ''
   ].filter(Boolean).join('');
   const gs = sheet.git_status;
-  const cumulativeFiles = gs && gs.dirtyCount > files.length
-    ? '<div class="dr-guide-row"><span class="dr-outcome-k">工作区累计变更（相对 HEAD，共 ' + gs.dirtyCount + ' 个文件）</span>'
-      + '<ul class="ver-list">'
-      + (gs.modified || []).slice(0, 20).map(f => '<li><code>M</code> ' + esc(f) + '</li>').join('')
-      + (gs.untracked || []).slice(0, 10).map(f => '<li><code>?</code> ' + esc(f) + '</li>').join('')
-      + ((gs.modified?.length || 0) > 20 || (gs.untracked?.length || 0) > 10 ? '<li>其余文件请在仓库查看 git status</li>' : '')
-      + '</ul></div>'
-    : '';
+  const gsFailed = !!gs?.failed;
+  const roundPaths = new Set(files.map(f => f.file));
+  const gsModified = !gsFailed && gs && Array.isArray(gs.modified) ? gs.modified : [];
+  const gsUntracked = !gsFailed && gs && Array.isArray(gs.untracked) ? gs.untracked : [];
+  // 只列本轮改动之外的文件：工作区可能混有他人/往轮的变更，不能与本轮归属混在一起。
+  const wsExtraM = gsModified.filter(f => !roundPaths.has(f));
+  const wsExtraU = gsUntracked.filter(f => !roundPaths.has(f));
+  const wsExtra = wsExtraM.length + wsExtraU.length;
+  const workspaceRow = gsFailed
+    ? '<div class="dr-guide-row"><span class="dr-outcome-k">工作区状态</span><ul class="ver-list">'
+      + '<li>Git 状态获取失败（' + esc(gs.error || '未知原因')
+      + '），无法核对本轮之外的未提交变更，请自行运行 git status。</li></ul></div>'
+    : wsExtra
+      ? '<div class="dr-guide-row"><span class="dr-outcome-k">工作区另有 ' + wsExtra
+        + ' 个未列入本轮差异的变更，请在提交前核对归属</span><ul class="ver-list">'
+        + wsExtraM.slice(0, 20).map(f => '<li><code>M</code> ' + esc(f) + '</li>').join('')
+        + wsExtraU.slice(0, 10).map(f => '<li><code>?</code> ' + esc(f) + '</li>').join('')
+        + (wsExtraM.length > 20 || wsExtraU.length > 10 ? '<li>其余文件请在仓库查看 git status</li>' : '')
+        + '</ul></div>'
+      : '';
   const codeFoldTitle = files.length
     ? '查看代码改动（本轮 ' + files.length + ' 个文件，+' + additions + ' / −' + deletions
-      + (gs && gs.dirtyCount > files.length ? '；累计 ' + gs.dirtyCount + ' 个' : '') + '）'
-    : '技术证据与会话入口';
-  const codeFold = (fileButtons || cumulativeFiles || techLinks)
+      + (gsFailed ? '；工作区状态未知' : wsExtra ? '；另有 ' + wsExtra + ' 个未归属本轮的变更' : '') + '）'
+    : gsFailed ? 'Git 工作区状态获取失败，请人工核对'
+      : wsExtra ? '工作区另有 ' + wsExtra + ' 个未归属本轮的变更'
+        : '技术证据与会话入口';
+  const codeFold = (fileButtons || workspaceRow || techLinks)
     ? '<details class="flow-adv dr-code-fold"><summary>' + esc(codeFoldTitle) + '</summary>'
       + (fileButtons ? '<div class="flow-actions">' + fileButtons + '</div>' : '')
-      + cumulativeFiles
+      + workspaceRow
       + (techLinks ? '<div class="dr-outcome-links"><span class="dr-outcome-k">追溯入口</span>' + techLinks + '</div>' : '')
       + '</details>'
     : '';

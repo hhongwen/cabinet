@@ -67,16 +67,30 @@ export function gitWorktreeStatus(dir) {
   try { root = gitWorkspaceRoot(dir); } catch { return null; }
   if (!root) return null;
   const branch = gitCurrentBranch(root);
-  const r = spawnSync('git', ['-C', root, '-c', 'core.fsmonitor=false', 'status', '--porcelain=v1'], {
+  // -uall 把未跟踪目录逐文件列出（否则目录整体算 1 个，归属核对对不上）；
+  // quotePath=false 让非 ASCII 文件名保持原样可读。
+  const r = spawnSync('git', ['-C', root, '-c', 'core.fsmonitor=false', '-c', 'core.quotePath=false',
+    'status', '--porcelain=v1', '-z', '--untracked-files=all'], {
     ...GIT_OPTIONS, encoding: 'utf8', env: gitEnvironment()
   });
-  if (r.error || r.status !== 0) return { branch, modified: [], untracked: [], dirtyCount: 0 };
+  if (r.error || r.status !== 0 || r.signal) {
+    // 失败必须显式标记：把「状态未知」伪装成 dirtyCount 0，会被展示层当成干净工作区。
+    const reason = String(r.error?.message || '').trim()
+      || String(r.stderr || '').trim()
+      || (r.signal ? 'git 被 ' + r.signal + ' 终止' : 'git status 退出码 ' + r.status);
+    return { branch, modified: [], untracked: [], dirtyCount: 0, failed: true, error: reason };
+  }
   const modified = [];
   const untracked = [];
-  for (const line of String(r.stdout || '').split('\n')) {
-    if (!line || line.length < 4) continue;
+  // NUL separators preserve whitespace, quotes and non-ASCII names. With -z the
+  // destination of a rename/copy comes first, then a separate source path.
+  const entries = r.stdout.split('\0');
+  for (let i = 0; i < entries.length; i++) {
+    const line = entries[i];
+    if (line.length < 4) continue;
     const code = line.slice(0, 2);
-    const file = line.slice(3).trim();
+    const file = line.slice(3);
+    if (/[RC]/.test(code)) i++;
     if (!file) continue;
     if (code === '??') untracked.push(file);
     else modified.push(file);
