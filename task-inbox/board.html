@@ -5465,7 +5465,12 @@ async function updateTaskStatus(method, url, patch){
 //
 // 全量一次拿（include_archived=1），视图过滤全在前端做：轮询只发一条请求，
 // 切视图是纯本地操作，不用来回打服务端。只有这一个 URL，所以 since 逻辑不会串。
+// 请求序号保证后到的旧快照不会覆盖更新的看板状态；每次拿到状态（包括 unchanged）
+// 都让抽屉对齐一次，避免抽屉停在旧阶段而卡片已更新。
+let refreshSeq = 0;
+let refreshAppliedSeq = 0;
 async function refresh(opts){
+  const seq = ++refreshSeq;
   const since = opts && opts.poll ? store.revision : null;
   const qs = ['include_archived=1'];
   if (since) qs.push('since=' + encodeURIComponent(since));
@@ -5473,26 +5478,32 @@ async function refresh(opts){
   let next;
   try {
     next = await api('GET', url);
-    workspaceOffline = false;
+    if (seq === refreshSeq) workspaceOffline = false;
   } catch (err) {
-    workspaceOffline = true;
-    renderWorkspace();
+    if (seq === refreshSeq) {
+      workspaceOffline = true;
+      renderWorkspace();
+    }
     throw err;
   }
   if (next.unchanged) {
     // 库没变，但 build 信息可能变了（比如磁盘代码被改了）——顺手更新一下
     if (next.build) store.build = next.build;
-    renderWorkspace();
+    if (seq >= refreshAppliedSeq) renderWorkspace();
+    await drRefreshFlow();
     return false;
   }
+  if (seq < refreshAppliedSeq) return false;
+  refreshAppliedSeq = seq;
   store = next;
   syncFilters();
   syncFilterUI();
   // 有子项的卡要先把子项拉下来，卡片渲染是同步的、读的是 childrenCache。
   // 拉失败就当没子项（卡片少一行，比整块打不开强），所以 catch 在这里吞掉。
   await loadChildren().catch(() => {});
+  if (seq < refreshAppliedSeq) return false;
   render();
-  if (opts?.poll) await drRefreshFlow();
+  await drRefreshFlow();
   return true;
 }
 
@@ -6419,6 +6430,7 @@ let drFlowAi = false;
 let drFlowModels = { dev: '', plan: '' };
 let drOverviewHtml = '';
 let drLoadSeq = 0;
+let drLoadFailed = false;
 
 function drSaveCurrentDraft(){
   const input = $('#drInput');
@@ -6437,18 +6449,44 @@ function drSaveCurrentDraft(){
   else drFlowNotes.delete(drTaskId);
 }
 
+function drLiveStateKey(live){
+  if (!live) return '';
+  return JSON.stringify([
+    live.stage || '', live.text || '', live.updated_at || '', live.started_at || '',
+    live.last_event_at || '', live.activity || '', live.activity_tone || '',
+    live.files || [], live.recent || []
+  ]);
+}
+
+// 卡片和抽屉的单任务视图共享同一组任务字段；任务字段变化时两边都要刷新。
+function drTaskSyncKey(t){
+  if (!t) return '';
+  return JSON.stringify([
+    t.status || '', t.runtime_state || '', t.archived_at || '', t.merged_into || '',
+    t.title || '', t.priority || '', t.dev_ready, t.dev_gaps || [], t.verify_blocked,
+    t.plan_review_id, t.delivery_id, t.pending_plan, t.verification_state || '', t.review_status || '',
+    t.open_decision_count || 0, t.delivery_state || '', t.delivery_turn_id || '',
+    t.delivery_summary_state || '', t.delivery_verified, t.delivery_issue_count || 0,
+    t.classify_state || '', t.agent_status || '', t.updated_at || ''
+  ]);
+}
+
 async function drRefreshFlow(){
-  if (!drTask || !drTaskId || drBusy) return;
-  const next = store.tasks.find(task => task.id === drTaskId);
+  if (!drTaskId || drBusy) return;
+  if (!drTask) {
+    // 首次打开抽屉就读不到任务时，后续轮询仍要继续重试恢复。
+    if (drLoadFailed) await drLoad();
+    return;
+  }
+  const next = (store.tasks || []).find(task => task.id === drTaskId);
   if (!next) return;
-  if (next.delivery_turn_id !== drTask.delivery_turn_id || next.status !== drTask.status
-    || next.delivery_summary_state !== drTask.delivery_summary_state
-    || next.classify_state !== drTask.classify_state || next.verification_state !== drTask.verification_state
-    || next.live_state?.stage !== drTask.live_state?.stage || next.agent_status !== drTask.agent_status) {
+  const liveChanged = drLiveStateKey(next.live_state) !== drLiveStateKey(drTask.live_state);
+  const sameStage = (next.live_state?.stage || '') === (drTask.live_state?.stage || '');
+  const fieldsChanged = drTaskSyncKey(next) !== drTaskSyncKey(drTask);
+  if (drLoadFailed || fieldsChanged || (liveChanged && !sameStage)) {
     await drLoad();
-  } else if (next.live_state?.updated_at !== drTask.live_state?.updated_at
-    || next.live_state?.text !== drTask.live_state?.text) {
-    drTask.live_state = next.live_state;
+  } else if (liveChanged) {
+    drTask.live_state = next.live_state || null;
     drRenderOverview(drTask);
   }
 }
@@ -6491,6 +6529,7 @@ function drOpen(id, { section, record, opener } = {}){
   drFlowNote = drFlowNotes.get(id) || '';
   drFlowAi = false;
   drFlowModels = { dev: '', plan: '' };
+  drLoadFailed = false;
   drTab = record ? 'action' : 'req';
   drTarget = record ? { section, record } : null;
   drFootMode = 'chat';
@@ -6535,6 +6574,7 @@ function drClose(){
   drSaveCurrentDraft();
   drTask = null;
   drTaskId = null;
+  drLoadFailed = false;
   drVerifyWatchId = null;
   drLinks = { asFrom: [], asTo: [] };
   drSessions = { sessions: [] };
@@ -6602,6 +6642,7 @@ async function drLoad(){
   try {
     const r = await taskP;
     if (stale()) return;
+    drLoadFailed = false;
     drMessages = r.messages || [];
     t = r.task || r;
     // 1B：查证结果单独挂在任务上，不混进 brief —— 手改的 brief 和仓库事实
@@ -6622,6 +6663,7 @@ async function drLoad(){
     }
   } catch (e) {
     if (stale()) return;
+    drLoadFailed = true;
     drTab = 'req';
     drSetOverview('<div class="dr-empty">读不到任务：' + esc(e.message) + '</div>');
     drSyncTabs();
@@ -7828,28 +7870,32 @@ function drDeliveryNext(sheet, { t, signed, active, testFailed, reviewItems, fin
       : drViewButton('查看证据与记录', 'materials', 'artifacts', '', primary);
     const waiveBtn = '<button type="button" class="mini-btn" data-waive-review>人工结案</button>';
     const projectReady = !!(projectForTask(t)?.dirs?.length && !projectForTask(t).archived_at);
-    if (unattributed.length && sheet.diff_id) {
+    if (sheet.recovery === 'attribute') {
       return '<section class="dr-next dr-priority alert" aria-label="下一步"><div class="dr-priority-label">下一步 · 待核对</div>'
         + '<h4>核对未归属改动并继续验收</h4>'
         + '<p>以下文件没有记录到 Agent 写入工具事件（常见于 Agent 通过 shell 命令删改文件，或工作区存在手动修改）。确认归属无误后可直接放行测试与审阅：</p>'
         + '<ul class="ver-list">' + unattributed.slice(0, 10).map(file => '<li><code>' + esc(file) + '</code></li>').join('')
         + (unattributed.length > 10 ? '<li>等共 ' + unattributed.length + ' 个文件</li>' : '') + '</ul>'
-        + '<div class="dr-cta"><button type="button" class="mini-btn primary" data-flow-action="confirm-delivery"'
+        + '<div class="dr-cta"><button type="button" class="mini-btn primary" data-flow-action="confirm-delivery" data-sheet-id="' + esc(sheet.id) + '"'
         + ' data-flow-diff="' + esc(sheet.diff_id) + '">确认归属并继续测试 / 送审</button>'
         + devBtn(false) + waiveBtn + '</div></section>';
     }
-    if (sheet.diff_id && /测试证据/.test(sheet.message || '')) {
+    if (sheet.recovery === 'evidence') {
       return '<section class="dr-next dr-priority alert" aria-label="下一步"><div class="dr-priority-label">下一步 · 待核对</div>'
         + '<h4>补齐测试证据</h4><p>' + esc(sheet.message) + '</p>'
         + '<div class="dr-cta">' + reviewTestButton(true) + devBtn(false) + waiveBtn + '</div></section>';
     }
+    const renew = sheet.recovery === 'budget';
+    const resume = renew || sheet.recovery === 'resume';
+    const retryLabel = renew ? '授权再验收一轮' + (sheet.budget_minutes ? '（' + Number(sheet.budget_minutes) + ' 分钟）' : '')
+      : sheet.test_command ? '继续测试并重跑实现审阅' : '仅重跑实现审阅（不改代码）';
     return '<section class="dr-next dr-priority alert" aria-label="下一步"><div class="dr-priority-label">下一步 · 待核对</div>'
       + '<h4>交付受阻，待人工核对</h4>'
       + '<p>' + esc(sheet.message || '当前交付单无法自动推进，请核对开发输出或工作区状态。') + '</p>'
       + '<div class="dr-cta">'
-      + (sheet.diff_id ? '<button type="button" class="mini-btn primary" data-flow-action="confirm-delivery" data-flow-diff="'
-        + esc(sheet.diff_id) + '">' + (sheet.test_command ? '继续测试并重跑实现审阅' : '仅重跑实现审阅（不改代码）') + '</button>' : '')
-      + devBtn(!sheet.diff_id)
+      + (resume ? '<button type="button" class="mini-btn primary" data-renew="' + renew + '" data-flow-action="confirm-delivery" data-sheet-id="' + esc(sheet.id) + '" data-flow-diff="'
+        + esc(sheet.diff_id) + '">' + retryLabel + '</button>' : '')
+      + devBtn(!resume)
       + (projectReady && !t.blocked ? '<button type="button" class="mini-btn" data-flow-dispatch="dev">继续开发</button>' : '')
       + waiveBtn + '</div></section>';
   }
@@ -8182,7 +8228,7 @@ async function drFlowAction(btn){
         drFlowNotes.delete(id);
       }
     } else if (action === 'confirm-delivery') {
-      await api('POST', base + '/confirm-delivery', { diffId: btn.dataset.flowDiff || '' });
+      await api('POST', base + '/confirm-delivery', { diffId: btn.dataset.flowDiff, deliveryId: btn.dataset.sheetId, renewBudget: btn.dataset.renew === 'true' });
     } else if (action === 'fix-test' || action === 'fix-review' || action === 'fix-ready') {
       const reviewItems = [...$('#drOverview').querySelectorAll('[data-flow-issue]:checked')].map(item => item.dataset.flowIssue);
       const noteEl = $('#drOverview').querySelector('#drReworkNote');

@@ -1,3 +1,4 @@
+import { deliveryRecovery, timeBudgetExceeded } from './delivery-recovery.mjs';
 import { routeReview } from './plan-rules.mjs';
 import { planInputs } from './plan-material.mjs';
 import crypto from 'node:crypto';
@@ -548,6 +549,20 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
       }
     }
     return recorded;
+  }
+
+  // Share pending delivery detection with the board without reading diffs or running Git.
+  function syncDeliverySummary(task) {
+    if (task.status !== 'doing' || task.delivery_id || !task.agent_session_count || jobs.has(task.id)) return;
+    const sheet = latestDelivery(task.id, task);
+    if (!sheet) return;
+    task.delivery_id = sheet.id;
+    if (sheet.state === 'blocked') {
+      task.delivery_turn_id = sheet.turn_id;
+      task.delivery_state = 'blocked';
+      task.delivery_verified = false;
+      task.delivery_issue_count = 0;
+    }
   }
 
   const SCREENSHOT_MIME = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp' };
@@ -1355,7 +1370,17 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     return begin(id, async job => {
       job.chain = true;
       const settings = core.loadSettings();
-      const maxRounds = Math.max(0, Math.min(5, Number(settings.auto_rework_rounds) || 0));
+      const maxRounds = confirmedDiffId ? 0 : Math.max(0, Math.min(5, Number(settings.auto_rework_rounds) || 0));
+      // A user-requested retry authorizes one verification attempt, never new edits.
+      const started = Date.now();
+      const policy = core.latestReviewPolicy(id);
+      const minutes = policy && !policy.revoked_at ? policy.max_minutes : null;
+      function checkBudget() {
+        if (!timeBudgetExceeded(started, minutes)) return;
+        info.block_reason = 'budget';
+        info.budget_minutes = minutes;
+        throw new Error('本轮验收超出审理时间预算，已保留改动。可授权再运行一轮验收。');
+      }
       const history = [];
       let currentDevTurn = turn;
       let round = 0;
@@ -1368,7 +1393,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
         dev_skill: initialContext?.structured?.skill || '',
         dev_skill_fallback: !!initialContext?.structured?.skill_fallback,
         heterogeneous_warning: '', skill_fallback: !!initialContext?.structured?.skill_fallback,
-        attribution_confirmed: !!confirmedDiffId
+        attribution_confirmed: false
       };
       const ensureContext = () => {
         if ((core.getTaskContext(id)?.version || 0) !== info.context_version) {
@@ -1406,6 +1431,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
             throw new Error(currentDevTurn.error || '这轮没有可验收的工作区改动');
           }
           const confirmed = !!confirmedDiffId && diff.id === confirmedDiffId;
+          info.attribution_confirmed = confirmed && !!diff.meta.unattributed_paths?.length;
           if (diff.meta.unattributed_paths?.length && !confirmed) {
             throw new Error('本轮有归属待确认的改动，请人工核对');
           }
@@ -1415,6 +1441,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
             throw new Error('需求、共识或工作区已变化，请人工核对');
           }
 
+          checkBudget();
           if (project.test_command) {
             setJobLive(id, job, 'testing', '自动运行项目测试 · 第 ' + (round + 1) + ' 轮');
             info.state = 'test_failed';
@@ -1425,6 +1452,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
             info.test_id = test.id;
             current = checkJob(id, job, { chain: true });
             ensureContext();
+            checkBudget();
             if (test.meta.exitCode !== 0 || test.meta.execution?.status !== 'finished') {
               history.push({
                 round: round + 1, stage: 'test', state: 'failed',
@@ -1439,7 +1467,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
                 continue;
               }
               info.state = 'test_failed';
-              info.message = test.check_note || '项目测试未通过，已达自动互搏上限';
+              info.message = test.check_note || (confirmedDiffId ? '项目测试未通过，请核对测试结果' : '项目测试未通过，已达自动互搏上限');
               break;
             }
             history.push({ round: round + 1, stage: 'test', state: 'passed' });
@@ -1488,6 +1516,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
             break;
           }
           if (sent.review.must_fix.length) {
+            checkBudget();
             if (round < maxRounds) {
               ensureContext();
               setJobLive(id, job, 'developing', '实现审阅打回开发 · 第 ' + (round + 1) + '/' + maxRounds + ' 轮');
@@ -1512,6 +1541,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
         }
 
         if (info.state !== 'test_failed') {
+          checkBudget();
           const project = projectFor(core.getTask(id));
           const finalDiff = resolveDeliveryDiff(core.getTask(id), project, currentDevTurn) || activeDiff;
           if (finalDiff) {
@@ -1538,7 +1568,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
         }
       } catch (err) {
         info.message = message(err);
-        if (info.state !== 'test_failed') info.state = 'blocked';
+        if (info.block_reason || info.state !== 'test_failed') info.state = 'blocked';
       }
       info.rounds = round;
       if (!closed && !job.controller.signal.aborted && core.getTask(id)) {
@@ -1579,13 +1609,16 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
       throw new Error('当前没有待核对放行的受阻交付单');
     }
     const diffId = typeof input?.diffId === 'string' ? input.diffId.trim() : '';
-    if (diffId && diffId !== sheet.diff_id) {
+    if (!diffId || diffId !== sheet.diff_id || input.deliveryId !== sheet.id) {
       throw new Error('交付单改动版本已变化，请刷新后重新核对');
     }
     const diff = sheet.diff_id ? core.getArtifact(sheet.diff_id) : null;
     if (!diff || !diff.meta?.worktree_changed || diff.check_state !== 'checked') {
       throw new Error('当前没有可继续验收的工作区改动');
     }
+    const recovery = deliveryRecovery(sheet, diff);
+    if (recovery === 'budget' && input.renewBudget !== true) throw new Error('请明确授权新一轮验收时间预算');
+    if (recovery === 'inspect') throw new Error('请重新核对当前改动与需求版本');
     const project = projectFor(task);
     if (!project) throw new Error('找不到任务项目');
     if (diff.meta.context_version !== (core.getTaskContext(id)?.version || 0)
@@ -1599,7 +1632,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
       throw new Error('找不到对应的开发回合');
     }
     const done = runDeliveryPipeline(task, session, turn, { confirmedDiffId: diff.id });
-    setLive(id, project.test_command ? 'testing' : 'reviewing', '已确认改动归属，正在继续交付验收');
+    setLive(id, project.test_command ? 'testing' : 'reviewing', recovery === 'attribute' ? '已确认改动归属，正在继续交付验收' : '正在恢复验收，不会自动修改代码');
     return { queued: true, done };
   }
 
@@ -1627,7 +1660,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     const workspace = diffArt?.meta?.workspace
       || projectFor(t)?.dirs?.find(d => d.primary)?.path
       || projectFor(t)?.dirs?.[0]?.path || '';
-    return { ...latest,
+    return { ...latest, recovery: deliveryRecovery(latest, diffArt),
       summary: turn?.summary || excerpt(turn?.result_text, 2400),
       guide: extractDeliveryGuide(rawReport),
       git_status: workspace ? gitWorktreeStatus(workspace) : null,
@@ -1761,6 +1794,6 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
   }
 
   return { dispatch, blindPlan, planReviewOptions, reviewPlan, rework, confirmDelivery, signOff, stop, stopChain, close, turnFinished, agentProgress,
-    delivery, planReview, planSynthesis, liveState: id => live.get(id) || null, busy: id => jobs.has(id),
+    delivery, syncDeliverySummary, planReview, planSynthesis, liveState: id => live.get(id) || null, busy: id => jobs.has(id),
     get revision() { return revision; } };
 }

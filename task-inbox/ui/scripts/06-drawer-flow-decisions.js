@@ -466,28 +466,32 @@ function drDeliveryNext(sheet, { t, signed, active, testFailed, reviewItems, fin
       : drViewButton('查看证据与记录', 'materials', 'artifacts', '', primary);
     const waiveBtn = '<button type="button" class="mini-btn" data-waive-review>人工结案</button>';
     const projectReady = !!(projectForTask(t)?.dirs?.length && !projectForTask(t).archived_at);
-    if (unattributed.length && sheet.diff_id) {
+    if (sheet.recovery === 'attribute') {
       return '<section class="dr-next dr-priority alert" aria-label="下一步"><div class="dr-priority-label">下一步 · 待核对</div>'
         + '<h4>核对未归属改动并继续验收</h4>'
         + '<p>以下文件没有记录到 Agent 写入工具事件（常见于 Agent 通过 shell 命令删改文件，或工作区存在手动修改）。确认归属无误后可直接放行测试与审阅：</p>'
         + '<ul class="ver-list">' + unattributed.slice(0, 10).map(file => '<li><code>' + esc(file) + '</code></li>').join('')
         + (unattributed.length > 10 ? '<li>等共 ' + unattributed.length + ' 个文件</li>' : '') + '</ul>'
-        + '<div class="dr-cta"><button type="button" class="mini-btn primary" data-flow-action="confirm-delivery"'
+        + '<div class="dr-cta"><button type="button" class="mini-btn primary" data-flow-action="confirm-delivery" data-sheet-id="' + esc(sheet.id) + '"'
         + ' data-flow-diff="' + esc(sheet.diff_id) + '">确认归属并继续测试 / 送审</button>'
         + devBtn(false) + waiveBtn + '</div></section>';
     }
-    if (sheet.diff_id && /测试证据/.test(sheet.message || '')) {
+    if (sheet.recovery === 'evidence') {
       return '<section class="dr-next dr-priority alert" aria-label="下一步"><div class="dr-priority-label">下一步 · 待核对</div>'
         + '<h4>补齐测试证据</h4><p>' + esc(sheet.message) + '</p>'
         + '<div class="dr-cta">' + reviewTestButton(true) + devBtn(false) + waiveBtn + '</div></section>';
     }
+    const renew = sheet.recovery === 'budget';
+    const resume = renew || sheet.recovery === 'resume';
+    const retryLabel = renew ? '授权再验收一轮' + (sheet.budget_minutes ? '（' + Number(sheet.budget_minutes) + ' 分钟）' : '')
+      : sheet.test_command ? '继续测试并重跑实现审阅' : '仅重跑实现审阅（不改代码）';
     return '<section class="dr-next dr-priority alert" aria-label="下一步"><div class="dr-priority-label">下一步 · 待核对</div>'
       + '<h4>交付受阻，待人工核对</h4>'
       + '<p>' + esc(sheet.message || '当前交付单无法自动推进，请核对开发输出或工作区状态。') + '</p>'
       + '<div class="dr-cta">'
-      + (sheet.diff_id ? '<button type="button" class="mini-btn primary" data-flow-action="confirm-delivery" data-flow-diff="'
-        + esc(sheet.diff_id) + '">' + (sheet.test_command ? '继续测试并重跑实现审阅' : '仅重跑实现审阅（不改代码）') + '</button>' : '')
-      + devBtn(!sheet.diff_id)
+      + (resume ? '<button type="button" class="mini-btn primary" data-renew="' + renew + '" data-flow-action="confirm-delivery" data-sheet-id="' + esc(sheet.id) + '" data-flow-diff="'
+        + esc(sheet.diff_id) + '">' + retryLabel + '</button>' : '')
+      + devBtn(!resume)
       + (projectReady && !t.blocked ? '<button type="button" class="mini-btn" data-flow-dispatch="dev">继续开发</button>' : '')
       + waiveBtn + '</div></section>';
   }
@@ -820,7 +824,7 @@ async function drFlowAction(btn){
         drFlowNotes.delete(id);
       }
     } else if (action === 'confirm-delivery') {
-      await api('POST', base + '/confirm-delivery', { diffId: btn.dataset.flowDiff || '' });
+      await api('POST', base + '/confirm-delivery', { diffId: btn.dataset.flowDiff, deliveryId: btn.dataset.sheetId, renewBudget: btn.dataset.renew === 'true' });
     } else if (action === 'fix-test' || action === 'fix-review' || action === 'fix-ready') {
       const reviewItems = [...$('#drOverview').querySelectorAll('[data-flow-issue]:checked')].map(item => item.dataset.flowIssue);
       const noteEl = $('#drOverview').querySelector('#drReworkNote');

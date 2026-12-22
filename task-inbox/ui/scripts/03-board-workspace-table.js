@@ -906,7 +906,12 @@ async function updateTaskStatus(method, url, patch){
 //
 // 全量一次拿（include_archived=1），视图过滤全在前端做：轮询只发一条请求，
 // 切视图是纯本地操作，不用来回打服务端。只有这一个 URL，所以 since 逻辑不会串。
+// 请求序号保证后到的旧快照不会覆盖更新的看板状态；每次拿到状态（包括 unchanged）
+// 都让抽屉对齐一次，避免抽屉停在旧阶段而卡片已更新。
+let refreshSeq = 0;
+let refreshAppliedSeq = 0;
 async function refresh(opts){
+  const seq = ++refreshSeq;
   const since = opts && opts.poll ? store.revision : null;
   const qs = ['include_archived=1'];
   if (since) qs.push('since=' + encodeURIComponent(since));
@@ -914,26 +919,32 @@ async function refresh(opts){
   let next;
   try {
     next = await api('GET', url);
-    workspaceOffline = false;
+    if (seq === refreshSeq) workspaceOffline = false;
   } catch (err) {
-    workspaceOffline = true;
-    renderWorkspace();
+    if (seq === refreshSeq) {
+      workspaceOffline = true;
+      renderWorkspace();
+    }
     throw err;
   }
   if (next.unchanged) {
     // 库没变，但 build 信息可能变了（比如磁盘代码被改了）——顺手更新一下
     if (next.build) store.build = next.build;
-    renderWorkspace();
+    if (seq >= refreshAppliedSeq) renderWorkspace();
+    await drRefreshFlow();
     return false;
   }
+  if (seq < refreshAppliedSeq) return false;
+  refreshAppliedSeq = seq;
   store = next;
   syncFilters();
   syncFilterUI();
   // 有子项的卡要先把子项拉下来，卡片渲染是同步的、读的是 childrenCache。
   // 拉失败就当没子项（卡片少一行，比整块打不开强），所以 catch 在这里吞掉。
   await loadChildren().catch(() => {});
+  if (seq < refreshAppliedSeq) return false;
   render();
-  if (opts?.poll) await drRefreshFlow();
+  await drRefreshFlow();
   return true;
 }
 

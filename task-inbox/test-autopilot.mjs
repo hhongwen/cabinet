@@ -347,13 +347,51 @@ try {
   await call('POST', confirmable.route + '/dispatch', {});
   const blockedConfirm = await waitFor(confirmable, r => r.delivery?.state === 'blocked');
   assert.deepEqual(blockedConfirm.delivery.unattributed_paths, [sourceFile]);
-  await call('POST', confirmable.route + '/confirm-delivery', { diffId: blockedConfirm.delivery.diff_id });
+  assert.equal(blockedConfirm.delivery.recovery, 'attribute');
+  const approval = { diffId: blockedConfirm.delivery.diff_id, deliveryId: blockedConfirm.delivery.id };
+  await assert.rejects(call('POST', confirmable.route + '/confirm-delivery', { ...approval, deliveryId: 'stale' }), /版本已变化/);
+  await assert.rejects(call('POST', confirmable.route + '/confirm-delivery', { deliveryId: approval.deliveryId }), /版本已变化/);
+  await call('POST', confirmable.route + '/confirm-delivery', approval);
   const resumed = await waitFor(confirmable, r => r.delivery?.state === 'ready');
   assert.equal(resumed.delivery.test.exitCode, 0);
   assert.equal(resumed.delivery.review.verdict, 'pass');
   assert.equal(resumed.delivery.attribution_confirmed, true);
   await call('POST', confirmable.route + '/sign-off', { acknowledgedDeliveryId: resumed.delivery.id });
   assert.equal((await call('GET', confirmable.route)).task.status, 'done');
+
+  // Emulate a stopped service between recording a checked Diff and saving its delivery.
+  const interrupted = await fixture('interrupted-review');
+  await call('POST', interrupted.route + '/dispatch', {});
+  const beforeStop = await waitFor(interrupted, r => r.delivery?.state === 'ready');
+  rt.core.conn().run('DELETE FROM artifacts WHERE id=?', [beforeStop.delivery.id]);
+  const pending = (await call('GET', interrupted.route)).delivery;
+  assert.equal(pending.recovery, 'resume');
+  assert.equal(pending.diff_id, beforeStop.delivery.diff_id);
+  const card = (await call('GET', '/api/state')).tasks.find(t => t.id === interrupted.id);
+  assert.equal(card.delivery_state, 'blocked');
+  assert.equal(card.delivery_id, pending.id);
+  const prior = launches.length;
+  await call('POST', interrupted.route + '/confirm-delivery', {diffId:pending.diff_id, deliveryId:pending.id});
+  const recovered = await waitFor(interrupted, r => r.delivery?.state === 'ready');
+  assert.equal(recovered.delivery.max_rounds, 0);
+  assert.equal(recovered.delivery.attribution_confirmed, false);
+  assert.deepEqual(launches.slice(prior).map(l => l.session.role), ['review']);
+
+  // Existing budget receipts must require a new, explicit authorization.
+  const savedDelivery = rt.core.getArtifact(recovered.delivery.id);
+  const budgetMeta = {...savedDelivery.meta, state:'blocked', message:'超出审理时间预算'};
+  const budgetPath = 'artifacts/budget-' + interrupted.id + '.json';
+  fs.writeFileSync(path.join(rt.dataDir,budgetPath), JSON.stringify(budgetMeta));
+  const budget = rt.core.addArtifact({taskId:interrupted.id, sourceKind:'turn', sourceId:savedDelivery.source_id,
+    kind:'delivery',path:budgetPath,mediaType:'application/json',meta:budgetMeta});
+  const retry = {diffId:budgetMeta.diff_id,deliveryId:budget.id};
+  const retryRoute = interrupted.route + '/confirm-delivery';
+  await assert.rejects(call('POST',retryRoute,retry), /授权新一轮/);
+  const from = launches.length;
+  await call('POST',retryRoute,{...retry,renewBudget:true});
+  await waitFor(interrupted,r=>r.delivery?.state==='ready');
+  assert.deepEqual(launches.slice(from).map(l=>l.session.role), ['review']);
+  await assert.rejects(call('POST',retryRoute,{...retry,renewBudget:true}), /当前没有/);
 
   const visual = await fixture('visual-delivery', { text: '带实测截图', test: 'console.log("ok");' });
   await call('POST', visual.route + '/dispatch', {});

@@ -40,6 +40,7 @@ let drFlowAi = false;
 let drFlowModels = { dev: '', plan: '' };
 let drOverviewHtml = '';
 let drLoadSeq = 0;
+let drLoadFailed = false;
 
 function drSaveCurrentDraft(){
   const input = $('#drInput');
@@ -58,18 +59,44 @@ function drSaveCurrentDraft(){
   else drFlowNotes.delete(drTaskId);
 }
 
+function drLiveStateKey(live){
+  if (!live) return '';
+  return JSON.stringify([
+    live.stage || '', live.text || '', live.updated_at || '', live.started_at || '',
+    live.last_event_at || '', live.activity || '', live.activity_tone || '',
+    live.files || [], live.recent || []
+  ]);
+}
+
+// 卡片和抽屉的单任务视图共享同一组任务字段；任务字段变化时两边都要刷新。
+function drTaskSyncKey(t){
+  if (!t) return '';
+  return JSON.stringify([
+    t.status || '', t.runtime_state || '', t.archived_at || '', t.merged_into || '',
+    t.title || '', t.priority || '', t.dev_ready, t.dev_gaps || [], t.verify_blocked,
+    t.plan_review_id, t.delivery_id, t.pending_plan, t.verification_state || '', t.review_status || '',
+    t.open_decision_count || 0, t.delivery_state || '', t.delivery_turn_id || '',
+    t.delivery_summary_state || '', t.delivery_verified, t.delivery_issue_count || 0,
+    t.classify_state || '', t.agent_status || '', t.updated_at || ''
+  ]);
+}
+
 async function drRefreshFlow(){
-  if (!drTask || !drTaskId || drBusy) return;
-  const next = store.tasks.find(task => task.id === drTaskId);
+  if (!drTaskId || drBusy) return;
+  if (!drTask) {
+    // 首次打开抽屉就读不到任务时，后续轮询仍要继续重试恢复。
+    if (drLoadFailed) await drLoad();
+    return;
+  }
+  const next = (store.tasks || []).find(task => task.id === drTaskId);
   if (!next) return;
-  if (next.delivery_turn_id !== drTask.delivery_turn_id || next.status !== drTask.status
-    || next.delivery_summary_state !== drTask.delivery_summary_state
-    || next.classify_state !== drTask.classify_state || next.verification_state !== drTask.verification_state
-    || next.live_state?.stage !== drTask.live_state?.stage || next.agent_status !== drTask.agent_status) {
+  const liveChanged = drLiveStateKey(next.live_state) !== drLiveStateKey(drTask.live_state);
+  const sameStage = (next.live_state?.stage || '') === (drTask.live_state?.stage || '');
+  const fieldsChanged = drTaskSyncKey(next) !== drTaskSyncKey(drTask);
+  if (drLoadFailed || fieldsChanged || (liveChanged && !sameStage)) {
     await drLoad();
-  } else if (next.live_state?.updated_at !== drTask.live_state?.updated_at
-    || next.live_state?.text !== drTask.live_state?.text) {
-    drTask.live_state = next.live_state;
+  } else if (liveChanged) {
+    drTask.live_state = next.live_state || null;
     drRenderOverview(drTask);
   }
 }
@@ -112,6 +139,7 @@ function drOpen(id, { section, record, opener } = {}){
   drFlowNote = drFlowNotes.get(id) || '';
   drFlowAi = false;
   drFlowModels = { dev: '', plan: '' };
+  drLoadFailed = false;
   drTab = record ? 'action' : 'req';
   drTarget = record ? { section, record } : null;
   drFootMode = 'chat';
@@ -156,6 +184,7 @@ function drClose(){
   drSaveCurrentDraft();
   drTask = null;
   drTaskId = null;
+  drLoadFailed = false;
   drVerifyWatchId = null;
   drLinks = { asFrom: [], asTo: [] };
   drSessions = { sessions: [] };
@@ -223,6 +252,7 @@ async function drLoad(){
   try {
     const r = await taskP;
     if (stale()) return;
+    drLoadFailed = false;
     drMessages = r.messages || [];
     t = r.task || r;
     // 1B：查证结果单独挂在任务上，不混进 brief —— 手改的 brief 和仓库事实
@@ -243,6 +273,7 @@ async function drLoad(){
     }
   } catch (e) {
     if (stale()) return;
+    drLoadFailed = true;
     drTab = 'req';
     drSetOverview('<div class="dr-empty">读不到任务：' + esc(e.message) + '</div>');
     drSyncTabs();

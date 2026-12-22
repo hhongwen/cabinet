@@ -403,6 +403,8 @@ export function createCore(dataDir) {
       clarification_count: normalizeGaps(parseJson(r.dev_gaps, [])).length + Number(r.unresolved_questions || 0),
       review_status: r.review_status || '',
       open_decision_count: Number(r.open_decision_count || 0),
+      plan_review_id: r.plan_review_id || null,
+      delivery_id: r.delivery_id || null,
       delivery_state: r.delivery_state || '',
       delivery_turn_id: r.delivery_turn_id || null,
       delivery_summary_state: r.delivery_summary_state || '',
@@ -547,6 +549,9 @@ export function createCore(dataDir) {
               ORDER BY v.created_at DESC, v.rowid DESC LIMIT 1) AS unresolved_questions,
            (SELECT status FROM review_cases r WHERE r.task_id = t.id ORDER BY r.created_at DESC, r.rowid DESC LIMIT 1) AS review_status,
            (SELECT COUNT(*) FROM decisions d WHERE d.task_id = t.id AND t.status <> 'done' AND d.status IN ${OPEN_DECISION_SQL}) AS open_decision_count,
+           (SELECT a.id FROM artifacts a WHERE a.task_id = t.id AND a.kind = 'plan_review'
+             ORDER BY a.created_at DESC, a.rowid DESC LIMIT 1) AS plan_review_id,
+           delivery.id AS delivery_id,
            json_extract(delivery.meta, '$.state') AS delivery_state,
            delivery.source_id AS delivery_turn_id,
            delivery_turn.summary_state AS delivery_summary_state,

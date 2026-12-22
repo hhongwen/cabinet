@@ -1045,7 +1045,10 @@ export function createHandler(core, opts = {}) {
           dev_ready: devReady ?? undefined,
           include_merged: incMerged ?? undefined
         });
-        if (autopilot) for (const t of st.tasks) t.live_state = autopilot.liveState(t.id);
+        if (autopilot) for (const t of st.tasks) {
+          t.live_state = autopilot.liveState(t.id);
+          autopilot.syncDeliverySummary(t);
+        }
         const cfg = core.loadSettings();
         st.settings = { backend: cfg.backend, model: cfg.model, classify: cfg.classify };
         if (queue && queue.classifier?.backend) st.backend = { name: queue.classifier.backend.name };
@@ -1398,6 +1401,7 @@ export function createHandler(core, opts = {}) {
           const t = core.getTask(id);
           if (!t) return json(res, 404, { error: '任务不存在' });
           const cv = currentVerification(t);
+          autopilot?.syncDeliverySummary(t);
           return json(res, 200, {
             task: { ...t, live_state: autopilot?.liveState(id) || null },
             messages: core.listMessages(id),
