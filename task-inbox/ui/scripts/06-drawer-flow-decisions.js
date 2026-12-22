@@ -512,6 +512,19 @@ function drDeliveryNext(sheet, { t, signed, active, testFailed, reviewItems, fin
   return '';
 }
 
+function drDeliveryMilestones(sheet, signed){
+  const commit = sheet.matching_commit;
+  const git = commit ? '已匹配提交 ' + commit.slice(0,10)
+    : commit === '' ? '当前提交与交付版本不一致' : '提交待核对';
+  const uat = sheet.uat;
+  const recorded = uat ? 'UAT ' + (uat.result === 'passed' ? '通过' : '未通过')
+    + '（人工登记 · ' + uat.commit.slice(0,10) + '）' : 'UAT 未登记';
+  return '<div class="dr-delivery-steps"><span>开发完成</span><span>' + (signed ? '已签字' : '待验收')
+    + '</span><span>' + esc(git) + '</span><span>' + esc(recorded) + '</span>'
+    + (signed && commit ? '<button type="button" class="mini-btn" data-uat-commit="' + esc(commit) + '">登记 UAT</button>' : '')
+    + '</div>' + (uat ? '<p class="hint">' + esc(uat.note) + '</p>' : '');
+}
+
 function drSupplement(sheet){
   if (sheet.version_stale) return '<p role="alert">交付版本已变化，请重新核对代码并送审。</p>';
   if (!sheet.diff_id) return '';
@@ -655,6 +668,7 @@ function drFlowDelivery(t){
     + '<div class="dr-delivery-head"><h3>' + (signed ? '交付已签字' : '交付批阅单') + '</h3>'
     + (stateLabel ? '<span class="dr-outcome-state ' + stateTone + '">' + esc(stateLabel) + '</span>' : '')
     + '</div>'
+    + (signed || ['ready','changes_requested'].includes(sheet.state) ? drDeliveryMilestones(sheet,signed) : '')
     + drDeliveryNext(sheet, { t, signed, active, testFailed,
       reviewItems: review?.items || [], findingsHtml: findings, canResolveFindings, readyNote })
     + (active && ['ready','changes_requested'].includes(sheet.state) ? drSupplement(sheet) : '')

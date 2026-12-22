@@ -354,7 +354,18 @@ $('#drOverview').addEventListener('input', e => {
 $('#drawer').addEventListener('click', async e => {
   const btn = e.target.closest('button');
   if (!btn || !drTask) return;
-  if (btn.dataset.reviewSettings) {
+  if (btn.dataset.uatCommit) {
+    const id = drTaskId;
+    const sheet = drTask.delivery;
+    const form = await askFields({title:'登记 UAT 结果',hint:'手动记录验收环境验证结果，关联提交 '+btn.dataset.uatCommit.slice(0,10),
+      fields:[{name:'result',type:'select',label:'验证结论',required:true,options:[{id:'passed',label:'通过'},{id:'failed',label:'未通过'}]},
+        {name:'note',type:'textarea',label:'环境及验证记录',required:true}]});
+    if (!form || id !== drTaskId) return;
+    try {
+      await api('POST','/api/tasks/'+encodeURIComponent(id)+'/uat',{...form,commit:btn.dataset.uatCommit,deliveryId:sheet.id});
+      await drLoad();
+    } catch(err) { toast(err.message); }
+  } else if (btn.dataset.reviewSettings) {
     await openSettings();
     if (!$('#cfg').open) return;
     showCfgTab($('#cfg-tab-roles'));

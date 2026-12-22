@@ -11,7 +11,7 @@ import {
   buildMaterialPreview, parseReviewResult, REVIEW_OUTPUT, REVIEW_SCHEMA, ROLE_PROMPTS
 } from './collaboration.mjs';
 import { matchesDiffVersion, readWorkspaceVersion, runProjectTest } from './project-tests.mjs';
-import { gitWorktreeStatus } from './workspace-version.mjs';
+import { matchingCommit, gitWorktreeStatus } from './workspace-version.mjs';
 import { deliveryChecklist, signOffDelivery, startReview } from './review.mjs';
 import { skillText } from './skills.mjs';
 import { authorizationSnapshot, requirementHash } from './verification.mjs';
@@ -1636,6 +1636,8 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     return { ...latest, recovery: deliveryRecovery(latest, diffArt),
       summary: turn?.summary || excerpt(turn?.result_text, 2400),
       guide: extractDeliveryGuide(rawReport),
+      matching_commit: matchingCommit(diffArt),
+      uat: review?.usage?.uat?.filter(entry=>entry.deliveryId === latest.id).at(-1) || null,
       git_status: workspace ? gitWorktreeStatus(workspace) : null,
       screenshots: shotArtifacts.map(a => ({
         id: a.id,
@@ -1675,6 +1677,26 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     });
     setLive(id, 'developing', '正在交回原开发会话修复');
     return { queued: true, done };
+  }
+
+  function recordUat(id, {deliveryId,commit,result,note} = {}) {
+    const task=core.getTask(id);
+    const sheet=latestDelivery(id,task);
+    const review=core.getReviewCase(sheet?.review_id);
+    if (task.status !== 'done' || task.archived_at || task.merged_into || !sheet || sheet.id !== deliveryId
+        || review?.status !== 'closed' || review.decision !== 'approved') {
+      throw new Error('请先验收当前交付单');
+    }
+    if (!commit || matchingCommit(core.getArtifact(sheet.diff_id)) !== commit) {
+      throw new Error('当前提交与验收版本不一致，请刷新核对');
+    }
+    if (!['passed','failed'].includes(result) || typeof note !== 'string' || !note.trim()) {
+      throw new Error('请选择 UAT 结果并填写验证记录');
+    }
+    const entry={deliveryId,commit,result,note:note.trim().slice(0,1000),at:new Date().toISOString()};
+    const usage=review.usage || {};
+    core.updateReviewCase(review.id,{usage:{...usage,uat:[...(usage.uat || []),entry]}});
+    return entry;
   }
 
   function signOff(id, acknowledgedDeliveryId, note) {
@@ -1766,7 +1788,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     return Object.fromEntries(plans.map(s => [s.id, reviewOptions(task, project, s)]));
   }
 
-  return { dispatch, blindPlan, planReviewOptions, reviewPlan, rework, confirmDelivery, signOff, stop, stopChain, close, turnFinished, agentProgress,
+  return { recordUat, dispatch, blindPlan, planReviewOptions, reviewPlan, rework, confirmDelivery, signOff, stop, stopChain, close, turnFinished, agentProgress,
     delivery, syncDeliverySummary, planReview, planSynthesis, liveState: id => live.get(id) || null, busy: id => jobs.has(id),
     get revision() { return revision; } };
 }

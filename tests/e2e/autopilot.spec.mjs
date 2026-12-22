@@ -549,6 +549,7 @@ test('验收缺口会阻止签字，可独立绑定证据、记录豁免并保�
   await sign.click();
   await expect(ov).toContainText('交付已签字');
   await expect(ov.locator('.dr-ac-summary')).toHaveText('已绑定证据 1 · 人工确认 2 · 已豁免 1');
+  await expect(ov).toContainText('UAT 未登记');
   const {delivery} = await (await request.get(route)).json();
   expect(delivery.acceptance.map(i=>i.status)).toEqual(['verified','manual','waived','manual']);
 });

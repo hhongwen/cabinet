@@ -286,3 +286,13 @@ export function commandMentionsPath(commands, relPath, dir, root) {
   }
   return false;
 }
+
+// Dirty files alone do not tell us whether the reviewed tree was committed.
+// Deliberately require an exact tree match, not just a new HEAD.
+export function matchingCommit(diff) {
+  if (!diff?.meta?.after_worktree || !diff.meta.workspace) return null;
+  try {
+    const [head,tree] = git(diff.meta.workspace,['rev-parse','HEAD','HEAD^{tree}']).toString().trim().split('\n');
+    return tree === diff.meta.after_worktree ? head : '';
+  } catch { return null; }
+}

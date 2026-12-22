@@ -729,7 +729,7 @@ export async function handleCollaborationRoutes(req, res, p, url, {
       }
 
       {
-        const flow = p.match(/^\/api\/tasks\/([^/]+)\/(dispatch|review-plan|blind-plan|rework|confirm-delivery|sign-off|stop|delivery)$/);
+        const flow = p.match(/^\/api\/tasks\/([^/]+)\/(dispatch|review-plan|blind-plan|rework|confirm-delivery|sign-off|uat|stop|delivery)$/);
         if (flow) {
           const id = decodeURIComponent(flow[1]);
           const action = flow[2];
@@ -742,6 +742,7 @@ export async function handleCollaborationRoutes(req, res, p, url, {
           if (action === 'delivery' || req.method !== 'POST') return json(res, 405, { error: '方法不支持' });
           if (action === 'stop') { autopilot.stop(id); return json(res, 200, { stopped: true }); }
           const b = await readBody(req);
+          if (action === 'uat') return json(res, 200, autopilot.recordUat(id,b));
           if (action === 'sign-off') return json(res, 200, autopilot.signOff(id, b?.acknowledgedDeliveryId, b?.note));
           if (action === 'review-plan') {
             try {

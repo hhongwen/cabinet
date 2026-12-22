@@ -2280,6 +2280,8 @@ body.solo #collapseBtn{display:none}
 .dr-ac-summary,.dr-ac-main small{color:var(--text-2);font-size:12px}
 .dr-ac-row .dr-cta{margin-top:0;flex-wrap:wrap}
 
+.dr-delivery-steps{display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px;font-size:12px;color:var(--text-2)}
+.dr-delivery-steps span{padding:3px 0}
 [data-gap-warning]{font-size:12px;color:var(--orange-cta);margin:4px 0}
 </style>
 </head>
@@ -7926,6 +7928,19 @@ function drDeliveryNext(sheet, { t, signed, active, testFailed, reviewItems, fin
   return '';
 }
 
+function drDeliveryMilestones(sheet, signed){
+  const commit = sheet.matching_commit;
+  const git = commit ? '已匹配提交 ' + commit.slice(0,10)
+    : commit === '' ? '当前提交与交付版本不一致' : '提交待核对';
+  const uat = sheet.uat;
+  const recorded = uat ? 'UAT ' + (uat.result === 'passed' ? '通过' : '未通过')
+    + '（人工登记 · ' + uat.commit.slice(0,10) + '）' : 'UAT 未登记';
+  return '<div class="dr-delivery-steps"><span>开发完成</span><span>' + (signed ? '已签字' : '待验收')
+    + '</span><span>' + esc(git) + '</span><span>' + esc(recorded) + '</span>'
+    + (signed && commit ? '<button type="button" class="mini-btn" data-uat-commit="' + esc(commit) + '">登记 UAT</button>' : '')
+    + '</div>' + (uat ? '<p class="hint">' + esc(uat.note) + '</p>' : '');
+}
+
 function drSupplement(sheet){
   if (sheet.version_stale) return '<p role="alert">交付版本已变化，请重新核对代码并送审。</p>';
   if (!sheet.diff_id) return '';
@@ -8069,6 +8084,7 @@ function drFlowDelivery(t){
     + '<div class="dr-delivery-head"><h3>' + (signed ? '交付已签字' : '交付批阅单') + '</h3>'
     + (stateLabel ? '<span class="dr-outcome-state ' + stateTone + '">' + esc(stateLabel) + '</span>' : '')
     + '</div>'
+    + (signed || ['ready','changes_requested'].includes(sheet.state) ? drDeliveryMilestones(sheet,signed) : '')
     + drDeliveryNext(sheet, { t, signed, active, testFailed,
       reviewItems: review?.items || [], findingsHtml: findings, canResolveFindings, readyNote })
     + (active && ['ready','changes_requested'].includes(sheet.state) ? drSupplement(sheet) : '')
@@ -11314,7 +11330,18 @@ $('#drOverview').addEventListener('input', e => {
 $('#drawer').addEventListener('click', async e => {
   const btn = e.target.closest('button');
   if (!btn || !drTask) return;
-  if (btn.dataset.reviewSettings) {
+  if (btn.dataset.uatCommit) {
+    const id = drTaskId;
+    const sheet = drTask.delivery;
+    const form = await askFields({title:'登记 UAT 结果',hint:'手动记录验收环境验证结果，关联提交 '+btn.dataset.uatCommit.slice(0,10),
+      fields:[{name:'result',type:'select',label:'验证结论',required:true,options:[{id:'passed',label:'通过'},{id:'failed',label:'未通过'}]},
+        {name:'note',type:'textarea',label:'环境及验证记录',required:true}]});
+    if (!form || id !== drTaskId) return;
+    try {
+      await api('POST','/api/tasks/'+encodeURIComponent(id)+'/uat',{...form,commit:btn.dataset.uatCommit,deliveryId:sheet.id});
+      await drLoad();
+    } catch(err) { toast(err.message); }
+  } else if (btn.dataset.reviewSettings) {
     await openSettings();
     if (!$('#cfg').open) return;
     showCfgTab($('#cfg-tab-roles'));

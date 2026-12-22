@@ -303,6 +303,18 @@ try {
   await call('POST', passing.route + '/sign-off', { acknowledgedDeliveryId: ready.delivery.id });
   assert.equal((await call('GET', passing.route)).task.status, 'done');
 
+  const uat = {deliveryId:verified.id,result:'passed',note:'隔离测试环境确认通过'};
+  assert.ok(!(await call('GET',passing.route)).delivery.matching_commit);
+  await assert.rejects(call('POST',passing.route+'/uat',{...uat,commit:'wrong'}),/不一致/);
+  const commitGit=(...args)=>execFileSync('git',['-C',passing.cwd,...args]).toString().trim();
+  commitGit('add','-A');
+  commitGit('-c','user.name=Test','-c','user.email=test@example.invalid','commit','-qm','accepted changes');
+  uat.commit=commitGit('rev-parse','HEAD');
+  assert.equal((await call('GET',passing.route)).delivery.matching_commit,uat.commit);
+  await assert.rejects(call('POST',passing.route+'/uat',{...uat,note:''}),/验证记录/);
+  await call('POST',passing.route+'/uat',uat);
+  assert.equal((await call('GET',passing.route)).delivery.uat.result,'passed');
+
   // 这一组保留人工 rework 的原始覆盖：显式关闭自动互搏。
   await call('POST', '/api/settings', { auto_rework_rounds: 0 });
   const failing = await fixture('test-failed', { test: `import fs from 'node:fs';
