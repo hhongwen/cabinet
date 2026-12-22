@@ -639,6 +639,11 @@ try {
     assert.equal(cards('delivery_sign_off').length, 1);
     assert.match(click(signCard, 'evt_sign_member', { author: 'ou_staff' }).toast.content, /仅限管理员\/主人/);
     assert.equal(core.getTask(planned.id).status, 'doing');
+    assert.match(click(signCard, 'evt_sign_pending').toast.content, /逐项验收/);
+    assert.equal(core.getTask(planned.id).status, 'doing');
+    core.updateReviewCase(review.id, { usage:{autopilot:true}, acceptanceChecks:{
+      a1:{mode:'manual',diff_id:diff.id,diff_sha256:diff.sha256,context_version:ctx.version}
+    } });
     const signed = click(signCard, 'evt_sign');
     assert.equal(signed.toast.type, 'success', signed.toast.content);
     assert.equal(core.getTask(planned.id).status, 'done');

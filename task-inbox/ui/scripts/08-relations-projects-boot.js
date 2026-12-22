@@ -339,6 +339,7 @@ $('#drOverview').addEventListener('change', e => {
 });
 $('#drOverview').addEventListener('input', e => {
   const input = e.target;
+  if (input.id === 'drReworkNote') drCheckAcceptanceNote(input);
   if (input.id === 'drFlowNote') {
     drFlowNote = input.value;
     if (drTaskId) {
@@ -396,6 +397,7 @@ $('#drawer').addEventListener('click', async e => {
         .filter(text => !existing.includes('验收不符合：' + text))
         .map(text => '验收不符合：' + text + ' — 请补齐实现或验证证据');
       if (lines.length) noteEl.value = existing ? existing + '\n' + lines.join('\n') : lines.join('\n');
+      drCheckAcceptanceNote(noteEl);
       noteEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       noteEl.focus();
       toast('已带入 ' + unchecked.length + ' 条未勾选验收项，确认说明后点「退回开发修复」');
@@ -409,18 +411,45 @@ $('#drawer').addEventListener('click', async e => {
       if (!cur.includes('验收不符合：' + itemText)) {
         noteEl.value = cur ? cur + '\n' + line : line;
       }
+      drCheckAcceptanceNote(noteEl);
       noteEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
       noteEl.focus();
       try { noteEl.setSelectionRange(noteEl.value.length, noteEl.value.length); } catch {}
       toast('已带入不符合项，补充具体现象后点「退回开发修复」');
     }
+  } else if (btn.dataset.bindProof || btn.dataset.waiveItem) {
+    const sheet = drTask.delivery;
+    const itemId = btn.dataset.bindProof || btn.dataset.waiveItem;
+    const waive = !!btn.dataset.waiveItem;
+    const item = sheet?.acceptance?.find(i => i.id === itemId);
+    if (!item || !sheet.review_id) return;
+    if (!waive && !sheet.proof_options?.length) {
+      toast('没有可绑定的本版证据，请先运行项目测试或登记测试结果');
+      return;
+    }
+    const form = await askFields({
+      title: waive ? '记录验收豁免' : '绑定本版证据',
+      hint: item.text + (waive ? '。豁免将保留原因，不计入已验证。' : '。请确认所选证据确实覆盖这一项。'),
+      fields: [
+        ...(!waive ? [{name:'artifactId',type:'select',label:'测试记录或截图',options:sheet.proof_options,required:true}] : []),
+        {name:'note',type:'textarea',label:waive?'豁免原因':'验证说明（可选）',required:waive}
+      ], okText:waive?'确认豁免':'绑定证据'
+    });
+    if (!form || drTask?.delivery?.id !== sheet.id) return;
+    try {
+      await api('POST','/api/reviews/'+encodeURIComponent(sheet.review_id)+'/acceptance',{
+        ...form,itemId,deliveryId:sheet.id,mode:waive?'waived':'evidence'
+      });
+      await drLoad();
+      await syncAfterDecision();
+    } catch(err) { toast(err.message); }
   } else if (btn.dataset.acceptanceMode) {
     const artifactId = btn.closest('li')?.querySelector('[data-acceptance-evidence]')?.value;
     if (btn.dataset.acceptanceMode === 'evidence' && !artifactId) { toast('请先选择证据'); return; }
     btn.disabled = true;
     try {
       await api('POST', '/api/reviews/' + encodeURIComponent(btn.dataset.reviewId) + '/acceptance', {
-        itemId: btn.dataset.acceptanceItem, mode: btn.dataset.acceptanceMode, artifactId
+        deliveryId:drTask.delivery?.id, itemId: btn.dataset.acceptanceItem, mode: btn.dataset.acceptanceMode, artifactId
       });
       await drLoad();
       await syncAfterDecision();

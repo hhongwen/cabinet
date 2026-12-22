@@ -3,6 +3,7 @@
 // 确定性规则先拦截：授权、版本、证据、验收、预算、任务状态。
 // 规则不通过时只创建待决策/阻塞案例，不调用 LLM、不自动推进、不扩大范围。
 
+import { acceptanceReport, latestProof, satisfied } from './acceptance-report.mjs';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { requirementHash } from './verification.mjs';
@@ -22,7 +23,7 @@ function isCurrentDiff(artifact, context, reqHash) {
 }
 
 export function evaluateReview({ task, policy, context, artifacts = [], rounds = 0, now = Date.now(),
-  requirementHash: reqHash = '', currentWorkspace, project, acceptanceChecks = {}, delivery = false } = {}) {
+  requirementHash: reqHash = '', currentWorkspace, project, acceptanceChecks = {}, delivery = false, acceptanceNote = '' } = {}) {
   const checks = [];
   const active = task && !task.archived_at && !task.merged_into;
   checks.push(check('task', active, active ? '' : '任务已归档或被合并'));
@@ -46,17 +47,20 @@ export function evaluateReview({ task, policy, context, artifacts = [], rounds =
   const ctxAt = context ? Date.parse(context.created_at) : 0;
   const currentArtifacts = (artifacts || []).filter((a) =>
     !ctxAt || (Date.parse(a.created_at) >= ctxAt));
+  const diffs = currentArtifacts.filter(a => isCurrentDiff(a, context, reqHash));
+  const latestDiff = diffs[0] || null;
   const acceptanceEvidence = [];
+  const report = delivery ? acceptanceReport({items:policy?.acceptance_items || [], checks:acceptanceChecks,
+    artifacts:currentArtifacts, diff:latestDiff, contextVersion:context?.version, note:acceptanceNote}) : [];
   for (const item of policy?.acceptance_items || []) {
     const confirmation = acceptanceChecks[item.id];
     const evidence = confirmation?.mode === 'evidence' && currentArtifacts.find(a =>
       a.id === confirmation.artifact_id && a.sha256 === confirmation.artifact_sha256 && a.check_state === 'checked');
     if (evidence) acceptanceEvidence.push(evidence.id);
-    const covered = confirmation?.mode === 'manual' || !!evidence;
-    checks.push(check('acceptance:' + item.id, covered, covered ? '' : '待验收：' + item.text));
+    const row = report.find(r=>r.id===item.id);
+    const covered = row ? satisfied(row.status) : confirmation?.mode === 'manual' || !!evidence;
+    checks.push(check('acceptance:' + item.id, covered, covered ? '' : '待验收：' + item.id + ' ' + item.text + (row?.reason ? '（' + row.reason + '）' : '')));
   }
-  const diffs = currentArtifacts.filter(a => isCurrentDiff(a, context, reqHash));
-  const latestDiff = diffs[0] || null; // listArtifacts 按时间倒序
   const requireCabinetTest = policy?.require_cabinet_test === true;
   const command = project?.test_command || '';
   const recordedTests = currentArtifacts.filter(a =>
@@ -127,7 +131,7 @@ function reviewInputs(core, task, context = core.getTaskContext(task.id)) {
   return { task, context, artifacts, currentWorkspace, project, requirementHash: reqHash };
 }
 
-function inspectApproval(core, inputs, review, policy) {
+function inspectApproval(core, inputs, review, policy, acceptanceNote = '', signedDelivery = false) {
   const hash = inputs.requirementHash;
   let conflict = '';
   if ((inputs.context?.version || 0) !== review.context_version) conflict = '共识版本已变化';
@@ -142,7 +146,7 @@ function inspectApproval(core, inputs, review, policy) {
   const evaluation = evaluateReview({
     ...inputs, artifacts, policy, acceptanceChecks: review.acceptance_checks,
     rounds: Math.max(0, Number(review.rounds || 1) - 1),
-    delivery: !!review.usage?.autopilot
+    delivery: signedDelivery || !!review.usage?.autopilot, acceptanceNote
   });
   if ((review.evidence_ids || []).some(id => !artifacts.some(a => a.id === id && a.check_state === 'checked'))) {
     evaluation.checks.push(check('evidence:record', false, '审理引用的证据已不存在或未核验'));
@@ -174,7 +178,40 @@ function readAcceptanceEvidence(core, review, artifactId, context) {
   return artifact;
 }
 
-export function setReviewAcceptance(core, id, { itemId, artifactId, mode, note = '' } = {}) {
+// The delivery card and approval gate use identical per-item rules. An artifact
+// offered here is eligible for human selection, not automatic proof of every item.
+export function deliveryChecklist(core, task, review, items, diff) {
+  if (!review || !diff) return { acceptance:items, proof_options:[] };
+  const context = core.getTaskContext(task.id);
+  const checks = review.acceptance_checks || {};
+  const signed = review.status === 'closed';
+  const artifacts = core.listArtifacts(task.id, {limit:200}).filter(a =>
+    (a.kind === 'screenshot' && a.source_id === diff.source_id) ||
+    (['test','log'].includes(a.kind) && a.meta?.diff_id === diff.id));
+  const selected = new Set(Object.values(checks).map(c=>c.artifact_id).filter(Boolean));
+  const intact = artifacts.filter(a=>{
+    if (!selected.has(a.id)) return true;
+    try { readAcceptanceEvidence(core,review,a.id,context); return true; }
+    catch { return false; }
+  });
+  let current = signed || (task.delivery_id && context?.version === review.context_version
+    && core.listArtifacts(task.id,{kind:'diff',limit:1})[0]?.id === diff.id);
+  if (current && !signed && diff.meta?.workspace) {
+    try { current = matchesDiffVersion(readWorkspaceVersion(diff.meta.workspace),diff); }
+    catch { current = false; }
+  }
+  const acceptance = acceptanceReport({items,checks,artifacts:intact,diff:current ? diff : null,
+    contextVersion:review.context_version, note:signed ? review.reason : ''});
+  const proof_options = !current || signed ? [] : intact.filter(a =>
+    latestProof(a,artifacts) && a.check_state === 'checked' && (a.kind === 'screenshot' ||
+      (a.meta.diff_sha256 === diff.sha256 && String(a.meta.exitCode) === '0'
+      && (!a.meta.execution || a.meta.execution.status === 'finished'))))
+    .map(a=>({id:a.id, label:a.kind === 'screenshot' ? '截图 · ' + a.meta.name :
+      (a.meta.test_origin === 'cabinet' ? '项目测试' : '登记测试') + ' · ' + String(a.meta.command || '未记录命令').slice(0,80) + ' · ' + a.created_at}));
+  return {acceptance, proof_options, version_stale:!current};
+}
+
+export function setReviewAcceptance(core, id, { itemId, artifactId, mode, deliveryId, note = '' } = {}) {
   const review = core.getReviewCase(id);
   if (!review || !['waiting_decision', 'blocked'].includes(review.status)) throw new Error('当前审理不能更新验收项');
   const policy = core.listReviewPolicies(review.task_id).find(p => p.id === review.policy_id);
@@ -188,13 +225,32 @@ export function setReviewAcceptance(core, id, { itemId, artifactId, mode, note =
     || (inputs.requirementHash && review.requirement_hash !== inputs.requirementHash)) {
     throw new Error('审理依据已变化，请重新审理');
   }
+  const delivery = !!review.usage?.autopilot;
+  const diff = inputs.artifacts.find(a=>a.kind==='diff');
+  if (delivery) {
+    const sheet = inputs.artifacts.find(a=>a.kind==='delivery');
+    if (!sheet || !deliveryId || deliveryId !== task.delivery_id || sheet.id !== deliveryId ||
+        sheet.meta.review_id !== id || sheet.meta.diff_id !== diff?.id ||
+        !['ready','changes_requested'].includes(sheet.meta.state)) throw new Error('交付单已变化，请重新核对');
+    if (!diff || !isCurrentDiff(diff,inputs.context,inputs.requirementHash) ||
+        !inputs.currentWorkspace || !matchesDiffVersion(inputs.currentWorkspace,diff)) {
+      throw new Error('当前改动已变化，请重新送审');
+    }
+  }
   const coverage = { ...review.acceptance_checks };
   if (mode === 'clear') delete coverage[itemId];
-  else if (mode === 'manual' || mode === 'evidence') {
+  else if (mode === 'manual' || mode === 'evidence' || (delivery && mode === 'waived')) {
+    if (mode === 'waived' && !String(note || '').trim()) throw new Error('请填写豁免原因');
     const evidence = mode === 'evidence' ? readAcceptanceEvidence(core, review, artifactId, inputs.context) : null;
-    coverage[itemId] = { mode, note: String(note || '').slice(0, 1000), confirmed_at: new Date().toISOString(),
+    coverage[itemId] = { mode, note: String(note || '').trim().slice(0, 1000),
+      ...(delivery ? {diff_id:diff.id,diff_sha256:diff.sha256,context_version:review.context_version} : {}), confirmed_at: new Date().toISOString(),
       ...(evidence ? { artifact_id: evidence.id, artifact_sha256: evidence.sha256 } : {}) };
   } else throw new Error('请选择验收方式');
+  if (delivery && mode !== 'clear') {
+    const [row] = acceptanceReport({items:[{id:itemId}], checks:coverage, artifacts:inputs.artifacts,
+      diff, contextVersion:review.context_version});
+    if (!satisfied(row.status)) throw new Error(row.reason || '无法核验该证据');
+  }
   const updated = core.updateReviewCase(id, { acceptanceChecks: coverage });
   if (mode !== 'clear' && policy.auto_close && !review.usage?.autopilot && inspectApproval(core, inputs, updated, policy).ok) {
     return decideReview(core, id, { decision: 'approve', note: '逐项验收与审理规则已通过' });
@@ -243,7 +299,7 @@ export function startReview(core, taskId, opts = {}) {
     const checks = Object.fromEntries(evaluation.checks.map(c => [c.name, c]));
     if (reusable) {
       const review = core.updateReviewCase(latest.id, {
-        status, checks, evidenceIds: evaluation.evidenceIds, acceptanceChecks: {}, reason
+        status, checks, evidenceIds: evaluation.evidenceIds, reason
       });
       return { review, evaluation, policy, context };
     }
@@ -266,12 +322,7 @@ export function signOffDelivery(core, id, note = '已确认交付单及验收标
   return core.conn().tx(() => {
     const review = core.getReviewCase(id);
     if (!review || review.status !== 'waiting_decision') throw new Error('当前交付单无法签字');
-    const policy = core.listReviewPolicies(review.task_id).find(p => p.id === review.policy_id);
-    const coverage = { ...review.acceptance_checks };
-    for (const { id: item } of policy?.acceptance_items || []) {
-      coverage[item] ??= { mode: 'manual', confirmed_at: new Date().toISOString() };
-    }
-    core.updateReviewCase(id, { acceptanceChecks: coverage });
+    // A signature never fabricates item confirmations. Recheck the saved choices inside this transaction.
     return decideReview(core, id, { decision: 'approve', note, signedDelivery: true });
   });
 }
@@ -304,10 +355,11 @@ export function decideReview(core, id, { decision, note = '', signedDelivery = f
   }
   let approval;
   if (decision === 'approve') {
+    if (signedDelivery && !policy?.acceptance_items?.length) throw new Error('缺少验收项，请重新生成交付单');
     if (review.usage?.autopilot && !signedDelivery) throw new Error('请在交付批阅单确认验收');
     // 人工确认也不能把「点按钮的时刻」当成结案依据：重新算当前需求版本，
     // 再用当前证据跑一遍确定性规则。旧证据、失败日志或撤权都不能结案。
-    approval = inspectApproval(core, reviewInputs(core, task, ctx), review, policy);
+    approval = inspectApproval(core, reviewInputs(core, task, ctx), review, policy, note, signedDelivery);
     if (approval.conflict) {
       core.updateReviewCase(id, {
         status: 'superseded', decision: 'superseded', reason: approval.conflict

@@ -191,6 +191,14 @@ async function call(method, target, body) {
   return result;
 }
 
+async function confirmItems(sheet, mode='manual', fields={}) {
+  for (const item of sheet.acceptance) {
+    await call('POST','/api/reviews/'+sheet.review_id+'/acceptance',{
+      itemId:item.id,deliveryId:sheet.id,mode,...fields
+    });
+  }
+}
+
 async function fixture(name, { test, verify = false, ...task } = {}) {
   const cwd = path.join(root, name);
   fs.mkdirSync(cwd);
@@ -276,6 +284,22 @@ try {
   assert.equal(missingIdSign.status, 400);
   assert.match((await missingIdSign.json()).error, /绑定.*交付单版本/);
   assert.equal((await call('GET', passing.route)).task.status, 'doing');
+  const sign = {acknowledgedDeliveryId: ready.delivery.id};
+  assert.equal(ready.delivery.acceptance[0].status, 'pending');
+  await assert.rejects(call('POST',passing.route+'/sign-off',sign), /待验收/);
+  assert.deepEqual(rt.core.getReviewCase(ready.delivery.review_id).acceptance_checks,{});
+  await assert.rejects(confirmItems(ready.delivery,'waived',{note:'   '}),/豁免原因/);
+  await assert.rejects(confirmItems(ready.delivery,'manual',{deliveryId:'old'}),/交付单已变化/);
+  await confirmItems(ready.delivery,'evidence',{artifactId:ready.delivery.test_id});
+  const verified = (await call('GET',passing.route)).delivery;
+  assert.equal(verified.acceptance[0].status,'verified');
+  await assert.rejects(call('POST',passing.route+'/sign-off',{...sign,note:'验收不符合：日期筛选'}),/不符合/);
+  await assert.rejects(call('POST',passing.route+'/sign-off',{...sign,note:'a1 未重跑旧回归'}),/缺口/);
+  const proofPath=rt.core.artifactPath(verified.test_id);
+  const originalProof=fs.readFileSync(proofPath);
+  fs.appendFileSync(proofPath,'tampered');
+  await assert.rejects(call('POST',passing.route+'/sign-off',sign), /未通过/);
+  fs.writeFileSync(proofPath,originalProof);
   await call('POST', passing.route + '/sign-off', { acknowledgedDeliveryId: ready.delivery.id });
   assert.equal((await call('GET', passing.route)).task.status, 'done');
 
@@ -321,6 +345,8 @@ try {
   fs.appendFileSync(reviewedFile, 'changed after review\n');
   assert.equal((await ack(advisory, awaitingSign.delivery.id)).status, 400);
   fs.writeFileSync(reviewedFile, reviewedContents);
+  await confirmItems(awaitingSign.delivery,'waived',{note:'仅文案建议，已接受风险'});
+  assert.equal((await call('GET',advisory.route)).delivery.acceptance[0].status,'waived');
   const approved = await call('POST', advisory.route + '/sign-off', { acknowledgedDeliveryId: awaitingSign.delivery.id });
   assert.equal(approved.decision, 'approved');
   assert.match(approved.reason, /已知悉审阅意见/);
@@ -356,6 +382,7 @@ try {
   assert.equal(resumed.delivery.test.exitCode, 0);
   assert.equal(resumed.delivery.review.verdict, 'pass');
   assert.equal(resumed.delivery.attribution_confirmed, true);
+  await confirmItems(resumed.delivery);
   await call('POST', confirmable.route + '/sign-off', { acknowledgedDeliveryId: resumed.delivery.id });
   assert.equal((await call('GET', confirmable.route)).task.status, 'done');
 
@@ -393,6 +420,19 @@ try {
   assert.deepEqual(launches.slice(from).map(l=>l.session.role), ['review']);
   await assert.rejects(call('POST',retryRoute,{...retry,renewBudget:true}), /当前没有/);
 
+  const supplement = await fixture('supplement-evidence',{test:'console.log("ok")'});
+  await call('POST',supplement.route+'/dispatch',{});
+  const initial=(await waitFor(supplement,r=>r.delivery?.state==='ready')).delivery;
+  await confirmItems(initial);
+  const count=launches.length;
+  await call('POST',supplement.route+'/confirm-delivery',{deliveryId:initial.id,diffId:initial.diff_id,supplement:true});
+  const again=(await waitFor(supplement,r=>r.delivery?.state==='ready' && r.delivery.id!==initial.id)).delivery;
+  assert.equal(again.diff_id,initial.diff_id);
+  assert.notEqual(again.test_id,initial.test_id);
+  assert.equal(again.acceptance[0].status,'manual');
+  assert.deepEqual(launches.slice(count).map(l=>l.session.role),['review']);
+  await assert.rejects(confirmItems(initial),/交付单已变化/);
+
   const visual = await fixture('visual-delivery', { text: '带实测截图', test: 'console.log("ok");' });
   await call('POST', visual.route + '/dispatch', {});
   const visualReady = await waitFor(visual, r => r.delivery?.state === 'ready');
@@ -403,6 +443,8 @@ try {
   assert.deepEqual(visualReady.delivery.guide.urls, ['http://127.0.0.1:8069/web']);
   assert.ok(visualReady.delivery.guide.verify_notes.some(x => x.includes('22 项测试通过')));
   assert.ok(visualReady.delivery.guide.risks.some(x => x.includes('尚未部署生产环境')));
+  await confirmItems(visualReady.delivery,'evidence',{artifactId:visualReady.delivery.screenshots[0].id});
+  assert.equal((await call('GET',visual.route)).delivery.acceptance[0].proof_source,'截图');
   const shotResp = await fetch(rt.url + visualReady.delivery.screenshots[0].url);
   assert.equal(shotResp.status, 200);
   assert.equal(shotResp.headers.get('content-type'), 'image/png');
@@ -423,6 +465,7 @@ try {
   assert.deepEqual(order.slice(offset), ['classify', 'verify', 'dev', 'review']);
   assert.equal(fastReady.verification.user_decision, 'proceed');
   assert.equal(fastReady.delivery.test_id, null);
+  await confirmItems(fastReady.delivery);
   await call('POST', fast.route + '/sign-off', { acknowledgedDeliveryId: fastReady.delivery.id });
 
   const planned = await fixture('plan-adoption');

@@ -136,6 +136,11 @@ try {
     JSON.stringify(detail.delivery));
   const file = await call('GET', taskPath + '/delivery?file=base.txt');
   ok('可以预览指定文件的本轮 Diff', file.delivery?.files?.some(item => item.file === 'base.txt' && item.diff?.includes('+auto')));
+  for (const item of detail.delivery.acceptance) {
+    await call('POST','/api/reviews/'+detail.delivery.review_id+'/acceptance',{
+      itemId:item.id, deliveryId:detail.delivery.id, mode:'manual'
+    });
+  }
   await call('POST', taskPath + '/sign-off', { acknowledgedDeliveryId: detail.delivery.id });
   const signed = await call('GET', taskPath);
   ok('人工签字结案并移动任务', signed.task.status === 'done');

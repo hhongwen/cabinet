@@ -3,6 +3,7 @@
 //   node task-inbox/build-ui.mjs          生成 / 覆盖 task-inbox/board.html
 //   node task-inbox/build-ui.mjs --check  校验磁盘 board.html 与 ui/ 源码完全一致
 
+import { notedGaps } from './acceptance-report.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -34,7 +35,7 @@ const readPart = (rel) => fs.readFileSync(path.join(UI_DIR, rel), 'utf8');
 export function assembleBoardHtml() {
   const template = readPart('template.html');
   const css = CSS_PARTS.map(readPart).join('');
-  const js = JS_PARTS.map(readPart).join('');
+  const js = JS_PARTS.map(readPart).join('') + '\n' + notedGaps.toString() + '\n';
   const out = template
     .replace('/* @INJECT_CSS */\n', () => css)
     .replace('/* @INJECT_JS */\n', () => js);

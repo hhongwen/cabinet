@@ -1341,6 +1341,7 @@ export function createFeishuBridge({ core, queue, autopilot, services, runner,
       const test = delivery.test;
       return { id: artifactId, alert: delivery.state !== 'ready', card: card('交付验收 · ' + taskLabel(task),
         [task.project, DELIVERY_STATUS[delivery.state], delivery.message, `互搏 ${delivery.rounds || 0} 轮 · 改动 ${delivery.files.length} 个文件`,
+          delivery.state === 'ready' ? '请先在 Cabinet 逐项验收，再确认签收。' : '',
           test ? `测试 ${test.command || ''} · 退出码 ${test.exitCode ?? '未知'}` : '暂无测试证据',
           shorten(delivery.test_log), shorten(delivery.summary), ...optionalLines(delivery.review),
           ...(delivery.review?.need_decision || []).map(item => '待决：' + item.question)], buttons) };
@@ -1494,6 +1495,10 @@ export function createFeishuBridge({ core, queue, autopilot, services, runner,
     if (delivery?.id !== value.artifactId || delivery.context_version !== contextVersion
       || (latestDev && latestDev.id !== delivery.turn_id)) {
       return refresh('交付单已变化，请核对最新交付。', 'warning');
+    }
+    if (value.kind === 'delivery_sign_off' && delivery.state === 'ready' &&
+        (!delivery.acceptance?.length || delivery.acceptance.some(item => !['verified','manual','waived'].includes(item.status)))) {
+      return refresh('请先在 Cabinet 逐项验收，再确认签收。', 'warning');
     }
     const actionKey = 'delivery:' + delivery.id;
     if (!claim(actionKey, 'card', task.id)) return refresh('交付单已处理。', 'warning');

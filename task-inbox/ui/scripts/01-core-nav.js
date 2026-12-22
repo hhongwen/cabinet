@@ -92,6 +92,10 @@ function askFields({ title, hint = '', fields = [], okText = '确定', danger = 
       if (f.type === 'textarea') {
         el = document.createElement('textarea');
         el.rows = f.rows || 4;
+      } else if (f.type === 'select') {
+        el = document.createElement('select');
+        el.append(new Option('请选择', ''));
+        for (const choice of f.options) el.append(new Option(choice.label,choice.id));
       } else if (f.type === 'checkbox') {
         el = document.createElement('input');
         el.type = 'checkbox';

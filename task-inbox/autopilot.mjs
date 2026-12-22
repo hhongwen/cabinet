@@ -12,7 +12,7 @@ import {
 } from './collaboration.mjs';
 import { matchesDiffVersion, readWorkspaceVersion, runProjectTest } from './project-tests.mjs';
 import { gitWorktreeStatus } from './workspace-version.mjs';
-import { signOffDelivery, startReview } from './review.mjs';
+import { deliveryChecklist, signOffDelivery, startReview } from './review.mjs';
 import { skillText } from './skills.mjs';
 import { authorizationSnapshot, requirementHash } from './verification.mjs';
 
@@ -1573,7 +1573,8 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
       throw new Error('请等待当前执行结束');
     }
     const sheet = latestDelivery(id, task);
-    if (!sheet || sheet.state !== 'blocked') {
+    const supplement = input.supplement === true && ['ready','changes_requested'].includes(sheet?.state);
+    if (!sheet || (!supplement && sheet.state !== 'blocked')) {
       throw new Error('当前没有待核对放行的受阻交付单');
     }
     const diffId = typeof input?.diffId === 'string' ? input.diffId.trim() : '';
@@ -1583,6 +1584,10 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     const diff = sheet.diff_id ? core.getArtifact(sheet.diff_id) : null;
     if (!diff || !diff.meta?.worktree_changed || diff.check_state !== 'checked') {
       throw new Error('当前没有可继续验收的工作区改动');
+    }
+    if (supplement && (core.listArtifacts(id,{kind:'diff',limit:1})[0]?.id !== diff.id
+      || (diff.meta.unattributed_paths?.length && !sheet.attribution_confirmed))) {
+      throw new Error('请先核对最新改动归属');
     }
     const recovery = deliveryRecovery(sheet, diff);
     if (recovery === 'budget' && input.renewBudget !== true) throw new Error('请明确授权新一轮验收时间预算');
@@ -1596,7 +1601,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     }
     const session = core.getSession(sheet.dev_session_id);
     const turn = core.getTurn(sheet.turn_id);
-    if (!session || session.task_id !== id || !turn) {
+    if (!session || session.task_id !== id || !turn || turn.session_id !== session.id) {
       throw new Error('找不到对应的开发回合');
     }
     const done = runDeliveryPipeline(task, session, turn, { confirmedDiffId: diff.id });
@@ -1639,7 +1644,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
         url: '/api/artifacts/' + encodeURIComponent(a.id)
       })),
       unattributed_paths: Array.isArray(diffArt?.meta?.unattributed_paths) ? diffArt.meta.unattributed_paths : [],
-      acceptance: policy?.acceptance_items?.length ? policy.acceptance_items : fallbackAcceptance,
+      ...deliveryChecklist(core,t,review,policy?.acceptance_items?.length ? policy.acceptance_items : fallbackAcceptance,diffArt),
       acceptance_checks: review?.acceptance_checks || {},
       files: files.map(({ diff, ...entry }) => entry.file === file ? { ...entry, diff } : entry),
       test: core.getArtifact(latest.test_id)?.meta || null, test_log: testLog };

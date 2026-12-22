@@ -76,7 +76,7 @@ test('录入、点选、交办与批阅单直接签字', async ({ page, request 
   await expect(acCheck).toHaveAttribute('aria-checked', 'false');
   await acCheck.click();
   await expect(acBlock.getByRole('checkbox', { name: /新模式符合选择/ })).toHaveAttribute('aria-checked', 'true');
-  await expect(acBlock).toContainText('已确认 1/1');
+  await expect(acBlock).toContainText('已核对 1/1');
   // 展开代码改动明细后仍可点击查看 Diff
   await codeFold.locator('summary').click();
   await overview.getByRole('button', { name: 'autopilot.txt (+1/−0)' }).click();
@@ -169,6 +169,8 @@ test('知悉审阅建议后仍可正常签字', async ({ page, request }) => {
   const signOff = overview.getByRole('button', { name: '知悉审阅意见并确认验收' });
   await expect(signOff).toBeVisible();
   await overview.locator('#drReworkNote').fill('本期先保留原命名，下期统一整理');
+  await expect(signOff).toBeDisabled();
+  await overview.locator('.dr-ac-toggle').first().click();
   await signOff.click();
   await expect(overview).toContainText('交付已签字');
   await expect(page.locator('dialog[open]')).toHaveCount(0);
@@ -216,6 +218,7 @@ test('归属待确认的交付可直接在卡片核对放行并继续测试审�
   await ov.getByRole('button', { name: '确认归属并继续测试 / 送审' }).click();
   await expect(ov.getByRole('button', { name: '确认验收完成' })).toBeVisible({ timeout: 15000 });
   await expect(ov).toContainText('项目测试通过');
+  await ov.locator('.dr-ac-toggle').first().click();
   await ov.getByRole('button', { name: '确认验收完成' }).click();
   await expect(ov).toContainText('交付已签字');
   expect((await (await request.get(route)).json()).task.status).toBe('done');
@@ -413,6 +416,8 @@ test('旧窗口停留在旧交付单 A 时，新版 B 就绪后旧按钮不能�
   const signBtnA = page.locator('#drOverview').getByRole('button', { name: '确认验收完成' });
   await expect(signBtnA).toBeVisible();
   await expect(signBtnA).toHaveAttribute('data-flow-ack', firstDeliveryId);
+  await page.locator('#drOverview .dr-ac-toggle').first().click();
+  await expect(signBtnA).toBeEnabled();
   await page.route('**/api/state*', r => r.abort());
 
   // 后台触发新一轮开发并产出新交付单 B
@@ -438,6 +443,8 @@ test('旧窗口停留在旧交付单 A 时，新版 B 就绪后旧按钮不能�
   await page2.locator(`.card[data-id="${task.id}"]`).click();
   const signBtnB = page2.locator('#drOverview').getByRole('button', { name: '确认验收完成' });
   await expect(signBtnB).toHaveAttribute('data-flow-ack', secondDeliveryId);
+  await expect(signBtnB).toBeDisabled();
+  await page2.locator('#drOverview .dr-ac-toggle').first().click();
   await signBtnB.click();
   await expect(page2.locator('#drOverview')).toContainText('交付已签字');
   expect((await (await request.get(route)).json()).task.status).toBe('done');
@@ -500,4 +507,48 @@ test('受保护分支在交办前拦截，切换工作分支后可原地重试',
   await start.click();
   await expect.poll(async () => (await (await request.get(base+'/sessions')).json())
     .sessions.some(s => s.role === 'dev' && s.last_turn?.status === 'completed')).toBe(true);
+});
+
+test('验收缺口会阻止签字，可独立绑定证据、记录豁免并保留版本', async ({page, request})=>{
+  const project = await projectFor(request,{test_command:'node check.mjs'});
+  const task = await (await request.post('/api/tasks',{data:{
+    project_id:project.id,title:'返利验收',classify:false,
+    text:'返利汇总\n## 验收标准\n- 汇总金额\n- 日期包含关系\n- 旧总览兼容\n- 明细追溯'
+  }})).json();
+  const route='/api/tasks/'+task.id;
+  await request.post(route+'/dispatch',{data:{role:'dev'}});
+  await page.goto('/#board');
+  const card=page.locator('.card[data-id="'+task.id+'"]');
+  await expect(card.locator('.card-flow')).toContainText('待签字',{timeout:15000});
+  await card.click();
+  const ov=page.locator('#drOverview');
+  const sign=ov.locator('[data-flow-action="sign-off"]');
+  await expect(sign).toBeDisabled();
+  await ov.locator('[data-bind-proof="a1"]').click();
+  const dialog=page.locator('dialog[open]');
+  await dialog.locator('select').selectOption({index:1});
+  await dialog.getByRole('button',{name:'绑定证据'}).click();
+  await expect(ov.locator('[data-acceptance-item="a1"]').first()).toHaveAttribute('aria-checked','true');
+  for(const id of ['a2','a3','a4']) {
+    const item=ov.locator('.dr-ac-toggle[data-acceptance-item="'+id+'"]');
+    await item.click();
+    await expect(item).toHaveAttribute('aria-checked','true');
+  }
+  await expect(sign).toBeEnabled();
+  await ov.locator('[data-acceptance-reject]').first().click();
+  await expect(sign).toBeDisabled();
+  await expect(ov.locator('[data-gap-warning]')).toContainText('不符合');
+  await ov.locator('#drReworkNote').fill('a2 未补浏览器走查；a3 未重跑旧回归');
+  await expect(ov.locator('[data-gap-warning]')).toContainText('A2、A3');
+  await expect(sign).toBeDisabled();
+  await ov.locator('[data-waive-item="a3"]').click();
+  await dialog.locator('textarea').fill('仅用于试验，接受未覆盖的风险');
+  await dialog.getByRole('button',{name:'确认豁免'}).click();
+  await expect(ov.locator('[data-gap-warning]')).not.toContainText('A3');
+  await ov.locator('#drReworkNote').fill('a2 已补走查；a3 未重跑旧回归');
+  await sign.click();
+  await expect(ov).toContainText('交付已签字');
+  await expect(ov.locator('.dr-ac-summary')).toHaveText('已绑定证据 1 · 人工确认 2 · 已豁免 1');
+  const {delivery} = await (await request.get(route)).json();
+  expect(delivery.acceptance.map(i=>i.status)).toEqual(['verified','manual','waived','manual']);
 });
