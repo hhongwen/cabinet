@@ -88,6 +88,8 @@ const adapter = kind => ({
           verdict: 'pass', summary: '合成方案修订通过', must_fix: [], need_decision: [], optional: []
         });
       } else if (text.includes('dev-auto') && session.slot === 'impl_review') {
+        assert.match(text, /## 待核验的验收标准/);
+        assert.match(text, /实现审阅硬规则/);
         resultText = JSON.stringify(n === 1 ? {
           verdict: 'changes_requested', summary: '实现少一处校验',
           must_fix: [{ severity: 'blocker', file: sourceFile, summary: '补充校验' }],

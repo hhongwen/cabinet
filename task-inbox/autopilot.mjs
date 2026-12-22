@@ -716,8 +716,18 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
   function implementationReviewMaterial(task, devTurn, reviewer, diff = null) {
     const base = reviewMaterial(task, devTurn.id, diff?.id || null);
     const skill = skillText(reviewer.skill || 'implementation-review', '');
+    const policyItems = core.latestReviewPolicy(task.id)?.acceptance_items;
+    const rawItems = policyItems?.length
+      ? policyItems
+      : acceptanceItems(core.getTaskContext(task.id)?.body || task.brief);
+    const acceptanceSection = rawItems.length
+      ? '\n\n## 待核验的验收标准\n' + rawItems.map((item, i) => {
+        if (typeof item === 'string') return '- [a' + (i + 1) + '] ' + item;
+        return '- ' + (item.id ? '[' + item.id + '] ' : '') + String(item.text || '');
+      }).join('\n')
+      : '';
     return {
-      body: base.body + '\n\n## 审阅技能：' + skill.name + '\n'
+      body: base.body + acceptanceSection + '\n\n## 审阅技能：' + skill.name + '\n'
         + (skill.text || '（未找到技能文件，按角色职责执行）'),
       refs: {
         ...base.refs, slot: reviewer.slotRole, skill: skill.name,
@@ -732,7 +742,9 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     const target = reviewerSession(task, projectFor(task), sourceSession, reviewer);
     const decisionInstruction = reviewer.slotRole.startsWith('design_review')
       ? '\n已确认口径优先，旧方案或查证与它冲突时写入 must_fix，禁止换个问法重问。代码事实、权限实现、字段是否存在由你查证，技术缺陷与待验证项归 must_fix（如必须以问题表达，以 [技术] 或 [查证] 标记），需实测的列入验收计划。仅新增且确需用户决定的业务取舍集中写入 need_decision，对应查证待确认项时保留其 [vq_...] 编号前缀。已有口径确因新证据必须改变时，question 使用 [变更:决策ID] 前缀，impact 写明新证据和影响。增量复核只检查变更、上轮必改及其影响，不重开无关事项。'
-      : '';
+      : reviewer.slotRole === 'impl_review'
+        ? '\n实现审阅硬规则：① 页面文案、统计口径说明、变更文档与代码实现不一致属于 must_fix，不得降级为 optional；② 逐条核对上述验收标准在最后一次代码改动后是否具备有效实测证据（含单测、浏览器走查或回归），核心语义变更后沿用旧实测或缺失关键验证证据时，写入 must_fix 要求补齐（确属环境限制无法执行时须在 summary 明确写清限制与未验证风险，不得静默给 pass）。'
+        : '';
     const projectAgents = formatProjectAgents(target.working_directory);
     const agentsCheck = projectAgents
       ? '\n\n' + projectAgents + '\n同时核对是否违反项目 AGENTS.md 及其中路由到的硬约束文档，违规项写入 must_fix。'
