@@ -49,6 +49,7 @@
     --ok-text:#98DEC9; --warn-text:#F9CF91; --busy-text:#F9CF91; --danger-edge:#815548; --danger-edge-hi:#BC7C71;
     --banner-bad-bg:#492E28; --banner-bad-ink:#FFC0AB; --banner-bad-edge:#815548;
     --banner-warn-bg:#40351F; --banner-warn-ink:#F9CF91; --banner-warn-edge:#816A3F;
+    --boot-btn-hover:rgba(255,255,255,.14);
     --draft-ink:#DED2F5; --draft-bg:#3E354B; --draft-edge:#736386;
     --neutral-ink:#CCD7DD; --neutral-bg:#39464D;
     --merge-ink:#AFD5F3; --merge-bg:#233B4B; --merge-edge:#567690;

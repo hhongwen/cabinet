@@ -93,8 +93,10 @@
      放在 :root 是为了让 var() 有声明落点 —— 只写在修饰类里的话，
      style-audit 会判 missing-token（它不认 var() 的 fallback 参数）。 */
   --rel-ink:var(--neutral-ink); --rel-bg:var(--neutral-bg); --rel-edge:rgba(120,136,142,.30);
-  /* 深色面（抽屉里"我说的"气泡、toast）上的文字 */
+  /* 深色面（抽屉里"我说的"气泡、toast）上的文字与附件底/边 */
   --on-dark:#eef3f4;
+  --on-dark-bg:rgba(255,255,255,.14); --on-dark-edge:rgba(255,255,255,.28);
+  --raise-hi-cta:inset 0 1px 0 rgba(255,255,255,.25);
 
   /* ---------- 控件层：所有按钮/输入框共用这一套，别各自写 ---------- */
   --ctl-edge:rgba(120,136,142,.30);
@@ -145,7 +147,10 @@
      否则改一处就变成"气泡是深灰、toast 是另一档深灰"。 */
   --deep-2:#1E262B;
   --deep-line:#6F8389;                  /* toast 描边 */
+  --lightbox-bg:rgba(20,28,32,.86);     /* 灯箱遮罩 */
   --lightbox-edge:#5A6A70;              /* 灯箱里图片的描边 */
+  --boot-btn-hover:rgba(255,255,255,.55);
+  --drop-bg:rgba(250,70,22,.10);
 
   /* ---------- 看板列计数徽章：三态各自的底 + 边 ----------
      文字色已经在 --accent-text / --warn-text / --ok-text 里，

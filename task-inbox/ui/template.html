@@ -561,9 +561,13 @@
         <div id="agentList"></div>
       </div>
     </div>
-    <div class="dr-foot" id="drFoot" hidden>
+    <div class="dr-foot" id="drFoot" data-mode="chat" hidden>
       <div class="dr-thumbs" id="drThumbs"></div>
-      <label id="drRecipient" for="drInput">Cabinet · 快捷澄清</label>
+      <div class="dr-foot-head">
+        <span class="dr-channel-tag" id="drChannelTag">发给 Cabinet</span>
+        <label id="drRecipient" for="drInput">Cabinet · 快捷澄清</label>
+        <span class="dr-channel-note" id="drChannelNote">仅讨论与整理需求，不直接发给执行中的 Agent</span>
+      </div>
       <textarea id="drInput" rows="1" placeholder="写一条消息…"></textarea>
       <div class="dr-row">
         <!-- 独立的 input，不跟底栏共用 #fileInput：两处的待发送状态会串 -->

@@ -449,7 +449,16 @@ function drFootSync() {
   }
   const active = (drSessions.sessions || []).find(s => s.id === drActiveSessionId);
   const recipient = mode === 'agent' ? (active ? sessionLabel(active) : 'Agent 会话') : 'Cabinet · 快捷澄清';
+  foot.dataset.mode = mode;
+  const chTag = $('#drChannelTag');
+  if (chTag) chTag.textContent = mode === 'agent' ? '发给当前 Agent' : '发给 Cabinet';
   $('#drRecipient').textContent = recipient;
+  const chNote = $('#drChannelNote');
+  if (chNote) {
+    chNote.textContent = mode === 'agent'
+      ? (active ? '直接向该会话发送本轮指令' : '请先在上方选择或新建 Agent 会话')
+      : '仅讨论与整理需求，不直接发给执行中的 Agent';
+  }
   input.placeholder = mode === 'agent'
     ? (active ? '给 ' + recipient + ' 发消息…' : '先在上方新建 Agent 会话')
     : '补充澄清 / 改标题·项目·优先级…';
@@ -1022,13 +1031,47 @@ function drRenderDetail(t){
         const r = await api('POST', '/api/tasks/' + encodeURIComponent(drTaskId) + '/handoffs', {
           role: drMaterial.role, targetSessionId: target.value, previewId: drMaterial.id
         });
+        drMaterialStale = null;
         toast(r.queued ? '已交给审阅 Session' : (r.reason || '这条材料已经交接过'));
         await drLoad();
         await refresh();
       } catch (err) {
+        const isStale = err?.status === 409 || /材料依据已变化|重新预览/.test(String(err?.message || ''));
+        if (isStale && drMaterial) {
+          drMaterialStale = {
+            previewId: drMaterial.id,
+            role: drMaterial.role,
+            message: err.message || '材料依据已变化，请刷新最新预览后再发送'
+          };
+          drRenderDetail(drTask);
+          toast('材料依据已变化，请先点「刷新最新预览」确认后再发');
+          return;
+        }
         toast('交接失败：' + err.message);
         handoffBtn.disabled = false;
         handoffBtn.textContent = '发送固定材料';
+      }
+    });
+  }
+
+  const refreshMatBtn = host.querySelector('[data-material-refresh]');
+  if (refreshMatBtn) {
+    refreshMatBtn.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      const role = (drMaterial && drMaterial.role) || drMaterialStale?.role || 'review';
+      refreshMatBtn.disabled = true;
+      refreshMatBtn.textContent = '刷新中…';
+      try {
+        const r = await api('POST', '/api/tasks/' + encodeURIComponent(drTaskId) + '/materials', { role });
+        drMaterial = r.preview;
+        drMaterials = [r.preview, ...(drMaterials || [])];
+        drMaterialStale = null;
+        drRenderDetail(drTask);
+        toast('已刷新最新材料预览（hash ' + String(r.preview?.hash || '').slice(0, 8) + '），请确认后发送');
+      } catch (err) {
+        toast('刷新预览失败：' + err.message);
+        refreshMatBtn.disabled = false;
+        refreshMatBtn.textContent = '刷新最新预览';
       }
     });
   }
@@ -1046,6 +1089,7 @@ function drRenderDetail(t){
         const r = await api('POST', '/api/tasks/' + encodeURIComponent(drTaskId) + '/materials', { role });
         drMaterial = r.preview;
         drMaterials = [r.preview, ...(drMaterials || [])];
+        drMaterialStale = null;
         drRenderDetail(drTask);
         toast('材料预览已生成');
       } catch (err) {

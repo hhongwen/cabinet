@@ -12,6 +12,7 @@ let drEvidence = { artifacts: [], context: null, versions: [] };
 let drTimeline = [];
 let drMaterials = [];
 let drMaterial = null;
+let drMaterialStale = null;
 let drDecisions = [];
 // 抽屉会因轮询/操作重绘；用户还没提交的选项与去向要跨重绘保留。
 const CUSTOM_DECISION_ID = '__custom__';
@@ -131,6 +132,7 @@ function drOpen(id, { section, record, opener } = {}){
   drTimeline = [];
   drMaterials = [];
   drMaterial = null;
+  drMaterialStale = null;
   drDecisions = [];
   drReviews = { latest: null, cases: [], policies: [], loading: true };
   drActiveSessionId = null;
@@ -192,6 +194,7 @@ function drClose(){
   drTimeline = [];
   drMaterials = [];
   drMaterial = null;
+  drMaterialStale = null;
   drDecisions = [];
   drReviews = { latest: null, cases: [], policies: [] };
   drActiveSessionId = null;
@@ -990,7 +993,14 @@ function materialsSection(t){
           return '<div class="hint">还没有 ' + esc(drMaterial.role)
             + ' Session。请在「会话」中新建同角色会话。</div>';
         }
-        return '<div class="mat-handoff"><label class="mat-role-row"><span>交给</span>'
+        const stale = drMaterialStale && drMaterialStale.previewId === drMaterial.id;
+        return '<div class="mat-handoff">'
+          + (stale
+            ? '<div class="dec-inbox-status" role="alert"><span>'
+              + esc(drMaterialStale.message || '材料依据已变化，当前预览已过期，请先刷新预览确认变更后再发送')
+              + '</span><button type="button" class="mini-btn primary" data-material-refresh="1">刷新最新预览</button></div>'
+            : '')
+          + '<label class="mat-role-row"><span>交给</span>'
           + '<select class="handoff-target sel-native" data-sel="field">'
           + targets.map(s => '<option value="' + esc(s.id) + '">'
             + esc((s.agent === 'codex' ? 'Codex' : 'OpenCode') + ' · ' + (s.model || '默认模型'))

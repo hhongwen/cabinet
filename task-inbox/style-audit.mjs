@@ -502,6 +502,18 @@ const INPUT_POOL = ['.dock textarea', '.dr-foot textarea', '.dr-fields select', 
   }
 }
 
+// ---------- 检查 8b：优先级色不许当报错/告警字色 ----------
+{
+  for (const r of rules) {
+    if (r.atRule) continue;
+    if (!/(err|fail|bad|danger|warn|alert)/i.test(r.sel)) continue;
+    if (!/(?:^|[;\s])color\s*:\s*var\(\s*--p[0-4]\s*\)/i.test(r.body)) continue;
+    err('priority-as-error',
+      `"${r.sel.split(',')[0].trim()}" 用优先级色 --p* 当报错/告警字色——改用 --danger-text 或 --warn-text`,
+      lineOf(r.start));
+  }
+}
+
 // ---------- 检查 9：圆角只能走阶梯 ----------
 
 {
