@@ -1,0 +1,27 @@
+{
+  "experiment": "CAB-EXP-006",
+  "mode": "offline item gate, simulated version binding",
+  "signatures": [
+    {
+      "sequence": 1,
+      "contextVersion": 8,
+      "legacyUnbound": 4,
+      "replayedManual": 2,
+      "needsEvidence": [
+        "a2",
+        "a3"
+      ],
+      "machineVerified": 0,
+      "hasBoundTest": false
+    },
+    {
+      "sequence": 2,
+      "contextVersion": 8,
+      "legacyUnbound": 4,
+      "replayedManual": 4,
+      "needsEvidence": [],
+      "machineVerified": 0,
+      "hasBoundTest": false
+    }
+  ]
+}
