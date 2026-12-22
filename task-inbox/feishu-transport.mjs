@@ -1,5 +1,6 @@
 // 官方 SDK 适配层。凭据、连接和 API 数据形状在这里收口。
 import { randomUUID } from 'node:crypto';
+import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const NETWORK_ERRORS = new Set([
@@ -34,7 +35,7 @@ export async function createFeishuTransport(settings) {
   };
   // SDK 的默认 token cache 按 App ID 共享。独立 cache 确保测试新密钥会实际换 token。
   const client = new Client({ ...config, cache: new DefaultCache() });
-  const { chat, chatMembers, message, messageResource, messageReaction } = client.im.v1;
+  const { chat, chatMembers, message, messageResource, messageReaction, image, file } = client.im.v1;
   let ws;
 
   async function api(call) {
@@ -143,6 +144,31 @@ export async function createFeishuTransport(settings) {
     return result.data;
   }
 
+  function uploadBytes(bytes, limit) {
+    if (!(bytes instanceof Uint8Array) || !bytes.length || bytes.length > limit * 1024 * 1024) {
+      throw new Error(`上传内容为空、类型无效或超过 ${limit}MB`);
+    }
+    return Buffer.from(bytes);
+  }
+
+  async function uploadImage({ bytes, fileName }) {
+    const data = { image_type: 'message', image: uploadBytes(bytes, 10) };
+    const result = await api(() => image.create({ data }));
+    const image_key = result?.image_key || result?.data?.image_key;
+    if (!image_key) throw new Error('飞书未返回图片 key');
+    return { image_key };
+  }
+
+  async function uploadFile({ bytes, fileName, fileType }) {
+    const types = { '.pdf': 'pdf', '.doc': 'doc', '.docx': 'doc', '.xls': 'xls', '.xlsx': 'xls', '.ppt': 'ppt', '.pptx': 'ppt' };
+    const data = { file_type: fileType ?? types[path.extname(fileName).toLowerCase()] ?? 'stream',
+      file_name: fileName, file: uploadBytes(bytes, 30) };
+    const result = await api(() => file.create({ data }));
+    const file_key = result?.file_key || result?.data?.file_key;
+    if (!file_key) throw new Error('飞书未返回文件 key');
+    return { file_key };
+  }
+
   async function listMessages({ chatId, threadId, startTimeSec, endTimeSec, pageSize = 25 }) {
     try {
       const { data } = await api(() => message.list({ params: {
@@ -209,5 +235,5 @@ export async function createFeishuTransport(settings) {
   }
 
   return { start, stop, testConnection, listChats, sendMessage, replyMessage, patchCard, updateCardByToken,
-    listChatMembers, listMessages, getMessage, addReaction, deleteReaction, downloadMessageResource };
+    listChatMembers, listMessages, getMessage, addReaction, deleteReaction, downloadMessageResource, uploadImage, uploadFile };
 }

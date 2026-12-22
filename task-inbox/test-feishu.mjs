@@ -20,6 +20,7 @@ import { createAutopilot } from './autopilot.mjs';
 import { createFeishuBridge } from './feishu-bridge.mjs';
 import { appendFeishuHistory } from './feishu-history.mjs';
 import { createFeishuTransport } from './feishu-transport.mjs';
+import { prepareOutboundFile, extractAttachmentText } from './feishu-files.mjs';
 import { openRuntime } from './runtime.mjs';
 import { requirementHash } from './verification.mjs';
 import { SCHEMA_VERSION } from './storage.mjs';
@@ -40,6 +41,7 @@ const remoteGroups = [
 ];
 const created = [], messages = [], patches = [], downloads = [], launched = [], diagnostics = [];
 const turns = [], reactions = [], historyRequests = [], parentRequests = [];
+const uploads = [], attachmentBytes = new Map();
 const groupHistory = new Map(), threadHistory = new Map(), quotedMessages = new Map();
 const groupMembers = new Map(), memberRequests = [];
 const patchFailures = new Set();
@@ -104,7 +106,15 @@ function fakeTransport(cfg) {
     async downloadMessageResource(input) {
       downloads.push(input);
       return input.type === 'image' ? { bytes: png, contentType: 'image/png' }
-        : { bytes: Buffer.from('离线附件'), contentType: 'application/octet-stream' };
+        : { bytes: attachmentBytes.get(input.fileKey) || Buffer.from('离线附件'), contentType: 'application/octet-stream' };
+    },
+    async uploadImage(input) {
+      uploads.push({ ...input, type: 'image' });
+      return { image_key: 'uploaded-image-' + uploads.length };
+    },
+    async uploadFile(input) {
+      uploads.push({ ...input, type: 'file' });
+      return { file_key: 'uploaded-file-' + uploads.length };
     }
   };
   created.push(transport);
@@ -2202,6 +2212,153 @@ try {
     }
   });
 
+  await scenario('双向文件发送：文本脱敏、图片、单轮限额和只读项目路径', async () => {
+    const chatId = 'oc_media';
+    const route = '/api/feishu/bindings/oc_project';
+    const old = core.getFeishuBinding('oc_project').allow_repo_read;
+    const originalAnswer = answer;
+    const sendFile = (name, content, extra = {}) => ({ action: 'send_file', name, content, ...extra });
+    const actions = async (id, values, group = chatId) => {
+      answer = () => '```cabinet-actions\n' + JSON.stringify(values) + '\n```';
+      const start = uploads.length;
+      await inMessage(id, '请发送文件', { chatId: group });
+      return { uploaded: uploads.slice(start), sent: messages.filter(m => m.root === id) };
+    };
+    try {
+      assert.equal((await http('PUT', '/api/feishu/bindings/' + chatId, {
+        chat_name: '媒体测试群', chat_mode: 'group', role: 'chat', chat_agent: 'opencode'
+      })).status, 200);
+      const content = `${secret} sk-fakeTokenabcdef ${os.homedir()}/private.txt`;
+      const first = await actions('om_media_text', [sendFile('a.md', content), sendFile('b.html', '<p>' + content + '</p>'),
+        sendFile('c.csv', content), sendFile('d.json', '{}')]);
+      assert.equal(first.uploaded.length, 3);
+      assert.deepEqual(first.sent.map(m => m.msgType), ['file', 'file', 'file', 'text']);
+      for (const upload of first.uploaded) {
+        assert.equal(upload.type, 'file');
+        assert.doesNotMatch(upload.bytes.toString(), /offline-secret|sk-fakeToken|\/Users\//);
+        assert.match(upload.bytes.toString(), /已脱敏/);
+      }
+      assert.equal(first.uploaded[2].bytes.subarray(0, 3).toString('hex'), 'efbbbf');
+      assert.match(first.sent.at(-1).content.text, /每轮最多发送 3 个/);
+      assert.match(first.sent.at(-1).content.text, /已发送文件：a.md/);
+      assert.match(turns.at(-1).text, /send_file/);
+      const second = await actions('om_media_image', [sendFile('a.json', Buffer.from(JSON.stringify({ content })).toString('base64'), { encoding: 'base64' }),
+        sendFile('x.png', png.toString('base64'), { encoding: 'base64' }), sendFile('bad.png', 'dGVzdA==', { encoding: 'base64' })]);
+      assert.equal(second.uploaded.length, 2);
+      assert.doesNotMatch(second.uploaded[0].bytes.toString(), /offline-secret|sk-fakeToken|\/Users\//);
+      assert.deepEqual(second.uploaded[1].bytes, png);
+      assert.deepEqual(second.sent.map(m => m.msgType), ['file', 'image', 'text']);
+      assert.deepEqual(Object.keys(second.sent[0].content), ['file_key']);
+      assert.deepEqual(Object.keys(second.sent[1].content), ['image_key']);
+      assert.match(second.sent.at(-1).content.text, /无法识别飞书图片格式/);
+      if (fs.existsSync('/usr/bin/textutil')) {
+        const doc = await actions('om_media_docx', [sendFile('report.docx', '<p>' + content + '</p>')]);
+        assert.equal(doc.uploaded.length, 1);
+        const file = path.join(tmp, 'generated.docx');
+        fs.writeFileSync(file, doc.uploaded[0].bytes);
+        const text = extractAttachmentText(file, '.docx').toString();
+        assert.match(text, /已脱敏/);
+        assert.doesNotMatch(text, /offline-secret|sk-fakeToken|\/Users\//);
+      }
+      const invalid = await actions('om_media_invalid', [sendFile('../a.txt', 'x'), sendFile('', 'x'), sendFile('a.exe', 'x'),
+        sendFile('a.pdf', 'x'), sendFile('huge.txt', 'x'.repeat(2 * 1024 * 1024 + 1)), sendFile('valid.txt', 'ok')]);
+      assert.equal(invalid.uploaded.length, 1);
+      assert.match(invalid.sent.at(-1).content.text, /格式需传 base64/);
+      assert.match(invalid.sent.at(-1).content.text, /超过大小限制/);
+      assert.equal((invalid.sent.at(-1).content.text.match(/文件名无效/g) || []).length, 3);
+      await http('PUT', route, { allow_repo_read: true });
+      const projectFiles = await actions('om_media_repo', [sendFile('app.txt', undefined, { path: 'src/app.js' }),
+        sendFile('escape.txt', undefined, { path: '../AGENTS.md' }), sendFile('secret.txt', undefined, { path: '.env' }),
+        sendFile('rules.txt', undefined, { path: 'STYLE.md' }), sendFile('meta.txt', undefined, { path: '.repo-sync.json' })], 'oc_project');
+      assert.equal(projectFiles.uploaded.length, 1);
+      assert.match(projectFiles.uploaded[0].bytes.toString(), /export const version/);
+      assert.equal((projectFiles.sent.at(-1).content.text.match(/非法或敏感/g) || []).length, 4);
+      const symlinkRepo = fs.mkdtempSync(path.join(tmp, 'symlink-repo-'));
+      fs.symlinkSync(path.join(sourceDir, 'src', 'app.js'), path.join(symlinkRepo, 'escape.txt'));
+      assert.throws(() => prepareOutboundFile({ name: 'escape.txt', path: 'escape.txt' }, {
+        repoDir: symlinkRepo, sanitize: value => value
+      }), /非法或敏感/);
+      await http('PUT', route, { allow_repo_read: false });
+      const denied = await actions('om_media_repo_denied', [sendFile('app.txt', undefined, { path: 'src/app.js' })], 'oc_project');
+      assert.equal(denied.uploaded.length, 0);
+      assert.match(denied.sent.at(-1).content.text, /仅允许开启源码读取/);
+    } finally {
+      answer = originalAnswer;
+      await http('PUT', route, { allow_repo_read: old });
+      await http('DELETE', '/api/feishu/bindings/' + chatId);
+    }
+  });
+
+  await scenario('附件扩展名、引用/历史补拉、Office 正文提取和卡片链接', async () => {
+    const chatId = 'oc_admin';
+    const originalAnswer = answer;
+    const zip = entries => execFileSync('python3', ['-c',
+      'import io,json,sys,zipfile\nb=io.BytesIO()\nwith zipfile.ZipFile(b,"w",zipfile.ZIP_DEFLATED) as z:\n for k,v in json.loads(sys.argv[1]).items(): z.writestr(k,v)\nsys.stdout.buffer.write(b.getvalue())',
+      JSON.stringify(entries)]);
+    const fixtures = {
+      'word.docx': zip({ 'word/document.xml': '<w:document xmlns:w="urn:word"><w:p><w:r><w:t>正文甲</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>表格甲</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:document>' }),
+      'cells.xlsx': zip({ 'xl/sharedStrings.xml': '<sst><si><t>单元格乙</t></si></sst>', 'xl/worksheets/sheet1.xml': '<worksheet><sheetData><row><c t="s"><v>0</v></c><c><v>42</v></c></row></sheetData></worksheet>' }),
+      'slides.pptx': zip({ 'ppt/slides/slide2.xml': '<p:sld xmlns:p="urn:p" xmlns:a="urn:a"><a:p><a:r><a:t>幻灯片丙</a:t></a:r></a:p></p:sld>' }),
+      'broken.docx': Buffer.from('not a zip'),
+      'unsafe.docx': zip({ '../outside.txt': '禁止解压', 'word/document.xml': '<p><t>正文</t></p>' }),
+      'bomb.docx': execFileSync('python3', ['-c', 'import io,sys,zipfile\nb=io.BytesIO()\nwith zipfile.ZipFile(b,"w",zipfile.ZIP_DEFLATED) as z: z.writestr("word/document.xml", b"x" * (5*1024*1024+1))\nsys.stdout.buffer.write(b.getvalue())']),
+      'page.html': Buffer.from('<p>HTML 正文</p>'), 'note.md': Buffer.from('# Markdown 正文')
+    };
+    for (const [name, bytes] of Object.entries(fixtures)) attachmentBytes.set(name, bytes);
+    const inspect = [];
+    answer = turn => {
+      const files = [...turn.text.matchAll(/(?:当前附件|群历史文件) ([^\n]+?)：([^\s]+?attachment-\d+\.[\w]+)(?=\s|（|$)/g)];
+      for (const [, name, file] of files) {
+        const extracted = file.replace(/\.[^.]+$/, '.extracted.txt');
+        inspect.push({ name, file, bytes: fs.readFileSync(file), extracted: fs.existsSync(extracted) ? fs.readFileSync(extracted, 'utf8') : null });
+        if (fs.existsSync(extracted)) assert.ok(turn.text.includes(extracted));
+      }
+      return '读完了';
+    };
+    try {
+      for (const name of Object.keys(fixtures)) {
+        await inMessage('om_media_' + name, { file_key: name, file_name: name }, { chatId, type: 'file' });
+        assert.equal(inspect.at(-1).name, name);
+        assert.equal(path.extname(inspect.at(-1).file), path.extname(name));
+        assert.deepEqual(inspect.at(-1).bytes, fixtures[name]);
+        if (['broken.docx', 'unsafe.docx', 'bomb.docx'].includes(name)) assert.match(turns.at(-1).text, /未能自动提取正文/);
+      }
+      assert.match(inspect[0].extracted, /正文甲\n表格甲/);
+      assert.match(inspect[1].extracted, /Sheet 1\n单元格乙\t42/);
+      assert.match(inspect[2].extracted, /Slide 2\n幻灯片丙/);
+      assert.equal(inspect[3].extracted, null);
+      const quote = 'om_media_quote';
+      quotedMessages.set(quote, { message_id: quote, chat_id: chatId, create_time: String(timeline - 5000),
+        sender: { id: 'ou_owner' }, msg_type: 'post', body: { content: JSON.stringify({ title: '引用文件', content: [[
+          { tag: 'file', file_key: 'word.docx', file_name: 'word.docx' }, { tag: 'media', file_key: 'page.html', file_name: 'page.html' }
+        ]] }) } });
+      await inMessage('om_media_quote_reply', '继续', { chatId, rootId: quote });
+      assert.deepEqual(downloads.slice(-2).map(item => item.fileKey), ['word.docx', 'page.html']);
+      assert.deepEqual(inspect.slice(-2).map(item => item.name), ['word.docx', 'page.html']);
+      await inMessage('om_media_parent_reply', '继续', { chatId, parentId: quote });
+      assert.deepEqual(downloads.slice(-2).map(item => item.fileKey), ['word.docx', 'page.html']);
+      const time = timeline += 10000;
+      groupHistory.set(chatId, [
+        { message_id: 'om_media_hist1', chat_id: chatId, create_time: String(time), sender: { id: 'ou_owner' }, msg_type: 'file', body: { content: JSON.stringify({ file_key: 'note.md', file_name: 'note.md' }) } },
+        { message_id: 'om_media_hist2', chat_id: chatId, create_time: String(time + 1), sender: { id: 'ou_owner' }, msg_type: 'image', body: { content: JSON.stringify({ image_key: 'media_history_image' }) } }
+      ]);
+      await inMessage('om_media_history', '看看附件', { chatId, time: time + 2 });
+      assert.deepEqual(downloads.slice(-2).map(item => item.fileKey), ['note.md', 'media_history_image']);
+      const previousDownloadCount = downloads.length;
+      await inMessage('om_media_history_again', '继续看看附件', { chatId, time: time + 3 });
+      assert.deepEqual(downloads.slice(previousDownloadCount).map(item => item.fileKey), ['note.md', 'media_history_image']);
+      await inMessage('om_media_card', { header: { title: { content: '卡片标题' } }, elements: [
+        { tag: 'div', text: { content: '卡片正文' } }, { tag: 'button', text: { content: '链接' }, url: 'https://example.org' }
+      ] }, { chatId, type: 'interactive' });
+      assert.match(turns.at(-1).text, /卡片标题\n卡片正文\n链接\nhttps:\/\/example\.org/);
+    } finally {
+      answer = originalAnswer;
+      attachmentBytes.clear();
+      quotedMessages.delete('om_media_quote');
+      groupHistory.delete(chatId);
+    }
+  });
+
   await scenario('飞书会话按月旁路归档至 history/，支持去重、脱敏、权限隔离与防符号链接', async () => {
     const unitDir = fs.mkdtempSync(path.join(tmp, 'hist-unit-'));
     const ts = new Date(2026, 11, 17, 13, 45).getTime();
@@ -2349,7 +2506,8 @@ try {
     const counters = { chat: 0, send: 0, patch: 0 };
     defaultHttpInstance.defaults.adapter = async config => {
       const url = new URL(config.url);
-      const args = config.data ? JSON.parse(config.data) : undefined;
+      const multipart = url.pathname.endsWith('/images') || url.pathname.endsWith('/files');
+      const args = multipart ? config.data.getBuffer().toString('latin1') : config.data ? JSON.parse(config.data) : undefined;
       requests.push({ url, args, params: config.params, method: config.method });
       const respond = (data, headers = {}) => ({ data, status: 200, statusText: 'OK', headers, config });
       if (url.pathname.endsWith('/tenant_access_token/internal')) {
@@ -2357,6 +2515,16 @@ try {
         return respond({ code: 0, tenant_access_token: 'mock-token', expire: 7200 });
       }
       assert.equal(config.headers.Authorization, 'Bearer mock-token');
+      if (url.pathname.endsWith('/images')) {
+        assert.match(args, /name="image_type"\r\n\r\nmessage/);
+        assert.ok(args.includes(png.toString('latin1')));
+        return respond({ code: 0, data: { image_key: 'sdk_image' } });
+      }
+      if (url.pathname.endsWith('/files')) {
+        assert.match(args, /name="file"/);
+        assert.ok(args.includes('offline-bytes'));
+        return respond({ code: 0, data: { data: { file_key: 'sdk_file' } } });
+      }
       if (url.pathname === '/open-apis/bot/v3/info') return respond({ code: 0, bot: { ...bot, app_name: bot.name } });
       if (url.pathname === '/open-apis/im/v1/chats') {
         if (!counters.chat++) throw Object.assign(new Error('临时网络错误'), { code: 'ECONNRESET' });
@@ -2467,6 +2635,19 @@ try {
       assert.deepEqual(requests.at(-1).args, { token: 'c_sdk', card: { elements: [] } });
       assert.deepEqual((await sdk.downloadMessageResource({ messageId: 'om_sdk_sent', fileKey: 'image_key', type: 'image' })).bytes, png);
       assert.equal(requests.at(-1).params.type, 'image');
+      assert.deepEqual(await sdk.uploadImage({ bytes: new Uint8Array(png), fileName: 'image.png' }), { image_key: 'sdk_image' });
+      for (const [fileName, type] of [['a.pdf', 'pdf'], ['a.doc', 'doc'], ['a.docx', 'doc'], ['a.xls', 'xls'],
+        ['a.xlsx', 'xls'], ['a.ppt', 'ppt'], ['a.pptx', 'ppt'], ['a.md', 'stream'], ['a.html', 'stream'], ['a.csv', 'stream'], ['a.json', 'stream']]) {
+        assert.deepEqual(await sdk.uploadFile({ bytes: Buffer.from('offline-bytes'), fileName }), { file_key: 'sdk_file' });
+        assert.ok(requests.at(-1).args.includes(`name="file_type"\r\n\r\n${type}\r\n`));
+        assert.ok(requests.at(-1).args.includes(`name="file_name"\r\n\r\n${fileName}\r\n`));
+      }
+      await sdk.uploadFile({ bytes: Buffer.from('offline-bytes'), fileName: 'audio.bin', fileType: 'opus' });
+      assert.match(requests.at(-1).args, /name="file_type"\r\n\r\nopus/);
+      await assert.rejects(sdk.uploadImage({ bytes: Buffer.alloc(10 * 1024 * 1024 + 1), fileName: 'a.png' }), /10MB/);
+      await assert.rejects(sdk.uploadFile({ bytes: Buffer.alloc(30 * 1024 * 1024 + 1), fileName: 'a.pdf' }), /30MB/);
+      await assert.rejects(sdk.uploadFile({ bytes: Buffer.alloc(0), fileName: 'a.txt' }), /为空/);
+      await assert.rejects(sdk.uploadImage({ bytes: 'hello', fileName: 'a.png' }), /类型无效/);
       const dispatcher = new EventDispatcher({}).register({ 'card.action.trigger': event => event });
       const event = await dispatcher.invoke({ schema: '2.0', header: { event_id: 'evt_sdk', event_type: 'card.action.trigger' },
         event: { context: { open_message_id: 'om_sdk' } } }, { needCheck: false });
