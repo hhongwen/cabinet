@@ -8206,6 +8206,16 @@ async function drFlowAction(btn){
     else await refresh();
   } catch (err) {
     toast(err.message);
+    if (id === drTaskId && /受保护分支/.test(err.message)) {
+      const host = $('#drOverview');
+      host.querySelector('[data-branch-warning]')?.remove();
+      const warning = document.createElement('p');
+      warning.dataset.branchWarning = '1';
+      warning.setAttribute('role', 'alert');
+      warning.className = 'dr-priority alert';
+      warning.textContent = err.message;
+      btn.parentElement.before(warning);
+    }
     if (planTurnId && id === drTaskId && /重新送审/.test(err.message)) await drLoad();
   } finally {
     btn.disabled = false;

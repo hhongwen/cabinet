@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { buildTaskContext, formatProjectAgents } from './agent.mjs';
+import { assertDevelopmentBranch, buildTaskContext, formatProjectAgents } from './agent.mjs';
 import {
   buildMaterialPreview, parseReviewResult, REVIEW_OUTPUT, REVIEW_SCHEMA, ROLE_PROMPTS
 } from './collaboration.mjs';
@@ -401,6 +401,12 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     if (!project?.dirs?.length || project.archived_at) throw new Error('请先配置可用的项目源目录');
     if (task.blocked) throw new Error('请先完成前置任务');
     if (core.listSessions(id).some(session => core.openTurn(session.id))) throw new Error('任务已有会话正在执行');
+    // Reject before classification, verification or creation of a development session.
+    // The runner checks again after any asynchronous work.
+    if (role === 'dev') {
+      const dir = (project.dirs.find(d => d.primary) || project.dirs[0]).path;
+      assertDevelopmentBranch(dir, project);
+    }
     const answers = (Array.isArray(input.answers) ? input.answers : []).slice(0, 20).flatMap(item => {
       const question = excerpt(item?.question, 1200);
       const answer = excerpt(item?.answer, 1000);

@@ -42,6 +42,16 @@ export function resolveProtectedBranches(project = null) {
   return new Set(DEFAULT_PROTECTED_BRANCHES);
 }
 
+export function assertDevelopmentBranch(workspace, project) {
+  const branch = gitCurrentBranch(workspace);
+  if (branch && resolveProtectedBranches(project).has(branch.toLowerCase())) {
+    throw new Error(
+      '当前 Git 分支「' + branch + '」属于受保护分支，禁止直接执行开发。'
+      + '请先切换到工作分支（例如：git switch -c feat/<主题>）后再重试。'
+    );
+  }
+}
+
 export function readProjectAgents(workingDirectory) {
   if (!workingDirectory) return '';
   let realWork = '';
@@ -429,13 +439,7 @@ export function createAgentRunner(opts = {}) {
       catch (e) { captureError = e.message; }
     }
     if (workspace && session.role === 'dev' && !forceReadOnly) {
-      const branch = gitCurrentBranch(workspace);
-      if (branch && resolveProtectedBranches(project).has(branch.toLowerCase())) {
-        throw new Error(
-          '当前 Git 分支「' + branch + '」属于受保护分支，禁止直接执行开发。'
-          + '请先切换到工作分支（例如：git switch -c feat/<主题>）后再重试。'
-        );
-      }
+      assertDevelopmentBranch(workspace, project);
     }
     const writer = workspaceWriters.get(workspace);
     if (writer === sessionId) throw new Error('这个会话还有一轮在执行');

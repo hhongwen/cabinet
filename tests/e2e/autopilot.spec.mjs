@@ -481,3 +481,23 @@ test('已采纳方案的历史审阅不完整时，空开发会话让位于完�
   await resume.click();
   await expect.poll(async()=> (await sessions()).some(s=>s.role==='dev' && s.last_turn?.status==='completed')).toBe(true);
 });
+
+test('受保护分支在交办前拦截，切换工作分支后可原地重试', async ({page, request}) => {
+  const project = await projectFor(request);
+  execFileSync('git', ['-C', repo, 'switch', '-q', '-c', 'main']);
+  const task = await (await request.post('/api/tasks', {data: {
+    title: '开发分支检查', project_id: project.id, classify:false
+  }})).json();
+  const base = '/api/tasks/'+task.id;
+  await page.goto('/#board');
+  await page.locator('.card[data-id="'+task.id+'"]').click();
+  const overview = page.locator('#drOverview');
+  const start = overview.getByRole('button', {name:'直接开发'});
+  await start.click();
+  await expect(overview.locator('[data-branch-warning]')).toContainText('main');
+  expect((await (await request.get(base+'/sessions')).json()).sessions).toHaveLength(0);
+  execFileSync('git', ['-C', repo, 'switch', '-q', 'feature/e2e']);
+  await start.click();
+  await expect.poll(async () => (await (await request.get(base+'/sessions')).json())
+    .sessions.some(s => s.role === 'dev' && s.last_turn?.status === 'completed')).toBe(true);
+});
