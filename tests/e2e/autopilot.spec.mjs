@@ -12,7 +12,7 @@ test.beforeEach(async ({ request }) => {
   fs.writeFileSync(path.join(repo, 'autopilot.txt'), 'baseline\n');
   fs.writeFileSync(path.join(repo, 'check.mjs'), 'console.log("verified by test command");\n');
   const git = (...args) => execFileSync('git', ['-C', repo, ...args]);
-  git('init', '-q');
+  git('init', '-q', '-b', 'feature/e2e');
   git('add', '-A');
   git('-c', 'user.name=Cabinet', '-c', 'user.email=cabinet@example.test', 'commit', '-qm', 'baseline');
   originalRoles = (await (await request.get('/api/settings')).json()).role_defaults;

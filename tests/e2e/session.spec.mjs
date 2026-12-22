@@ -1,12 +1,13 @@
+import { devDir, test } from './dev-workspace.mjs';
 // Agent 会话（假 Adapter）：发送、拿到结果、停止在跑的一轮。
-import { test, expect } from '@playwright/test';
+import { expect } from '@playwright/test';
 import { addTask, newProject, title } from './helpers.mjs';
 
 async function setupSession(request) {
-  const project = await newProject(request, title('p-session'), [{ path: process.cwd(), primary: true }]);
+  const project = await newProject(request, title('p-session'), [{ path: devDir, primary: true }]);
   const task = await addTask(request, project, { title: title('会话卡') });
   const res = await request.post(`/api/tasks/${task.id}/sessions`, {
-    data: { role: 'dev', agent: 'opencode', working_directory: process.cwd() }
+    data: { role: 'dev', agent: 'opencode', working_directory: devDir }
   });
   expect(res.ok()).toBeTruthy();
   const session = (await res.json()).session;
@@ -21,7 +22,7 @@ async function sessions(request, taskId) {
 test('Agent 会话可以发送并返回结果', async ({ page, request }) => {
   const { task, session } = await setupSession(request);
   const review = (await (await request.post(`/api/tasks/${task.id}/sessions`, {
-    data: { role: 'review', agent: 'codex', working_directory: process.cwd() }
+    data: { role: 'review', agent: 'codex', working_directory: devDir }
   })).json()).session;
   await page.goto('/#board');
   await page.locator(`.card[data-id="${task.id}"]`).click();

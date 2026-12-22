@@ -1,9 +1,9 @@
+import { devDir, test } from './dev-workspace.mjs';
 // 1C-2：决策卡平铺单选、确认后生成固定交接，并回到原 Session。
-import { test, expect } from '@playwright/test';
+import { expect } from '@playwright/test';
 import { DatabaseSync } from 'node:sqlite';
 import os from 'node:os';
 import path from 'node:path';
-import process from 'node:process';
 
 const RUN = Date.now().toString(36).slice(-5);
 const title = (s) => `E2E-${RUN}-${s}`;
@@ -14,7 +14,7 @@ async function seed(request, name, decision) {
     data: { classify: false, project: name, title: name, category: '开发' }
   })).json();
   const session = (await (await request.post('/api/tasks/' + task.id + '/sessions', {
-    data: { role: 'dev', agent: 'opencode', working_directory: process.cwd() }
+    data: { role: 'dev', agent: 'opencode', working_directory: devDir }
   })).json()).session;
   const res = await request.post('/api/tasks/' + task.id + '/decisions', {
     data: { targetSessionId: session.id, ...decision }
@@ -97,7 +97,7 @@ test('决策卡：未绑会话时按钮说明去向，投递给已选会话', as
     data: { classify: false, project: name, title: title('决策去向'), category: '开发' }
   })).json();
   const session = (await (await request.post('/api/tasks/' + task.id + '/sessions', {
-    data: { role: 'dev', agent: 'opencode', working_directory: process.cwd() }
+    data: { role: 'dev', agent: 'opencode', working_directory: devDir }
   })).json()).session;
   const decision = (await (await request.post('/api/tasks/' + task.id + '/decisions', {
     data: {
@@ -148,7 +148,7 @@ test('决策卡：刷新后仍显示续办状态并可重试', async ({ page, re
     data: { classify: false, project: name, title: title('续办重试'), category: '开发' }
   })).json();
   const session = (await (await request.post('/api/tasks/' + task.id + '/sessions', {
-    data: { role: 'dev', agent: 'opencode', working_directory: process.cwd() }
+    data: { role: 'dev', agent: 'opencode', working_directory: devDir }
   })).json()).session;
   const decision = (await (await request.post('/api/tasks/' + task.id + '/decisions', {
     data: {

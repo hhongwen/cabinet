@@ -1,11 +1,12 @@
-import { test, expect } from '@playwright/test';
+import { devDir, test } from './dev-workspace.mjs';
+import { expect } from '@playwright/test';
 import { addTask, newProject, title } from './helpers.mjs';
 
 test('任务概览显示本任务的用量且未上报费用不显示免费',async({page,request})=>{
-  const project = await newProject(request,title('资源报告'),[{path:process.cwd(),primary:true}]);
+  const project = await newProject(request,title('资源报告'),[{path:devDir,primary:true}]);
   const task = await addTask(request,project,{title:title('资源报告')});
   const url = '/api/tasks/'+task.id+'/sessions';
-  const res = await request.post(url,{data:{agent:'opencode',role:'dev',working_directory:process.cwd()}});
+  const res = await request.post(url,{data:{agent:'opencode',role:'dev',working_directory:devDir}});
   expect(res.ok()).toBeTruthy();
   const {session} = await res.json();
   const send = await request.post('/api/sessions/'+session.id+'/turns',{data:{text:'CAB-EXP-002'}});

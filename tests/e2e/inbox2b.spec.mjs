@@ -1,6 +1,6 @@
+import { devDir, test } from './dev-workspace.mjs';
 // 2B：全局待决定聚合、独立加载与任务接管/恢复。
-import { test, expect } from '@playwright/test';
-import process from 'node:process';
+import { expect } from '@playwright/test';
 
 const RUN = Date.now().toString(36).slice(-5);
 const title = (s) => `E2E-${RUN}-${s}`;
@@ -28,7 +28,7 @@ test('全局待决定聚合，任务可暂停/恢复', async ({ page, request })
     data: { body: '目标：验证全局待决定', expectedVersion: 0 }
   });
   const session = (await (await request.post('/api/tasks/' + task.id + '/sessions', {
-    data: { role: 'dev', agent: 'opencode', working_directory: process.cwd() }
+    data: { role: 'dev', agent: 'opencode', working_directory: devDir }
   })).json()).session;
   await request.post('/api/tasks/' + task.id + '/decisions', {
     data: {

@@ -1497,7 +1497,7 @@ try {
       fs.mkdirSync(path.dirname(abs), { recursive: true });
       fs.writeFileSync(abs, file === app ? 'export const version = 1;' : '测试占位');
     }
-    execFileSync('git', ['init', '-q', sourceDir]);
+    execFileSync('git', ['init', '-q', '-b', 'feature/feishu-test', sourceDir]);
     execFileSync('git', ['-C', sourceDir, 'add', '-f', '--', ...files]);
     fs.writeFileSync(oldMeta, JSON.stringify({ sourceDir }));
     await inMessage('om_mirror_first', '看下源码');
