@@ -1,0 +1,38 @@
+{
+  "experiment": "CAB-EXP-005",
+  "mode": "offline snapshot, no provider",
+  "turns": 37,
+  "contexts": 8,
+  "plans": [
+    {
+      "state": "needs_decision",
+      "complete": true
+    },
+    {
+      "state": "ready",
+      "complete": false
+    },
+    {
+      "state": "blocked",
+      "complete": true
+    },
+    {
+      "state": "needs_decision",
+      "complete": true
+    },
+    {
+      "state": "ready",
+      "complete": true
+    }
+  ],
+  "deliveryActions": {
+    "changes_requested": 1,
+    "attribute": 4,
+    "budget": 2,
+    "ready": 2
+  },
+  "tempDiffBlocks": 3,
+  "interrupted": 1,
+  "closures": 2,
+  "reopenedStage": 4
+}
