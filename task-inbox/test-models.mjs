@@ -65,7 +65,7 @@ console.log('\n=== 4. 角色默认回退优先级 ===');
 
   eq('默认空配置', core.loadSettings().role_defaults.plan,
     { agent: '', model: '', effort: '', skill: '' });
-  eq('默认自动互搏轮数', core.loadSettings().auto_rework_rounds, 2);
+  eq('默认自动互搏轮数', core.loadSettings().auto_rework_rounds, 3);
   core.saveSettings({ role_defaults: {
     plan: { agent: 'opencode', model: 'auto/plan' },
     dev: { agent: 'codex', model: 'gpt-6.2-sol' },
@@ -97,10 +97,12 @@ console.log('\n=== 4. 角色默认回退优先级 ===');
 
   core.saveSettings({ auto_rework_rounds: 0 });
   eq('自动互搏可关闭', core.loadSettings().auto_rework_rounds, 0);
+  core.saveSettings({ auto_rework_rounds: 5 });
+  eq('自动互搏可设 5 轮', core.loadSettings().auto_rework_rounds, 5);
   let badRounds = '';
-  try { core.saveSettings({ auto_rework_rounds: 4 }); } catch (e) { badRounds = e.message; }
-  ok('非法轮数被拒', /0\.\.3/.test(badRounds), badRounds);
-  core.saveSettings({ auto_rework_rounds: 2 });
+  try { core.saveSettings({ auto_rework_rounds: 6 }); } catch (e) { badRounds = e.message; }
+  ok('非法轮数被拒', /0\.\.5/.test(badRounds), badRounds);
+  core.saveSettings({ auto_rework_rounds: 3 });
 
   // 异构 Agent：项目默认不能跨到别的角色 / 别的 Agent 上
   core.saveSettings({ role_defaults: {

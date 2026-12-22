@@ -89,8 +89,8 @@ export const DEFAULT_SETTINGS = {
   classify: true,                       // 关掉就只收不判
   // done 超过这么多天就自动归档。一年调一次的参数，所以只放库里，不做输入框。
   archive_after_days: 30,
-  // 自动互搏上限：0 = 完全退回人工 rework；默认 2 轮。
-  auto_rework_rounds: 2,
+  // 自动互搏上限：0 = 完全退回人工 rework；默认 3 轮，可设 0..5。
+  auto_rework_rounds: 3,
   role_defaults: emptyRoleDefaults(),
   feishu: DEFAULT_FEISHU_SETTINGS
 };
@@ -478,6 +478,7 @@ export function createCore(dataDir) {
       effort: r.effort || '',
       slot: r.slot || '',
       read_only: Number(r.read_only || 0) === 1,
+      timeout_ms: r.timeout_ms == null ? null : Number(r.timeout_ms),
       status: r.status,
       // 任务上下文是否已经随某一轮发过；空 = 下一条消息要补一次
       context_seeded_at: r.context_seeded_at ?? null,
@@ -2626,7 +2627,7 @@ export function createCore(dataDir) {
     out.role_defaults = normalizeRoleDefaults(out.role_defaults);
     out.feishu = normalizeFeishuSettings(out.feishu);
     const rounds = Number(out.auto_rework_rounds);
-    out.auto_rework_rounds = Number.isInteger(rounds) && rounds >= 0 && rounds <= 3 ? rounds : 2;
+    out.auto_rework_rounds = Number.isInteger(rounds) && rounds >= 0 && rounds <= 5 ? rounds : 3;
     return out;
   }
 
@@ -2650,7 +2651,7 @@ export function createCore(dataDir) {
     }
     if (patch.auto_rework_rounds !== undefined) {
       const n = Number(patch.auto_rework_rounds);
-      if (!Number.isInteger(n) || n < 0 || n > 3) throw new Error('auto_rework_rounds 必须是 0..3 的整数');
+      if (!Number.isInteger(n) || n < 0 || n > 5) throw new Error('auto_rework_rounds 必须是 0..5 的整数');
       next.auto_rework_rounds = n;
     }
     // 归档阈值不做 UI，但要让脚本/CLI 能改；非法值直接拒，别留下一个「永不归档」的 0

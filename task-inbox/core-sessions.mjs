@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { ROLES, ROLE_PROMPTS } from './collaboration.mjs';
+import { redactSecrets } from './redact.mjs';
 import { projectLegacy, renderRules, verificationQuestionId } from './plan-rules.mjs';
 
 export function createSessionStore({
@@ -73,6 +74,42 @@ export function createSessionStore({
    * 生成。这样「建会话」和「真的能跑」是两件事：CLI 没装好也能先把卡挂上，
    * 失败信息在第一次发送时给，而不是在建会话时假装成功。
    */
+  const MIN_TIMEOUT_MS = 60 * 1000;
+  const MAX_TIMEOUT_MS = 24 * 60 * 60 * 1000;
+
+  function normalizeExternalSessionId(agent, raw) {
+    let s = String(raw == null ? '' : raw).trim();
+    if (!s) return null;
+    if (agent === 'codex') {
+      s = s.replace(/^codex:\/\/threads\//i, '').replace(/\/+$/, '');
+      if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s)) {
+        throw new Error('Codex 外部会话 ID 格式不正确（应为 UUID 或 codex://threads/... 链接）');
+      }
+      return s;
+    }
+    if (agent === 'opencode') {
+      if (!/^ses_[A-Za-z0-9_-]{4,120}$/.test(s)) {
+        throw new Error('OpenCode 外部会话 ID 格式不正确（应以 ses_ 开头）');
+      }
+      return s;
+    }
+    if (!/^[A-Za-z0-9_.:-]{4,200}$/.test(s)) {
+      throw new Error('外部会话 ID 格式不正确');
+    }
+    return s;
+  }
+
+  function normalizeTimeoutMs(raw) {
+    if (raw === undefined || raw === null || raw === '') return null;
+    const n = Number(raw);
+    if (!Number.isInteger(n)) throw new Error('超时须为整数毫秒（0 表示不限时）');
+    if (n === 0) return 0;
+    if (n < MIN_TIMEOUT_MS || n > MAX_TIMEOUT_MS) {
+      throw new Error('超时须为 0（不限时）或 1 分钟至 24 小时');
+    }
+    return n;
+  }
+
   function createSession(input = {}) {
     const d = conn();
     const taskId = String(input.taskId || '').trim();
@@ -99,28 +136,46 @@ export function createSessionStore({
     const now = nowIso();
     const slot = String(input.slot || '').trim();
     if (slot && !/^[a-z0-9_-]{1,80}$/.test(slot)) throw new Error('非法派工槽位: ' + slot);
+    const externalSessionId = normalizeExternalSessionId(
+      agent, input.externalSessionId !== undefined ? input.externalSessionId : input.external_session_id
+    );
+    if (externalSessionId) {
+      const dup = d.get(
+        'SELECT id, task_id FROM agent_sessions WHERE agent = ? AND external_session_id = ? LIMIT 1',
+        [agent, externalSessionId]
+      );
+      if (dup) throw new Error('这个外部会话已挂载（任务 ' + dup.task_id + '），不能重复绑定');
+    }
+    const timeoutMs = normalizeTimeoutMs(
+      input.timeoutMs !== undefined ? input.timeoutMs : input.timeout_ms
+    );
+    // 挂载已有外部会话时，它本身已有上下文：默认标记已注入当前版本，避免把任务卡模板重复塞进去。
+    const seedAttached = Boolean(externalSessionId) && input.skipInitialContext !== false;
+    const contextSeededAt = seedAttached ? now : null;
+    const contextVersion = seedAttached ? Number(getTaskContext(taskId)?.version || 0) : 0;
     const s = {
       id: newSessionId(),
       task_id: taskId,
       role,
       agent,
-      external_session_id: null,
+      external_session_id: externalSessionId,
       working_directory: workingDirectory,
       model: input.model ? String(input.model).trim() : null,
       effort: cleanEffort(input.effort),
       slot: slot || null,
+      timeout_ms: timeoutMs,
       status: 'idle',
       created_at: now,
       updated_at: now
     };
     d.run(
       `INSERT INTO agent_sessions
-         (id, task_id, role, agent, external_session_id, working_directory, model, effort, slot, read_only, status, created_at, updated_at)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+         (id, task_id, role, agent, external_session_id, working_directory, model, effort, slot, read_only, timeout_ms, status, context_seeded_at, context_version, created_at, updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [s.id, s.task_id, s.role, s.agent, s.external_session_id, s.working_directory,
         s.model, s.effort || null, s.slot,
         ['review', 'plan'].includes(role) && input.readOnly === true ? 1 : 0,
-        s.status, s.created_at, s.updated_at]
+        s.timeout_ms, s.status, contextSeededAt, contextVersion, s.created_at, s.updated_at]
     );
     return getSession(s.id);
   }
@@ -138,6 +193,15 @@ export function createSessionStore({
     if (fields.model !== undefined) {
       sets.push('model = ?');
       args.push(fields.model ? String(fields.model).trim() : null);
+    }
+    if (fields.timeout_ms !== undefined || fields.timeoutMs !== undefined) {
+      const nextTimeout = normalizeTimeoutMs(
+        fields.timeoutMs !== undefined ? fields.timeoutMs : fields.timeout_ms
+      );
+      if (nextTimeout !== (cur.timeout_ms ?? null)) {
+        sets.push('timeout_ms = ?');
+        args.push(nextTimeout);
+      }
     }
     if (fields.working_directory !== undefined) {
       const dir = String(fields.working_directory || '').trim();
@@ -350,7 +414,7 @@ export function createSessionStore({
 
     // 事件文件保留完整流；这里只截展示用正文。200 KB 已经远大于一屏，
     // 再大只会拖慢 /api/sessions 的响应。
-    let text = String(result.resultText || '');
+    let text = redactSecrets(String(result.resultText || ''));
     const MAX = 200 * 1024;
     if (text.length > MAX) {
       text = text.slice(0, MAX) + '\n[结果超过 200 KB，已截断；完整事件见 events_file]';
@@ -386,13 +450,15 @@ export function createSessionStore({
             SET status = ?, result_text = ?, error = ?, exit_code = ?,
                 ended_at = ?, updated_at = ?${usageSet}
           WHERE id = ?`,
-        [status, text, String(result.error || '').slice(0, 4000),
+        [status, text, redactSecrets(String(result.error || '')).slice(0, 4000),
           result.exitCode === undefined || result.exitCode === null ? null : Number(result.exitCode),
           now, now, ...usageValues, turnId]
       );
       // 一轮结束后会话本身是可用的；只有「不知道这一轮到底跑完没有」才留 unknown。
       d.run('UPDATE agent_sessions SET status = ?, updated_at = ? WHERE id = ?',
         [status === 'unknown' ? 'unknown' : 'idle', now, cur.session_id]);
+      d.run('UPDATE tasks SET updated_at = ? WHERE id = (SELECT task_id FROM agent_sessions WHERE id = ?)',
+        [now, cur.session_id]);
     });
     const finished = getTurn(turnId);
     try {
@@ -884,7 +950,7 @@ export function createSessionStore({
   function recordTestEvidence(input = {}) {
     const taskId = String(input.taskId || '').trim();
     requireTask(taskId);
-    const command = String(input.command || '').trim();
+    const command = redactSecrets(String(input.command || '').trim());
     if (!command) throw new Error('测试证据缺少命令');
     const exitCode = typeof input.exitCode === 'string' && input.exitCode.trim()
       ? Number(input.exitCode) : input.exitCode;
@@ -901,7 +967,7 @@ export function createSessionStore({
     if (!diff || diff.task_id !== taskId || diff.kind !== 'diff' || diff.check_state !== 'checked') {
       throw new Error('测试证据必须绑定当前已核验的 Diff');
     }
-    const content = String(input.log || input.content || '');
+    const content = redactSecrets(String(input.log || input.content || ''));
     const execution = input.execution;
     const rel = 'artifacts/test-evidence-' + Date.now().toString(36) + '-'
       + crypto.randomBytes(4).toString('hex') + '.log';
@@ -1022,6 +1088,7 @@ export function createSessionStore({
       [taskId, version, String(input.requirementHash || ''), body,
         JSON.stringify(structured), String(input.source || 'manual'), now]
     );
+    d.run('UPDATE tasks SET updated_at = ? WHERE id = ?', [now, taskId]);
     if (!input.skipDecisionSupersede) {
       supersedeOpenDecisions(taskId, version);
     }

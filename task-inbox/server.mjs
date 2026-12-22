@@ -33,6 +33,7 @@ const { sourceVersionHash } = await loadLocal('readonly-workspace.mjs');
 const { createTurnSummarizer } = await loadLocal('summary.mjs');
 const { listModels } = await loadLocal('models.mjs');
 const { runProjectTest } = await loadLocal('project-tests.mjs');
+const { gitWorkspaceSummary } = await loadLocal('workspace-version.mjs');
 const { createAutopilot } = await loadLocal('autopilot.mjs');
 const { createFeishuBridge } = await loadLocal('feishu-bridge.mjs');
 const { startReview, decideReview, reviewReadiness, setReviewAcceptance } = await loadLocal('review.mjs');
@@ -581,9 +582,11 @@ function taskTurnsFor(core, taskId) {
   return out.sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
 }
 
-function materialForTask(core, task, role, sourceTurnId) {
+function materialForTask(core, task, role, sourceTurnId = null, diffId = null) {
   const turns = taskTurnsFor(core, task.id);
-  const sourceDiff = sourceTurnId && core.listArtifacts(task.id, { kind: 'diff', sourceId: sourceTurnId, limit: 1 })[0];
+  const sourceDiff = (diffId && core.getArtifact(diffId))
+    || (sourceTurnId && core.listArtifacts(task.id, { kind: 'diff', sourceId: sourceTurnId, limit: 1 })[0])
+    || null;
   // 材料给审阅时，不能把审阅自己的上一轮算进「开发交付」；否则每发一次，
   // 材料 hash 就变，幂等键也跟着失效。
   const sourceTurns = turns.filter((x) => x.session_role !== role);
@@ -592,15 +595,25 @@ function materialForTask(core, task, role, sourceTurnId) {
   const targetTurnIds = new Set(turns.filter((x) => x.session_role === role).map((x) => x.id));
   const cv = currentVerificationFor(core, task);
   const rp = core.latestRolePrompt(role);
+  const project = task.project_id ? core.getProject(task.project_id) : core.findProject(task.project);
+  const reviewWorkspace = sourceDiff?.meta?.workspace
+    || targetSessions.at(-1)?.working_directory
+    || project?.dirs?.find(d => d.primary)?.path
+    || project?.dirs?.[0]?.path
+    || '';
+  const allowWorkspaceRead = role === 'review' && !!reviewWorkspace;
+  const workspaceSummary = allowWorkspaceRead ? gitWorkspaceSummary(reviewWorkspace) : '';
   return buildMaterialPreview({
     task, role,
     rolePrompt: rp ? rp.prompt : undefined,
     rolePromptVersion: rp ? rp.version : 0,
     context: core.getTaskContext(task.id),
     verification: cv.valid || null,
+    allowWorkspaceRead,
+    workspaceSummary,
     artifacts: core.listArtifacts(task.id, { limit: 200 })
       .filter((a) => !(a.source_kind === 'turn' && targetTurnIds.has(a.source_id)))
-      .filter(a => !sourceTurnId || a.kind !== 'diff' || a.source_id === sourceTurnId)
+      .filter(a => !sourceTurnId || a.kind !== 'diff' || (sourceDiff ? a.id === sourceDiff.id : a.source_id === sourceTurnId))
       .filter(a => !sourceTurnId || a.kind !== 'test' || a.meta?.diff_id === sourceDiff?.id)
       .map((a) => {
         if (a.kind === 'test') {
@@ -608,7 +621,11 @@ function materialForTask(core, task, role, sourceTurnId) {
         }
         if (a.kind !== 'diff' && a.kind !== 'log') return a;
         try {
-          return { ...a, excerpt: fs.readFileSync(core.artifactPath(a.id), 'utf8').slice(0, 12000) };
+          const text = fs.readFileSync(core.artifactPath(a.id), 'utf8');
+          const excerpt = text.length > 24000
+            ? text.slice(0, 24000) + '\n[Diff 超长已截断，完整内容请直接读取工作区文件]'
+            : text;
+          return { ...a, excerpt };
         } catch { return a; }
       }),
     lastTurn: sourceTurnId ? core.getTurn(sourceTurnId) : sourceTurns.at(-1),
@@ -1678,7 +1695,7 @@ export function start(core, opts = {}) {
   });
   autopilot = createAutopilot({ core, runner, verifyQueue,
     currentVerification: task => currentVerificationFor(core, task),
-    reviewMaterial: (task, turnId) => materialForTask(core, task, 'review', turnId) });
+    reviewMaterial: (task, turnId, diffId) => materialForTask(core, task, 'review', turnId, diffId) });
   const recoveredTurns = runner.recover();
   // 能力登记是观测事实，不阻塞启动；失败标 unknown 即可。
   Promise.resolve(runner.listCapabilities?.()).then((list) => {

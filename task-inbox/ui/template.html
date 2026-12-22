@@ -257,14 +257,16 @@
           </label>
         </div>
         <div class="field">
-          <label for="c-rework-rounds">自动互搏轮数（0–3）</label>
+          <label for="c-rework-rounds">自动互搏轮数（0–5）</label>
           <select id="c-rework-rounds" class="sel-native" data-sel="field">
             <option value="0">0 · 关闭自动打回</option>
             <option value="1">1 轮</option>
-            <option value="2">2 轮（默认）</option>
-            <option value="3">3 轮</option>
+            <option value="2">2 轮</option>
+            <option value="3">3 轮（默认）</option>
+            <option value="4">4 轮</option>
+            <option value="5">5 轮</option>
           </select>
-          <div class="hint">方案审阅与开发/实现审阅默认最多自动往返 2 轮；0 = 只由人点击退回。</div>
+          <div class="hint">方案审阅与开发/实现审阅的明确必改项会自动往返修复（默认最多 3 轮），仅达上限或需业务拍板时才打断人；0 = 每次都由人手动确认。</div>
         </div>
 
         <div class="cfg-card">

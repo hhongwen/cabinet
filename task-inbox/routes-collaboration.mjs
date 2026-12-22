@@ -64,10 +64,16 @@ export async function handleCollaborationRoutes(req, res, p, url, {
               throw new HttpError(400, (agent === 'opencode' ? 'OpenCode' : agent) + ' 不可用，先确认 CLI 装好');
             }
 
+            const externalSessionId = b.external_session_id !== undefined
+              ? b.external_session_id : b.externalSessionId;
+            const timeoutMs = b.timeout_ms !== undefined ? b.timeout_ms : b.timeoutMs;
+            const hasExternalId = String(externalSessionId == null ? '' : externalSessionId).trim() !== '';
+
             // 同一张卡的同一个角色 + Agent，默认复用最近那条会话。
+            // 显式挂载外部会话 ID 或 force=true 时不走复用分支。
             // 但「手选了一个不同的模型」不能被旧会话静默吞掉：
             // 没跑过首轮就直接改模型；跑过了就新开一条，别污染旧上下文。
-            if (b.force !== true) {
+            if (b.force !== true && !hasExternalId) {
               const existing = core.listSessions(taskId)
                 .filter((s) => s.role === role && s.agent === agent && s.status !== 'unknown')
                 .sort((x, y) => String(y.updated_at).localeCompare(String(x.updated_at)))[0];
@@ -82,9 +88,19 @@ export async function handleCollaborationRoutes(req, res, p, url, {
               }
             }
 
-            const session = core.createSession({
-              taskId, role, agent, workingDirectory, model
-            });
+            let session;
+            try {
+              session = core.createSession({
+                taskId, role, agent, workingDirectory, model,
+                ...(hasExternalId ? { externalSessionId } : {}),
+                ...(timeoutMs !== undefined ? { timeoutMs } : {})
+              });
+            } catch (e) {
+              const msg = String(e.message || e);
+              if (/已挂载/.test(msg)) throw new HttpError(409, msg);
+              if (/格式不正确|超时须为|非法|工作目录/.test(msg)) throw new HttpError(400, msg);
+              throw e;
+            }
             return json(res, 200, { session, created: true });
           }
 
@@ -101,6 +117,19 @@ export async function handleCollaborationRoutes(req, res, p, url, {
             if (!st) return json(res, 404, { error: '会话不存在' });
             return json(res, 200, st);
           }
+          if (req.method === 'PATCH') {
+            if (!core.getSession(sessionId)) return json(res, 404, { error: '会话不存在' });
+            const b = await readBody(req);
+            const fields = {};
+            if (b.model !== undefined) fields.model = b.model;
+            if (b.timeout_ms !== undefined) fields.timeout_ms = b.timeout_ms;
+            if (b.timeoutMs !== undefined) fields.timeoutMs = b.timeoutMs;
+            try {
+              return json(res, 200, { session: core.updateSession(sessionId, fields) });
+            } catch (e) {
+              throw new HttpError(400, String(e.message || e));
+            }
+          }
           if (req.method === 'DELETE') {
             if (!core.getSession(sessionId)) return json(res, 404, { error: '会话不存在' });
             try {
@@ -112,7 +141,7 @@ export async function handleCollaborationRoutes(req, res, p, url, {
               throw e;
             }
           }
-          return json(res, 405, { error: '用 GET 或 DELETE' });
+          return json(res, 405, { error: '用 GET、PATCH 或 DELETE' });
         }
       }
 
@@ -460,34 +489,67 @@ export async function handleCollaborationRoutes(req, res, p, url, {
           }
           if (req.method === 'POST') {
             const b = await readBody(req);
-            const role = String(b.role || 'review');
             const target = core.getSession(String(b.targetSessionId || ''));
             if (!target) return json(res, 404, { error: '接收 Session 不存在' });
             if (target.task_id !== id) return json(res, 400, { error: '接收 Session 不属于这个任务' });
             if (!runner) return json(res, 400, { error: 'Agent 未启用' });
-            // 交接只能发送用户实际预览并确认过的固定材料；缺预览或预览
-            // 与当前依据不一致都不能发送，避免“看到的”和“发出去的”不同。
-            if (!b.previewId) {
-              return json(res, 400, { error: '发送固定材料前必须先生成并确认预览' });
+
+            let role;
+            let body;
+            let materialHash;
+            let refs;
+            let key;
+
+            if (b.mode === 'relay') {
+              body = String(b.text || '').trim();
+              if (!body) return json(res, 400, { error: '转发内容不能为空' });
+              if (core.openTurn(target.id)) {
+                return json(res, 409, { error: '接收会话还有一轮没结束，请稍后再转发' });
+              }
+              if (autopilot?.busy(id)) {
+                return json(res, 409, { error: '请等待当前自动接力完成，或先停止' });
+              }
+              role = target.role || 'dev';
+              const sourceSessionId = String(b.sourceSessionId || b.source_session_id || '').trim() || null;
+              const sourceTurnId = String(b.sourceTurnId || b.source_turn_id || '').trim() || null;
+              materialHash = crypto.createHash('sha256').update(body).digest('hex');
+              refs = {
+                kind: 'relay',
+                ...(sourceSessionId ? { sourceSessionId } : {}),
+                ...(sourceTurnId ? { sourceTurnId } : {})
+              };
+              key = crypto.createHash('sha256').update([
+                id, 'relay', target.id, sourceTurnId || '', materialHash
+              ].join('|')).digest('hex');
+            } else {
+              role = String(b.role || 'review');
+              // 交接只能发送用户实际预览并确认过的固定材料；缺预览或预览
+              // 与当前依据不一致都不能发送，避免“看到的”和“发出去的”不同。
+              if (!b.previewId) {
+                return json(res, 400, { error: '发送固定材料前必须先生成并确认预览' });
+              }
+              const saved = core.getMaterialPreview(String(b.previewId));
+              if (!saved || saved.task_id !== id) return json(res, 400, { error: '材料预览不存在' });
+              if (saved.role !== role) return json(res, 400, { error: '材料角色不匹配' });
+              const current = materialFor(t, role);
+              if (current.hash !== saved.hash) {
+                return json(res, 409, { error: '材料依据已变化，请重新预览再发送', preview: saved });
+              }
+              body = saved.body;
+              materialHash = saved.hash;
+              refs = saved.refs;
+              key = crypto.createHash('sha256').update([
+                id, role, target.id, target.agent, saved.hash
+              ].join('|')).digest('hex');
             }
-            const saved = core.getMaterialPreview(String(b.previewId));
-            if (!saved || saved.task_id !== id) return json(res, 400, { error: '材料预览不存在' });
-            if (saved.role !== role) return json(res, 400, { error: '材料角色不匹配' });
-            const current = materialFor(t, role);
-            if (current.hash !== saved.hash) {
-              return json(res, 409, { error: '材料依据已变化，请重新预览再发送', preview: saved });
-            }
-            const preview = saved;
-            const key = crypto.createHash('sha256').update([
-              id, role, target.id, target.agent, preview.hash
-            ].join('|')).digest('hex');
+
             const prior = core.getHandoffByKey(key);
             if (prior && prior.status !== 'failed') {
               return json(res, 200, { handoff: prior, queued: false, reason: 'same handoff already exists' });
             }
             const handoff = core.createHandoff({
               taskId: id, role, targetSessionId: target.id, targetAgent: target.agent,
-              materialHash: preview.hash, body: preview.body, refs: preview.refs,
+              materialHash, body, refs,
               idempotencyKey: key, status: 'created'
             });
             if (!core.claimHandoff(handoff.id)) {
@@ -497,7 +559,7 @@ export async function handleCollaborationRoutes(req, res, p, url, {
               });
             }
             try {
-              const started = runner.start({ sessionId: target.id, text: preview.body, raw: true });
+              const started = runner.start({ sessionId: target.id, text: body, raw: true });
               // turn_id 先落库：进程如果死在「已发送、未回执」窗口，重启才能核对。
               core.updateHandoff(handoff.id, { turnId: started.turn.id });
               Promise.resolve(started.done).then((turn) => {
@@ -667,7 +729,7 @@ export async function handleCollaborationRoutes(req, res, p, url, {
       }
 
       {
-        const flow = p.match(/^\/api\/tasks\/([^/]+)\/(dispatch|review-plan|blind-plan|rework|sign-off|stop|delivery)$/);
+        const flow = p.match(/^\/api\/tasks\/([^/]+)\/(dispatch|review-plan|blind-plan|rework|confirm-delivery|sign-off|stop|delivery)$/);
         if (flow) {
           const id = decodeURIComponent(flow[1]);
           const action = flow[2];
@@ -680,7 +742,7 @@ export async function handleCollaborationRoutes(req, res, p, url, {
           if (action === 'delivery' || req.method !== 'POST') return json(res, 405, { error: '方法不支持' });
           if (action === 'stop') { autopilot.stop(id); return json(res, 200, { stopped: true }); }
           const b = await readBody(req);
-          if (action === 'sign-off') return json(res, 200, autopilot.signOff(id, b?.acknowledgedDeliveryId));
+          if (action === 'sign-off') return json(res, 200, autopilot.signOff(id, b?.acknowledgedDeliveryId, b?.note));
           if (action === 'review-plan') {
             try {
               autopilot.reviewPlan(id, b || {});
@@ -690,6 +752,12 @@ export async function handleCollaborationRoutes(req, res, p, url, {
           } else if (action === 'blind-plan') {
             try {
               autopilot.blindPlan(id, b || {});
+            } catch (e) {
+              return json(res, 400, { error: e.message });
+            }
+          } else if (action === 'confirm-delivery') {
+            try {
+              autopilot.confirmDelivery(id, b || {});
             } catch (e) {
               return json(res, 400, { error: e.message });
             }

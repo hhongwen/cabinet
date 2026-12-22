@@ -154,7 +154,7 @@ export function openSqlite(file) {
 // ---------- schema ----------
 
 // 版本号存在 meta 里。加字段时：把 SCHEMA_VERSION +1，在 MIGRATIONS 里补一条。
-export const SCHEMA_VERSION = 34;
+export const SCHEMA_VERSION = 35;
 
 const FEISHU_SCHEMA = `
 CREATE TABLE IF NOT EXISTS feishu_bindings (
@@ -345,6 +345,7 @@ CREATE TABLE IF NOT EXISTS agent_sessions (
   effort              TEXT,                          -- 推理档位；NULL/空 = CLI 默认
   slot                TEXT,                          -- 派工槽位；NULL = 按 role 兼容匹配
   read_only           INTEGER NOT NULL DEFAULT 0,
+  timeout_ms          INTEGER,                       -- 单轮超时（ms）；NULL = 全局默认，0 = 不限时
   status              TEXT NOT NULL DEFAULT 'idle',
   context_seeded_at   TEXT,                          -- 任务上下文已随首轮发送的时间
   context_version     INTEGER NOT NULL DEFAULT 0,    -- 已发送的 TaskContext 版本
@@ -1219,6 +1220,12 @@ CREATE INDEX IF NOT EXISTS idx_review_cases_task ON review_cases(task_id, create
   33: db => {
     if (!db.all('PRAGMA table_info(session_turns)').some(col => col.name === 'metrics')) {
       db.exec('ALTER TABLE session_turns ADD COLUMN metrics TEXT');
+    }
+  },
+  // v34 → v35：会话级单轮超时（NULL = 全局默认，0 = 不限时）
+  34: db => {
+    if (!db.all('PRAGMA table_info(agent_sessions)').some(col => col.name === 'timeout_ms')) {
+      db.exec('ALTER TABLE agent_sessions ADD COLUMN timeout_ms INTEGER');
     }
   }
 };

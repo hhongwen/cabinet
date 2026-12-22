@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { buildTaskContext } from './agent.mjs';
+import { buildTaskContext, formatProjectAgents } from './agent.mjs';
 import {
   buildMaterialPreview, parseReviewResult, REVIEW_OUTPUT, REVIEW_SCHEMA, ROLE_PROMPTS
 } from './collaboration.mjs';
@@ -17,6 +17,130 @@ const message = err => String(err?.message || err || '').slice(0, 500);
 const excerpt = (value, max = 800) => String(value || '').trim().slice(0, max);
 const planTextOf = turn => String(turn?.result_text || turn?.summary || '');
 const planHashOf = text => crypto.createHash('sha256').update(String(text || '')).digest('hex');
+
+const clipText = (value, max = 60) => {
+  const s = String(value || '').replace(/\s+/g, ' ').trim();
+  return s.length > max ? s.slice(0, max) + '…' : s;
+};
+
+function firstSentence(value, max = 60) {
+  const s = String(value || '').replace(/\s+/g, ' ').trim();
+  if (!s) return '';
+  const cut = s.search(/[。！？!?\n]/);
+  const head = cut > 0 && cut <= max ? s.slice(0, cut + 1) : s;
+  return clipText(head, max);
+}
+
+function stripShellWrapper(cmd) {
+  let s = String(cmd || '').replace(/\s+/g, ' ').trim();
+  const m = s.match(/^(?:\/usr\/bin\/|\/bin\/)?(?:zsh|bash|sh)\s+-[a-z]*c\s+([\s\S]+)$/);
+  if (m) {
+    s = m[1].trim();
+    if ((s.startsWith('"') && s.endsWith('"')) || (s.startsWith("'") && s.endsWith("'"))) {
+      s = s.slice(1, -1).trim();
+    }
+  }
+  return s;
+}
+
+function shortPath(raw, workdir) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  let rel = s;
+  if (workdir && path.isAbsolute(s)) {
+    const candidate = path.relative(workdir, s);
+    if (candidate && !candidate.startsWith('..') && !path.isAbsolute(candidate)) rel = candidate;
+  }
+  return clipText(rel.split(path.sep).join('/'), 56);
+}
+
+const TOOL_FAIL_LABEL = {
+  read: '读取', grep: '检索', glob: '查找', edit: '修改', multiedit: '修改',
+  write: '写入', apply_patch: '修改', patch: '修改', shell: '执行命令'
+};
+
+/**
+ * 把 Codex / OpenCode 实测 JSONL 事件映射为单行进度动作（不猜测未实测字段）。
+ * OpenCode 的 tool_use 在工具完成后才上报，因此用「已…」；Codex 命令有起止事件。
+ */
+export function describeAgentEvent(ev, workdir = '') {
+  if (!ev || typeof ev !== 'object') return null;
+  if (ev.type === 'tool_use' && ev.part && typeof ev.part === 'object') {
+    const tool = String(ev.part.tool || '').trim();
+    const state = ev.part.state && typeof ev.part.state === 'object' ? ev.part.state : {};
+    if (state.status === 'error') {
+      const label = TOOL_FAIL_LABEL[tool] || (tool.startsWith('openviking_') ? '查询记忆' : tool || '工具');
+      return { text: label + '失败', tone: 'warn' };
+    }
+    const input = state.input && typeof state.input === 'object' ? state.input : {};
+    const targetPath = shortPath(input.path || input.filePath || input.file_path, workdir);
+    if (tool === 'read') return { text: targetPath ? '已读取 ' + targetPath : '已读取文件', tone: '' };
+    if (tool === 'grep') {
+      const pat = clipText(input.pattern, 40);
+      return { text: pat ? '已检索 ' + pat : '已检索代码', tone: '' };
+    }
+    if (tool === 'glob') {
+      const pat = clipText(input.pattern, 40);
+      return { text: pat ? '已查找 ' + pat : '已查找文件', tone: '' };
+    }
+    if (tool === 'edit' || tool === 'multiedit') return { text: targetPath ? '已修改 ' + targetPath : '已修改文件', tone: '' };
+    if (tool === 'write') return { text: targetPath ? '已写入 ' + targetPath : '已写入文件', tone: '' };
+    if (tool === 'apply_patch' || tool === 'patch') {
+      const firstMeta = Array.isArray(state.metadata?.files) ? state.metadata.files[0] : null;
+      const metaPath = shortPath(firstMeta?.path || firstMeta?.filePath || firstMeta?.relativePath || firstMeta?.to, workdir);
+      return { text: metaPath ? '已修改 ' + metaPath : '已修改文件', tone: '' };
+    }
+    if (tool === 'shell') {
+      const cmd = clipText(stripShellWrapper(input.command), 45);
+      return { text: cmd ? '已执行 ' + cmd : '已执行命令', tone: '' };
+    }
+    if (tool.startsWith('openviking_')) {
+      const q = clipText(input.query || input.pattern || (Array.isArray(input.uris) ? input.uris[0] : input.uri), 40);
+      return { text: q ? '已查询记忆 ' + q : '已查询记忆', tone: '' };
+    }
+    return tool ? { text: '已调用 ' + clipText(tool, 30), tone: '' } : null;
+  }
+  if (ev.type === 'retry') {
+    const attempt = Number(ev.attempt);
+    return { text: attempt > 0 ? '模型请求重试中（第 ' + attempt + ' 次）' : '模型请求重试中', tone: 'warn' };
+  }
+  if (ev.type === 'text') {
+    const raw = String(ev.part?.text || '').trim();
+    if (!raw || raw.length > 120 || /^[\[{#`]/.test(raw)) return null;
+    const line = firstSentence(raw, 60);
+    return line ? { text: line, tone: '' } : null;
+  }
+  if (ev.item && typeof ev.item === 'object') {
+    const item = ev.item;
+    if (item.type === 'command_execution') {
+      const running = ev.type === 'item.started' || item.status === 'in_progress';
+      const verb = running ? '正在执行' : '已执行';
+      const cmd = clipText(stripShellWrapper(item.command), 45);
+      return { text: cmd ? verb + ' ' + cmd : verb + '项目命令', tone: '' };
+    }
+    if (item.type === 'file_change' && (ev.type === 'item.completed' || item.status === 'completed')) {
+      const changes = Array.isArray(item.changes) ? item.changes : [];
+      const first = shortPath(changes[0]?.path, workdir);
+      const suffix = changes.length > 1 ? ' 等 ' + changes.length + ' 个' : '';
+      return { text: first ? '已修改 ' + first + suffix : '已修改文件', tone: '' };
+    }
+    if (item.type === 'agent_message' && item.phase === 'commentary') {
+      const line = firstSentence(item.text, 60);
+      return line ? { text: line, tone: '' } : null;
+    }
+    if (item.type === 'error' && item.message) {
+      return { text: clipText(item.message, 60), tone: 'warn' };
+    }
+  }
+  if (ev.type === 'error') {
+    const rawMsg = String(ev.message || ev.error?.message || '').trim();
+    if (!rawMsg) return null;
+    const recon = rawMsg.match(/Reconnecting\.\.\.\s*(\d+\/\d+)/i);
+    if (recon) return { text: '连接重试中（' + recon[1] + '）', tone: 'warn' };
+    return { text: clipText(rawMsg, 60), tone: 'warn' };
+  }
+  return null;
+}
 
 export function baseModel(model) {
   return String(model || '').split('#')[0].trim();
@@ -124,10 +248,30 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     return project ? requirementHash(task, project, { filesDir: core.filesDir, imagesDir: core.imagesDir }) : '';
   }
 
-  function setLive(id, stage, text, files = []) {
+  function setLive(id, stage, text, files = [], extra = {}) {
     const previous = live.get(id);
-    if (previous?.stage === stage && previous.text === text && previous.files.join('\0') === files.join('\0')) return;
-    live.set(id, { stage, text, files, updated_at: new Date().toISOString() });
+    const sameStage = previous?.stage === stage;
+    const now = new Date().toISOString();
+    const activity = extra.activity !== undefined ? String(extra.activity || '') : (sameStage ? (previous.activity || '') : '');
+    const activity_tone = extra.activity_tone !== undefined
+      ? String(extra.activity_tone || '')
+      : (sameStage ? (previous.activity_tone || '') : '');
+    const started_at = extra.started_at || (sameStage && previous.started_at ? previous.started_at : now);
+    const last_event_at = extra.last_event_at || (sameStage && previous.last_event_at ? previous.last_event_at : now);
+    let recent = Array.isArray(extra.recent) ? extra.recent.slice(-5) : (sameStage && Array.isArray(previous.recent) ? previous.recent.slice(-5) : []);
+    if (extra.recordActivity && activity && recent.at(-1)?.text !== activity) {
+      recent = [...recent, { text: activity, at: now, tone: activity_tone }].slice(-5);
+    }
+    const contentSame = sameStage && previous.text === text
+      && previous.files.join('\0') === files.join('\0')
+      && (previous.activity || '') === activity
+      && (previous.activity_tone || '') === activity_tone;
+    if (contentSame) {
+      const prevMs = Date.parse(previous.last_event_at || previous.updated_at || 0) || 0;
+      const nextMs = Date.parse(last_event_at) || 0;
+      if (!extra.heartbeat || nextMs - prevMs < 1000) return;
+    }
+    live.set(id, { stage, text, files, activity, activity_tone, started_at, last_event_at, recent, updated_at: now });
     revision++;
     if (stage !== 'blocked' && previous?.stage !== stage) {
       core.emitTaskActivity({ type: 'progress', taskId: id, text });
@@ -137,11 +281,11 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
   function clearLive(id) { if (live.delete(id)) revision++; }
 
   // 自动互搏期间，Agent 的事件进度不能把「第 N/M 轮」冲掉。
-  // job.label 是这一阶段的稳定文案，agentProgress 只更新文件列表。
+  // job.label 是这一阶段的稳定文案，agentProgress 只更新文件列表与 activity。
   function setJobLive(id, job, stage, text, files = []) {
     job.stage = stage;
     job.label = text;
-    setLive(id, stage, text, files);
+    setLive(id, stage, text, files, { activity: '', activity_tone: '', recent: [] });
   }
 
   function checkTask(id) {
@@ -294,12 +438,12 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
       const devDefaults = role === 'dev' ? core.resolveRoleDefaults(currentProject, 'dev') : null;
       const devSkill = role === 'dev'
         ? skillText(devDefaults.skill || 'ponytail', ROLE_PROMPTS.dev) : null;
-      // 同一方案重试时先移除旧「已采纳的方案」段，再按完整方案重建；
-      // 这样既不会重复追加，也能修复历史版本把方案截成 12,000 字的共识。
+      // 采纳新方案或重试同一方案时，先移除旧的「已采纳的方案」段再按最新方案重建，
+      // 避免方案多次迭代（V1→V2→V3）在共识正文里层层堆叠。
       let baseBody = ctx?.body || current.brief || current.payload?.text || current.title;
-      if (planTurn && ctx?.structured?.plan_turn_id === planTurn.id) {
+      if (planTurn) {
         const marker = '\n\n## 已采纳的方案\n';
-        const at = baseBody.lastIndexOf(marker);
+        const at = baseBody.indexOf(marker);
         if (at !== -1) baseBody = baseBody.slice(0, at);
       }
       const planText = String(planTurn?.result_text || planTurn?.summary || '').trim();
@@ -327,8 +471,8 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
         planTurn ? '## 已采纳的方案\n' + planText : ''
       ].filter(Boolean).join('\n\n');
       const turnText = role === 'plan'
-        ? '依据当前需求共识和验收标准，给出可执行方案，等待人工采纳。'
-        : '按当前需求共识和验收标准执行开发。完成后简述可验证的改动。'
+        ? '依据当前需求共识和验收标准，给出可执行方案，等待人工采纳。须遵守项目 AGENTS.md 中的约束与条件路由。'
+        : '按当前需求共识和验收标准执行开发。开始修改前须先遵守项目 AGENTS.md（含分支、测试与范围约束）。完成后请用通俗语言简述：① 做了什么（核心变更）；② 怎么验收（菜单路径、访问地址或操作步骤）；③ 验证结果与已知风险。如进行了页面实测，可保存关键页面截图（PNG/JPG）并在汇报中写出相对路径。'
           + (devSkill ? '\n\n## 技能：' + devSkill.name + '\n' + devSkill.text : '');
       setLive(id, role === 'plan' ? 'planning' : 'developing', role === 'plan' ? '正在制定方案' : '正在开始开发');
       // 创建会话、写共识、改任务状态与创建首个 Turn 必须原子提交；
@@ -360,9 +504,92 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     return artifact ? { ...artifact.meta, id: artifact.id, turn_id: artifact.source_id } : null;
   }
 
+  const SCREENSHOT_MIME = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp' };
+
+  function collectDeliveryScreenshots(taskId, turn, workspace) {
+    if (!turn || !workspace) return [];
+    const text = [turn.summary, turn.result_text].filter(Boolean).join('\n');
+    if (!text) return [];
+    let realRoot;
+    try { realRoot = fs.realpathSync(workspace); } catch { return []; }
+    const candidates = new Set();
+    for (const m of text.matchAll(/!\[[^\]]*\]\(([^)\s]+)\)/g)) candidates.add(m[1]);
+    for (const m of text.matchAll(/`([^`\n]+\.(?:png|jpe?g|webp))`/gi)) candidates.add(m[1]);
+    for (const m of text.matchAll(/(?:^|[\s（(「:])((?:\.?\.?\/)?[^\s`"'（）()「」<>]+\.(?:png|jpe?g|webp))(?=$|[\s，。,；;）)」])/gim)) {
+      candidates.add(m[1]);
+    }
+    const existing = core.listArtifacts(taskId, { kind: 'screenshot', sourceId: turn.id, limit: 12 });
+    const seenHash = new Set(existing.map(a => a.sha256));
+    const collected = existing.map(a => a.id);
+    fs.mkdirSync(path.join(core.dataDir, 'artifacts', 'screenshots'), { recursive: true });
+    let idx = existing.length;
+    for (const raw of candidates) {
+      if (collected.length >= 6) break;
+      if (/^https?:\/\//i.test(raw)) continue;
+      const ext = path.extname(raw).toLowerCase();
+      const mediaType = SCREENSHOT_MIME[ext];
+      if (!mediaType) continue;
+      const resolved = path.isAbsolute(raw) ? raw : path.resolve(realRoot, raw);
+      let realFile;
+      try { realFile = fs.realpathSync(resolved); } catch { continue; }
+      const rel = path.relative(realRoot, realFile);
+      if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) continue;
+      let stat;
+      try { stat = fs.statSync(realFile); } catch { continue; }
+      if (!stat.isFile() || stat.size === 0 || stat.size > 5 * 1024 * 1024) continue;
+      const buf = fs.readFileSync(realFile);
+      const sha = crypto.createHash('sha256').update(buf).digest('hex');
+      if (seenHash.has(sha)) continue;
+      seenHash.add(sha);
+      idx++;
+      const destRel = 'artifacts/screenshots/' + turn.id + '-' + idx + ext;
+      fs.writeFileSync(path.join(core.dataDir, destRel), buf);
+      const art = core.addArtifact({
+        taskId, sourceKind: 'turn', sourceId: turn.id, kind: 'screenshot',
+        path: destRel, mediaType, checkState: 'checked',
+        meta: { name: path.basename(realFile), original_path: rel.split(path.sep).join('/') }
+      });
+      collected.push(art.id);
+    }
+    return collected;
+  }
+
+  function extractDeliveryGuide(rawText) {
+    const text = String(rawText || '').trim();
+    if (!text) return { urls: [], entry_points: [], verify_notes: [], risks: [] };
+    const urls = [...new Set((text.match(/https?:\/\/[^\s)）\]】」"'<>]+/g) || [])
+      .map(u => u.replace(/[.,;，。；]+$/, '')))].slice(0, 4);
+    const entryPoints = new Set();
+    for (const m of text.matchAll(/「([^「」\n]{2,60}→[^「」\n]{2,60})」/g)) entryPoints.add(m[1].trim());
+    for (const m of text.matchAll(/(?:菜单|页面入口|访问路径|入口位置)[：:]\s*([^\n。；;]{2,80})/g)) {
+      entryPoints.add(m[1].trim());
+    }
+    const verifyNotes = [];
+    const risks = [];
+    for (const rawLine of text.split(/\r?\n/)) {
+      const line = rawLine.replace(/^\s*[-*+•]\s*/, '').replace(/\*\*(.+?)\*\*/g, '$1').trim();
+      if (!line || line.startsWith('#') || line.length < 4) continue;
+      if (/风险|未重新执行|未执行|尚未|待核实|注意|局限|未覆盖/.test(line) && risks.length < 4) {
+        risks.push(excerpt(line, 240));
+      } else if (/验证结果|浏览器实测|页面实测|隔离测试|passed|0 failed|测试通过|实测/.test(line) && verifyNotes.length < 4) {
+        verifyNotes.push(excerpt(line, 240));
+      }
+    }
+    return {
+      urls,
+      entry_points: [...entryPoints].slice(0, 4),
+      verify_notes: verifyNotes,
+      risks
+    };
+  }
+
   function record(id, turn, details) {
-    const relative = 'artifacts/' + turn.id + '.delivery.json';
     fs.mkdirSync(path.join(core.dataDir, 'artifacts'), { recursive: true });
+    let relative = 'artifacts/' + turn.id + '.delivery.json';
+    if (fs.existsSync(path.join(core.dataDir, relative))) {
+      const stamp = Date.now().toString(36) + '-' + crypto.randomBytes(3).toString('hex');
+      relative = 'artifacts/' + turn.id + '-' + stamp + '.delivery.json';
+    }
     fs.writeFileSync(path.join(core.dataDir, relative), JSON.stringify(details), 'utf8');
     const artifact = core.addArtifact({ taskId: id, sourceKind: 'turn', sourceId: turn.id, kind: 'delivery',
       path: relative, mediaType: 'application/json', meta: details });
@@ -486,8 +713,8 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     return { ...preview, skill, skill_fallback: skill.fallback };
   }
 
-  function implementationReviewMaterial(task, devTurn, reviewer) {
-    const base = reviewMaterial(task, devTurn.id);
+  function implementationReviewMaterial(task, devTurn, reviewer, diff = null) {
+    const base = reviewMaterial(task, devTurn.id, diff?.id || null);
     const skill = skillText(reviewer.skill || 'implementation-review', '');
     return {
       body: base.body + '\n\n## 审阅技能：' + skill.name + '\n'
@@ -506,7 +733,11 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     const decisionInstruction = reviewer.slotRole.startsWith('design_review')
       ? '\n已确认口径优先，旧方案或查证与它冲突时写入 must_fix，禁止换个问法重问。代码事实、权限实现、字段是否存在由你查证，技术缺陷与待验证项归 must_fix（如必须以问题表达，以 [技术] 或 [查证] 标记），需实测的列入验收计划。仅新增且确需用户决定的业务取舍集中写入 need_decision，对应查证待确认项时保留其 [vq_...] 编号前缀。已有口径确因新证据必须改变时，question 使用 [变更:决策ID] 前缀，impact 写明新证据和影响。增量复核只检查变更、上轮必改及其影响，不重开无关事项。'
       : '';
-    const body = preview.body + decisionInstruction + '\n\n' + REVIEW_OUTPUT;
+    const projectAgents = formatProjectAgents(target.working_directory);
+    const agentsCheck = projectAgents
+      ? '\n\n' + projectAgents + '\n同时核对是否违反项目 AGENTS.md 及其中路由到的硬约束文档，违规项写入 must_fix。'
+      : '';
+    const body = preview.body + agentsCheck + decisionInstruction + '\n\n' + REVIEW_OUTPUT;
     let schemaPath = '';
     try {
       if (target.agent === 'codex') {
@@ -556,21 +787,24 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     ].filter(Boolean).join('\n').slice(0, 6000);
   }
 
-  async function sendPlanRework(job, task, planSession, planTurn, review, round, reviewTurnId = '') {
+  async function sendPlanRework(job, task, planSession, planTurn, review, round, reviewTurnId = '', userNote = '') {
     const context = core.getTaskContext(task.id);
+    const noteText = excerpt(userNote, 3000);
+    const noteHash = noteText ? ':' + crypto.createHash('sha256').update(noteText).digest('hex').slice(0, 8) : '';
     const body = ['设计审阅要求修订方案（第 ' + (round + 1) + ' 轮）：',
-      '按当前共识消解旧文冲突，移除已回答的问题，逐项修复技术缺陷并同步更新验收标准。只返回完整新版方案，不改代码，不启动开发。',
+      '按当前共识与人工意见消解旧文冲突，移除已回答的问题，逐项修复技术缺陷并同步更新验收标准。只返回完整新版方案，不改代码，不启动开发。',
       '## 当前共识', context?.body || task.brief || task.payload?.text || task.title,
+      ...(noteText ? ['## 人工补充意见（优先遵循）', noteText] : []),
       '## 上轮必改项', findingsText({...review, summary:''}) || '按新确认口径修订',
       '## 待修订原文', planTurn.result_text || planTurn.summary].join('\n');
     const delivered = await deliverHandoff(job, {
       taskId: task.id, role: 'plan', targetSession: planSession, body,
-      key: 'autopilot-plan-rework:' + planTurn.id + ':v' + (context?.version || 0) + ':r' + (round + 1) + ':' + reviewTurnId,
+      key: 'autopilot-plan-rework:' + planTurn.id + ':v' + (context?.version || 0) + ':r' + (round + 1) + ':' + reviewTurnId + noteHash,
       refs: {
         slot: 'plan', plan_turn_id: planTurn.id, review_turn_id: reviewTurnId || null,
         round: round + 1
       },
-      options: { raw: true, readOnly:true, reworkReason: '方案退回' },
+      options: { raw: true, readOnly:true, reworkReason: noteText ? '人工意见修订' : '方案退回' },
       claimMessage: '方案修订材料已发送，待核对该会话',
       failureMessage: '方案修订未完成'
     });
@@ -764,7 +998,10 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
       picked = latestPlanTurn(id);
     }
     if (!picked) throw new Error('还没有已完成的规划，先让规划会话出方案');
-    const revise = resume && previous.plan_turn_id === picked.turn.id;
+    const userNote = excerpt(input.note, 3000);
+    const manualRevise = !!(userNote || input.revise === true) && previous?.plan_turn_id === picked.turn.id
+      && ['changes_requested', 'parse_failed', 'blocked'].includes(previous?.state);
+    const revise = (resume && previous.plan_turn_id === picked.turn.id) || manualRevise;
     if (input.resumeReviewId && (!revise || (!synthesisForTurn(id, picked.turn.id)
         && latestPlanTurn(id)?.turn.id !== picked.turn.id))) throw new Error('规划已更新，请核对新版本');
     const primary = reviewerFor(task, project, picked.session, 'design_review', { required: true });
@@ -778,7 +1015,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
       }
     }
     const settings = core.loadSettings();
-    const maxRounds = Math.max(0, Math.min(3, Number(settings.auto_rework_rounds) || 0));
+    const maxRounds = Math.max(0, Math.min(5, Number(settings.auto_rework_rounds) || 0));
     // 同一 plan Turn 可以显式重审；历史次数进入幂等键，重试不会撞上一轮的已发送记录。
     const attempt = core.listArtifacts(id, { kind: 'plan_review', limit: 200 })
       .filter(item => String(item.meta?.plan_turn_id) === String(picked.turn.id)).length;
@@ -806,8 +1043,8 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
       try {
         if (revise) {
           const current = checkBasis();
-          setJobLive(id, job, 'planning', '正在把已确认口径和必改项写入新版方案');
-          planTurn = await sendPlanRework(job, current, picked.session, planTurn, lastReview, 0, previous.review_turn_id || previous.id);
+          setJobLive(id, job, 'planning', userNote ? '正在按你的意见修订新版方案' : '正在把已确认口径和必改项写入新版方案');
+          planTurn = await sendPlanRework(job, current, picked.session, planTurn, lastReview || {}, 0, previous?.review_turn_id || previous?.id || 'manual', userNote);
           // 用户明确请求的修订不占用后续自动打回次数。
         }
         while (true) {
@@ -1054,27 +1291,13 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     return { queued: true, done };
   }
 
-  function turnFinished({ turn, session, task }) {
-    if (closed || !turn || !session || !task) return;
-    if (session.role === 'review' && !jobs.has(task.id)) clearLive(task.id);
-    if (!['plan', 'dev'].includes(session.role)) return;
-    // 盲写 job 里 Lead / Peer 并行，任意一方完成不能把 job 的阶段文案清掉。
-    if (session.role === 'plan' && jobs.has(task.id)) return;
-    if (turn.status !== 'completed' || session.role === 'plan' || task.autopilot === false) {
-      clearLive(task.id);
-      if (['failed', 'unknown'].includes(turn.status) && task.runtime_state === 'active') {
-        core.emitTaskActivity({ type: 'blocked', taskId: task.id,
-          text: turn.error || (turn.status === 'unknown' ? 'Agent 执行结果待核对' : 'Agent 执行失败') });
-      }
-      return;
-    }
-    if (jobs.has(task.id) || ['paused', 'taken_over'].includes(task.runtime_state)
-      || core.listArtifacts(task.id, { kind: 'delivery', sourceId: turn.id, limit: 1 }).length) return;
+  function runDeliveryPipeline(task, session, turn, { confirmedDiffId = null } = {}) {
     const id = task.id;
+    const reviewAttempt = confirmedDiffId ? ':c' + Date.now().toString(36) : '';
     return begin(id, async job => {
       job.chain = true;
       const settings = core.loadSettings();
-      const maxRounds = Math.max(0, Math.min(3, Number(settings.auto_rework_rounds) || 0));
+      const maxRounds = Math.max(0, Math.min(5, Number(settings.auto_rework_rounds) || 0));
       const history = [];
       let currentDevTurn = turn;
       let round = 0;
@@ -1086,13 +1309,31 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
         rounds: 0, max_rounds: maxRounds, history,
         dev_skill: initialContext?.structured?.skill || '',
         dev_skill_fallback: !!initialContext?.structured?.skill_fallback,
-        heterogeneous_warning: '', skill_fallback: !!initialContext?.structured?.skill_fallback
+        heterogeneous_warning: '', skill_fallback: !!initialContext?.structured?.skill_fallback,
+        attribution_confirmed: !!confirmedDiffId
       };
       const ensureContext = () => {
         if ((core.getTaskContext(id)?.version || 0) !== info.context_version) {
           throw new Error('需求共识已变化，请人工核对');
         }
       };
+      const resolveDeliveryDiff = (current, project, devTurn) => {
+        const direct = core.listArtifacts(id, { kind: 'diff', sourceId: devTurn.id, limit: 1 })[0];
+        if (direct?.meta?.worktree_changed && direct.check_state === 'checked') return direct;
+        // 补测/补证轮次可能未改代码；若工作区仍与本任务当前共识下最近已核验 Diff 一致，允许复用该 Diff 继续送审。
+        const reqHash = hash(current, project);
+        const candidates = core.listArtifacts(id, { kind: 'diff', limit: 20 });
+        for (const item of candidates) {
+          if (!item?.meta?.worktree_changed || item.check_state !== 'checked') continue;
+          if (!Array.isArray(item.meta.unattributed_paths) || item.meta.context_version !== info.context_version
+            || item.meta.requirement_hash !== reqHash || !item.meta.workspace) continue;
+          try {
+            if (matchesDiffVersion(readWorkspaceVersion(item.meta.workspace), item)) return item;
+          } catch { /* 工作区不可核对时跳过 */ }
+        }
+        return direct || null;
+      };
+      let activeDiff = null;
       try {
         while (true) {
           let current = checkJob(id, job, { chain: true });
@@ -1100,12 +1341,16 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
           if (!project) throw new Error('找不到任务项目');
           info.test_command = project.test_command || '';
           ensureContext();
-          const diff = core.listArtifacts(id, { kind: 'diff', sourceId: currentDevTurn.id, limit: 1 })[0];
+          const diff = resolveDeliveryDiff(current, project, currentDevTurn);
+          activeDiff = diff;
           info.diff_id = diff?.id || null;
           if (!diff?.meta?.worktree_changed || diff.check_state !== 'checked') {
             throw new Error(currentDevTurn.error || '这轮没有可验收的工作区改动');
           }
-          if (diff.meta.unattributed_paths?.length) throw new Error('本轮有归属待确认的改动，请人工核对');
+          const confirmed = !!confirmedDiffId && diff.id === confirmedDiffId;
+          if (diff.meta.unattributed_paths?.length && !confirmed) {
+            throw new Error('本轮有归属待确认的改动，请人工核对');
+          }
           if (!Array.isArray(diff.meta.unattributed_paths) || diff.meta.context_version !== info.context_version
             || diff.meta.requirement_hash !== hash(current, project)
             || !matchesDiffVersion(readWorkspaceVersion(diff.meta.workspace), diff)) {
@@ -1150,9 +1395,9 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
             break;
           }
           setJobLive(id, job, 'reviewing', '实现审阅互搏 · 第 ' + (round + 1) + ' 轮');
-          const preview = implementationReviewMaterial(current, currentDevTurn, reviewer);
+          const preview = implementationReviewMaterial(current, currentDevTurn, reviewer, diff);
           const sent = await sendReview(job, current, session, reviewer, {
-            key: 'autopilot-impl-review:' + currentDevTurn.id + ':r' + round + ':' + reviewer.slotRole,
+            key: 'autopilot-impl-review:' + currentDevTurn.id + reviewAttempt + ':r' + round + ':' + reviewer.slotRole,
             preview
           });
           current = checkJob(id, job, { chain: true });
@@ -1210,7 +1455,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
 
         if (info.state !== 'test_failed') {
           const project = projectFor(core.getTask(id));
-          const finalDiff = core.listArtifacts(id, { kind: 'diff', sourceId: currentDevTurn.id, limit: 1 })[0];
+          const finalDiff = resolveDeliveryDiff(core.getTask(id), project, currentDevTurn) || activeDiff;
           if (finalDiff) {
             info.diff_id = finalDiff.id;
             if (finalDiff.meta.context_version !== (core.getTaskContext(id)?.version || 0)
@@ -1239,15 +1484,72 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
       }
       info.rounds = round;
       if (!closed && !job.controller.signal.aborted && core.getTask(id)) {
+        try {
+          info.screenshot_ids = collectDeliveryScreenshots(id, currentDevTurn, session.working_directory);
+        } catch { /* 截图采集失败不阻断交付记录 */ }
         record(id, currentDevTurn, info);
       }
     });
+  }
+
+  function turnFinished({ turn, session, task }) {
+    if (closed || !turn || !session || !task) return;
+    if (session.role === 'review' && !jobs.has(task.id)) clearLive(task.id);
+    if (!['plan', 'dev'].includes(session.role)) return;
+    // 盲写 job 里 Lead / Peer 并行，任意一方完成不能把 job 的阶段文案清掉。
+    if (session.role === 'plan' && jobs.has(task.id)) return;
+    if (turn.status !== 'completed' || session.role === 'plan' || task.autopilot === false) {
+      clearLive(task.id);
+      if (['failed', 'unknown'].includes(turn.status) && task.runtime_state === 'active') {
+        core.emitTaskActivity({ type: 'blocked', taskId: task.id,
+          text: turn.error || (turn.status === 'unknown' ? 'Agent 执行结果待核对' : 'Agent 执行失败') });
+      }
+      return;
+    }
+    if (jobs.has(task.id) || ['paused', 'taken_over'].includes(task.runtime_state)
+      || core.listArtifacts(task.id, { kind: 'delivery', sourceId: turn.id, limit: 1 }).length) return;
+    return runDeliveryPipeline(task, session, turn);
+  }
+
+  function confirmDelivery(id, input = {}) {
+    const task = checkTask(id);
+    if (jobs.has(id) || core.listSessions(id).some(s => core.openTurn(s.id))) {
+      throw new Error('请等待当前执行结束');
+    }
+    const sheet = latestDelivery(id, task);
+    if (!sheet || sheet.state !== 'blocked') {
+      throw new Error('当前没有待核对放行的受阻交付单');
+    }
+    const diffId = typeof input?.diffId === 'string' ? input.diffId.trim() : '';
+    if (diffId && diffId !== sheet.diff_id) {
+      throw new Error('交付单改动版本已变化，请刷新后重新核对');
+    }
+    const diff = sheet.diff_id ? core.getArtifact(sheet.diff_id) : null;
+    if (!diff || !diff.meta?.worktree_changed || diff.check_state !== 'checked') {
+      throw new Error('当前没有可继续验收的工作区改动');
+    }
+    const project = projectFor(task);
+    if (!project) throw new Error('找不到任务项目');
+    if (diff.meta.context_version !== (core.getTaskContext(id)?.version || 0)
+      || diff.meta.requirement_hash !== hash(task, project)
+      || !matchesDiffVersion(readWorkspaceVersion(diff.meta.workspace), diff)) {
+      throw new Error('需求、共识或工作区已变化，请人工核对');
+    }
+    const session = core.getSession(sheet.dev_session_id);
+    const turn = core.getTurn(sheet.turn_id);
+    if (!session || session.task_id !== id || !turn) {
+      throw new Error('找不到对应的开发回合');
+    }
+    const done = runDeliveryPipeline(task, session, turn, { confirmedDiffId: diff.id });
+    setLive(id, project.test_command ? 'testing' : 'reviewing', '已确认改动归属，正在继续交付验收');
+    return { queued: true, done };
   }
 
   function delivery(id, { file, task } = {}) {
     const latest = latestDelivery(id, task);
     if (!latest) return null;
     const turn = core.getTurn(latest.turn_id);
+    const diffArt = latest.diff_id ? core.getArtifact(latest.diff_id) : null;
     const read = artifactId => artifactId && core.getArtifact(artifactId)
       ? fs.readFileSync(core.artifactPath(artifactId), 'utf8') : '';
     let files = [], testLog = '';
@@ -1257,8 +1559,25 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     } catch { /* 证据可能已被清理 */ }
     const review = core.getReviewCase(latest.review_id);
     const policy = review && core.listReviewPolicies(id).find(p => p.id === review.policy_id);
-    return { ...latest, summary: turn?.summary || excerpt(turn?.result_text, 500),
-      acceptance: policy?.acceptance_items || [],
+    const t = task || core.getTask(id);
+    const fallbackAcceptance = acceptanceItems(core.getTaskContext(id)?.body || t?.brief || '')
+      .map((text, i) => ({ id: 'ac_' + (i + 1), text }));
+    const shotArtifacts = (Array.isArray(latest.screenshot_ids) && latest.screenshot_ids.length
+      ? latest.screenshot_ids.map(sid => core.getArtifact(sid)).filter(Boolean)
+      : core.listArtifacts(id, { kind: 'screenshot', sourceId: latest.turn_id, limit: 6 }));
+    const rawReport = [turn?.summary, turn?.result_text].filter(Boolean).join('\n\n');
+    return { ...latest,
+      summary: turn?.summary || excerpt(turn?.result_text, 2400),
+      guide: extractDeliveryGuide(rawReport),
+      screenshots: shotArtifacts.map(a => ({
+        id: a.id,
+        name: a.meta?.name || path.basename(a.path),
+        original_path: a.meta?.original_path || '',
+        url: '/api/artifacts/' + encodeURIComponent(a.id)
+      })),
+      unattributed_paths: Array.isArray(diffArt?.meta?.unattributed_paths) ? diffArt.meta.unattributed_paths : [],
+      acceptance: policy?.acceptance_items?.length ? policy.acceptance_items : fallbackAcceptance,
+      acceptance_checks: review?.acceptance_checks || {},
       files: files.map(({ diff, ...entry }) => entry.file === file ? { ...entry, diff } : entry),
       test: core.getArtifact(latest.test_id)?.meta || null, test_log: testLog };
   }
@@ -1266,7 +1585,9 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
   function rework(id, input = {}) {
     const task = checkTask(id);
     const sheet = delivery(id, { task });
-    if (!sheet || !['test_failed', 'changes_requested'].includes(sheet.state)) throw new Error('当前没有可退回的交付问题');
+    if (!sheet || !['test_failed', 'changes_requested', 'ready', 'blocked'].includes(sheet.state)) {
+      throw new Error('当前没有可退回的交付问题');
+    }
     if (sheet.context_version !== (core.getTaskContext(id)?.version || 0)) throw new Error('共识已变化，请重新交办开发');
     const session = core.getSession(sheet.dev_session_id);
     if (!session || session.task_id !== id || session.role !== 'dev') throw new Error('找不到原开发会话');
@@ -1276,7 +1597,10 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
       ? ['测试失败：' + (sheet.test?.command || sheet.test_command || ''), sheet.test_log || sheet.message].join('\n') : '';
     const text = [test, ...review.map(item => [item.file, item.summary].filter(Boolean).join('：')), excerpt(input.note, 3000)]
       .filter(Boolean).join('\n\n');
-    if (!text) throw new Error('请选择需要修复的测试或审阅意见');
+    if (!text) {
+      throw new Error(['ready', 'blocked'].includes(sheet.state)
+        ? '请填写验收不符合的问题或退回原因' : '请选择需要修复的测试或审阅意见');
+    }
     const done = begin(id, job => {
       checkJob(id, job);
       return startTurn(job, session, '修复已确认的交付问题：\n\n' + text, { reworkReason: '人工退回' }).turn;
@@ -1313,7 +1637,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     return signOffDelivery(core, sheet.review_id, note ? reason + ' · ' + note : reason);
   }
 
-  function agentProgress({ session, event, files }) {
+  function agentProgress({ session, event, files = [] }) {
     const id = session.task_id;
     const isPlanReview = session.role === 'review' && (
       ['design_review', 'design_review_strong'].includes(session.slot)
@@ -1324,17 +1648,25 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
       : session.role === 'plan' ? 'planning'
       : isPlanReview ? 'plan_reviewing' : 'reviewing';
     if (!['dev', 'plan', 'review'].includes(session.role)) return;
+    const previous = live.get(id);
+    const now = new Date().toISOString();
+    let described = describeAgentEvent(event, session.working_directory);
+    if (!described && (event?.type === 'step_start' || event?.type === 'turn.started') && !previous?.activity) {
+      described = { text: '正在思考下一步', tone: '' };
+    }
+    const nextFiles = files.slice(0, 100);
+    const extra = described
+      ? { activity: described.text, activity_tone: described.tone, last_event_at: now, recordActivity: true, heartbeat: true }
+      : { last_event_at: now, heartbeat: true };
     const job = jobs.get(id);
     if (job?.label) {
-      setLive(id, job.stage || stage, job.label, files.slice(0, 100));
+      setLive(id, job.stage || stage, job.label, nextFiles, extra);
       return;
     }
-    const file = files.at(-1);
-    const text = file ? '正在处理 ' + file + '（已改 ' + files.length + ' 个文件）'
-      : event?.item?.type === 'command_execution' ? '正在执行项目命令'
-      : stage === 'plan_reviewing' ? '正在审阅方案材料'
+    const fallback = stage === 'plan_reviewing' ? '正在审阅方案材料'
       : stage === 'reviewing' ? '正在读取审阅材料' : stage === 'planning' ? '正在分析方案' : '正在处理工作区';
-    setLive(id, stage, text, files.slice(0, 100));
+    const text = described?.text || (previous?.stage === stage && previous.activity) || fallback;
+    setLive(id, stage, text, nextFiles, extra);
   }
 
   function stop(id) {
@@ -1366,7 +1698,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     return Object.fromEntries(plans.map(s => [s.id, reviewOptions(task, project, s)]));
   }
 
-  return { dispatch, blindPlan, planReviewOptions, reviewPlan, rework, signOff, stop, stopChain, close, turnFinished, agentProgress,
+  return { dispatch, blindPlan, planReviewOptions, reviewPlan, rework, confirmDelivery, signOff, stop, stopChain, close, turnFinished, agentProgress,
     delivery, planReview, planSynthesis, liveState: id => live.get(id) || null, busy: id => jobs.has(id),
     get revision() { return revision; } };
 }

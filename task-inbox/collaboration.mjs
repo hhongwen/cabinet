@@ -14,9 +14,9 @@ export const OUTCOMES = [
 export const ROLES = ['plan', 'dev', 'review', 'test', 'verification'];
 
 export const ROLE_PROMPTS = {
-  plan: '规划职责：基于目标、约束和有效证据给出方案、权衡、实施步骤与验收。不要修改代码。',
-  dev: '开发职责：在已确认目标和授权范围内实现变更，交付 Diff、测试证据、风险与未决项。',
-  review: '审阅职责：只针对指定版本核对正确性、回归风险和缺失测试，给出严重度、出处和通过/退回/证据不足。',
+  plan: '规划职责：基于目标、约束和有效证据给出方案、权衡、实施步骤与验收。先遵守项目 AGENTS.md 及相关条件路由文档，不要修改代码。',
+  dev: '开发职责：在已确认目标和授权范围内实现变更，交付 Diff、测试证据、风险与未决项。开始修改前须先遵守项目 AGENTS.md（含分支、测试与范围约束）。',
+  review: '审阅职责：只针对指定版本核对正确性、回归风险和缺失测试，给出严重度、出处和通过/退回/证据不足。同时核对是否违反项目 AGENTS.md 及相关硬约束。',
   test: '测试职责：在指定范围执行测试，记录命令、环境、退出码、日志和未覆盖项。',
   verification: '查证职责：只读核对仓库现状，区分有出处事实、建议、业务问题和运行环境未核实项。'
 };
@@ -275,18 +275,19 @@ export function buildMaterialPreview(input = {}) {
   const verification = input.verification || null;
   const artifacts = Array.isArray(input.artifacts) ? input.artifacts : [];
   const lastTurn = input.lastTurn || null;
-  const lines = [
-    '# 任务材料：' + String(task.title || ''),
-    '',
-    '## 目标与验收',
-    String(task.brief || (task.payload && task.payload.text) || task.title || '原文没提')
-  ];
+  const briefText = String(task.brief || (task.payload && task.payload.text) || task.title || '原文没提').trim();
+  const contextBody = context?.body ? String(context.body).trim() : '';
+  const lines = ['# 任务材料：' + String(task.title || ''), ''];
+  // dispatch 会把完整共识同步写入 task.brief；两者已包含时只注入一次，避免审阅材料翻倍。
+  if (briefText && !(contextBody && contextBody.includes(briefText))) {
+    lines.push('## 目标与验收', briefText);
+  }
   if (task.payload?.text && task.brief) lines.push('\n原始需求：\n' + clip(task.payload.text, 4000));
-  if (context?.body) {
+  if (contextBody) {
     // 审阅材料必须带着完整共识与方案：共识里可能已并入已采纳方案，
     // 这里截断会让审阅模型只看到前半段却给出「通过」。
     lines.push('\n## 当前共识 v' + context.version + '（' + (context.source || 'manual') + '）',
-      context.body);
+      contextBody);
   }
   if (verification) {
     lines.push('\n## 仓库查证（当前有效）');
@@ -322,6 +323,9 @@ export function buildMaterialPreview(input = {}) {
       ? clip(input.skill.text, 16384)
       : '（未找到技能文件，按角色职责执行）');
   }
+  if (input.workspaceSummary) {
+    lines.push('\n## 工作区累计变更（相对 HEAD）', String(input.workspaceSummary).trim());
+  }
   if (artifacts.length) {
     lines.push('\n## 证据');
     for (const a of artifacts) {
@@ -330,8 +334,11 @@ export function buildMaterialPreview(input = {}) {
         lines.push('  归属待确认：' + clip(a.meta.unattributed_paths.join('、'), 2000));
       }
       if (a.excerpt) {
-        lines.push('```' + (a.kind === 'diff' ? 'diff' : '') + '\n'
-          + String(a.excerpt).slice(0, 12000) + '\n```');
+        const raw = String(a.excerpt);
+        const body = raw.length > 24000
+          ? raw.slice(0, 24000) + '\n[Diff 超长已截断，完整内容请直接读取工作区文件]'
+          : raw;
+        lines.push('```' + (a.kind === 'diff' ? 'diff' : '') + '\n' + body + '\n```');
       }
     }
   }
@@ -344,7 +351,11 @@ export function buildMaterialPreview(input = {}) {
   }
   lines.push('\n## 角色职责', String(input.rolePrompt || ROLE_PROMPTS[role]));
   lines.push('\n## 约束');
-  lines.push('- 只依据以上材料；没有证据的结论写未核实。');
+  if (input.allowWorkspaceRead) {
+    lines.push('- 以上材料中的 Diff 仅作为本轮变更索引（超长片段可能截断）；你处于只读工作区中，核对关键实现时请直接读取仓库源码（完整文件或相关行），不要仅因材料截断就打回。没有代码或命令证据的结论写未核实。');
+  } else {
+    lines.push('- 只依据以上材料；没有证据的结论写未核实。');
+  }
   lines.push('- 建议不是授权；不要自行扩大范围或操作生产。');
 
   const body = lines.join('\n');

@@ -557,7 +557,7 @@ console.log('\n=== 6c5d. 有效开发结果自动送固定审阅 ===');
   fs.mkdirSync(repo, { recursive: true });
   fs.writeFileSync(path.join(repo, 'base.txt'), 'base\n', 'utf8');
   fs.writeFileSync(path.join(repo, 'project-test.mjs'), 'console.log("configured-project-test");\n', 'utf8');
-  execFileSync('git', ['-C', repo, 'init', '-q']);
+  execFileSync('git', ['-C', repo, 'init', '-q', '-b', 'feat/test']);
   execFileSync('git', ['-C', repo, 'config', 'user.email', 'auto@example.com']);
   execFileSync('git', ['-C', repo, 'config', 'user.name', 'Auto']);
   execFileSync('git', ['-C', repo, 'add', '-A']);

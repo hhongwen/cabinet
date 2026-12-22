@@ -2,6 +2,7 @@
 import crypto from 'node:crypto';
 import { ROLES, CUSTOM_DECISION_OPTION_ID, buildDecisionMaterial } from './collaboration.mjs';
 import { mergeRules, ruleKey, renderRules } from './plan-rules.mjs';
+import { redactSecrets } from './redact.mjs';
 
 // 开放决策只有这三种状态。任务一旦结案，它们必须一起关闭；已 resolved /
 // superseded / cancelled 的记录保留原状态，作为历史。
@@ -74,7 +75,7 @@ export function createDecisionStore({
           external_ref = NULL, receipt = '', error = '', updated_at = ?, delivered_at = NULL
           WHERE id = ?`,
         [String(input.role || ''), String(input.targetSessionId || ''), String(input.targetAgent || ''),
-          String(input.materialHash || ''), String(input.body || ''), JSON.stringify(input.refs || {}),
+          String(input.materialHash || ''), redactSecrets(String(input.body || '')), JSON.stringify(input.refs || {}),
           nowIso(), existing.id]
       );
       return getHandoff(existing.id);
@@ -89,10 +90,10 @@ export function createDecisionStore({
           created_at, updated_at, delivered_at)
        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [id, taskId, String(input.role || ''), String(input.targetSessionId || ''),
-        String(input.targetAgent || ''), String(input.materialHash || ''), String(input.body || ''),
+        String(input.targetAgent || ''), String(input.materialHash || ''), redactSecrets(String(input.body || '')),
         JSON.stringify(input.refs || {}), key, String(input.status || 'created'),
         input.turnId || null, input.externalRef || null, String(input.receipt || ''),
-        String(input.error || ''), now, now, null]
+        redactSecrets(String(input.error || '')), now, now, null]
     );
     return getHandoff(id);
   }
@@ -672,6 +673,7 @@ export function createDecisionStore({
     requireTask(taskId);
     const id = shortId('rcase_');
     const now = nowIso();
+    const status = String(input.status || 'waiting_decision');
     conn().run(
       `INSERT INTO review_cases
          (id, task_id, policy_id, policy_version, requirement_hash, context_version,
@@ -680,12 +682,21 @@ export function createDecisionStore({
        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [id, taskId, input.policyId || null, Number(input.policyVersion || 0),
         String(input.requirementHash || ''), Number(input.contextVersion || 0),
-        String(input.status || 'waiting_decision'), JSON.stringify(input.checks || {}),
+        status, JSON.stringify(input.checks || {}),
         JSON.stringify(input.evidenceIds || []), String(input.acceptance || ''),
         String(input.decision || ''), String(input.reason || ''), Number(input.rounds || 0),
-        input.startedAt || (input.status === 'running' ? now : null),
+        input.startedAt || (status === 'running' ? now : null),
         input.closedAt || null, now, now]
     );
+    const contextVersion = Number(input.contextVersion || 0);
+    if (!['cancelled', 'superseded'].includes(status) && contextVersion > 0) {
+      conn().run(
+        `UPDATE review_cases SET status = 'superseded', decision = 'superseded', reason = ?, closed_at = ?, updated_at = ?
+          WHERE task_id = ? AND id <> ? AND context_version < ? AND status IN (${activeReviewStates})`,
+        ['共识已更新，由新审理 ' + id + ' 替代', now, now, taskId, id, contextVersion]
+      );
+    }
+    conn().run('UPDATE tasks SET updated_at = ? WHERE id = ?', [now, taskId]);
     return getReviewCase(id);
   }
 

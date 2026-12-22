@@ -125,18 +125,52 @@ function drClarifyBlock(t){
     + (thread ? '<div class="dr-clarify-thread">' + thread + '</div>' : '') + '</div></details></div></section>';
 }
 
+function formatLiveClock(startedAt, lastEventAt){
+  const now = Date.now();
+  const parts = [];
+  const startMs = Date.parse(startedAt || '');
+  if (Number.isFinite(startMs)) {
+    const sec = Math.max(0, Math.floor((now - startMs) / 1000));
+    const h = Math.floor(sec / 3600);
+    const m = Math.floor((sec % 3600) / 60);
+    const s = sec % 60;
+    const pad = n => String(n).padStart(2, '0');
+    parts.push('已运行 ' + (h ? h + ':' : '') + pad(m) + ':' + pad(s));
+  }
+  let stale = false;
+  const lastMs = Date.parse(lastEventAt || '');
+  if (Number.isFinite(lastMs)) {
+    const idle = Math.max(0, Math.floor((now - lastMs) / 1000));
+    parts.push(idle < 60 ? idle + ' 秒前有动态' : Math.floor(idle / 60) + ' 分钟前有动态');
+    stale = idle >= 120;
+    if (stale) parts.push('较久无响应');
+  }
+  return { text: parts.join(' · '), stale };
+}
+
 function drFlowProgress(t, opts = {}){
   const live = t.live_state;
   if (!live) return '';
   const files = (live.files || []).map(file => '<li>' + esc(file) + '</li>').join('');
+  const recentList = Array.isArray(live.recent) ? live.recent : [];
+  const recent = recentList.length > 1
+    ? [...recentList].reverse().map(item => '<li' + (item.tone === 'warn' ? ' class="is-warn"' : '') + '>' + esc(item.text) + '</li>').join('')
+    : '';
   const session = opts.session || null;
   const extra = opts.extraActions || '';
   const actions = (live.stage === 'blocked' ? '' : '<button type="button" class="mini-btn" data-flow-action="stop">停止</button>')
     + (session ? drViewButton('查看会话', 'agents', '', session.id) : '')
     + extra;
+  const showActivity = Boolean(live.activity && live.activity !== live.text);
+  const startedAt = live.started_at || live.updated_at || '';
+  const lastAt = live.last_event_at || live.updated_at || '';
+  const clock = live.stage !== 'blocked' && (startedAt || lastAt) ? formatLiveClock(startedAt, lastAt) : null;
   return '<section class="dr-next flow-detail" aria-label="执行进度"><h3>' + esc(FLOW_STAGE[live.stage] || live.stage)
-    + '</h3><p role="status">' + esc(live.text) + '</p>'
-    + (files ? '<details><summary>已改 ' + live.files.length + ' 个文件</summary><ul class="ver-list">' + files + '</ul></details>' : '')
+    + '</h3><p role="status" class="flow-activity' + (live.activity_tone === 'warn' && !showActivity ? ' is-warn' : '') + '">' + esc(live.text) + '</p>'
+    + (showActivity ? '<p class="flow-activity is-sub' + (live.activity_tone === 'warn' ? ' is-warn' : '') + '">' + esc(live.activity) + '</p>' : '')
+    + (clock?.text ? '<p class="dr-next-label flow-clock' + (clock.stale ? ' is-warn' : '') + '" data-live-clock data-started="' + esc(startedAt) + '" data-last="' + esc(lastAt) + '">' + esc(clock.text) + '</p>' : '')
+    + (recent ? '<details data-live-panel="recent"><summary>最近动态（' + recentList.length + '）</summary><ul class="ver-list">' + recent + '</ul></details>' : '')
+    + (files ? '<details data-live-panel="files"><summary>已改 ' + live.files.length + ' 个文件</summary><ul class="ver-list">' + files + '</ul></details>' : '')
     + (actions ? '<div class="flow-actions">' + actions + '</div>' : '')
     + '</section>';
 }
@@ -242,71 +276,196 @@ function drDeliverySummary(t, sheet){
     ? (mustFix.length || testPending ? 'bad' : 'warn') : 'ok';
   const pendingMeta = t.status === 'done' ? '任务已结束' : pendingBits.join(' · ');
 
-  const digest = drClipText(drDigestText(sheet.summary), 240);
-  const rawSummary = String(sheet.summary || '').trim();
-  const fullSummary = rawSummary && (rawSummary !== digest)
+  const devTurn = (drSessions.sessions || []).find(s => s.id === sheet.dev_session_id)?.last_turn;
+  const rawSummary = String(sheet.summary || devTurn?.summary || devTurn?.result_text || '').trim();
+  const cleanedSummary = drDigestText(rawSummary);
+  const digestLines = cleanedSummary
+    .split(/\r?\n/)
+    .map(line => line.trim())
+    .filter(Boolean)
+    .slice(0, 6)
+    .join('\n');
+  const digest = digestLines.length > 420
+    ? digestLines.slice(0, 420).replace(/[，,、；;\s]+$/, '') + '…'
+    : digestLines;
+  const fullSummary = rawSummary && (rawSummary.length > digest.length + 20 || /\n/.test(rawSummary) && rawSummary.split(/\r?\n/).filter(Boolean).length > 6)
     ? '<details class="dr-outcome-full"><summary>完整交付摘要</summary><div class="doc-md">'
       + mdToHtml(rawSummary) + '</div></details>' : '';
 
-  const entrances = [];
-  if (files.length && files[0].file) {
-    entrances.push('<button type="button" class="mini-btn" data-flow-file="'
-      + esc(files[0].file) + '" title="打开第一个变更文件；全部文件见下方明细">查看首个变更</button>');
-  }
-  if ((drEvidence.artifacts || []).some(a => a.kind === 'diff' || a.kind === 'test')) {
-    entrances.push(drViewButton('证据与记录', 'materials', 'artifacts'));
-  }
-  if (drReviews.latest || (drReviews.cases || []).length) {
-    entrances.push(drViewButton('审阅记录', 'materials', 'review'));
-  }
+  const guide = sheet.guide || {};
+  const urls = Array.isArray(guide.urls) ? guide.urls : [];
+  const entryPoints = Array.isArray(guide.entry_points) ? guide.entry_points : [];
+  const verifyNotes = Array.isArray(guide.verify_notes) ? guide.verify_notes : [];
+  const risks = Array.isArray(guide.risks) ? guide.risks : [];
+  const screenshots = Array.isArray(sheet.screenshots) ? sheet.screenshots : [];
+
+  const guideHtml = (urls.length || entryPoints.length || verifyNotes.length || risks.length)
+    ? '<div class="dr-guide">'
+      + (entryPoints.length || urls.length
+        ? '<div class="dr-guide-row"><span class="dr-outcome-k">怎么验收</span><div class="dr-guide-tags">'
+          + entryPoints.map(p => '<span class="dr-guide-pill">' + esc(p) + '</span>').join('')
+          + urls.map(u => '<a class="dr-guide-link" href="' + esc(u) + '" target="_blank" rel="noopener">' + esc(u) + '</a>').join('')
+          + '</div></div>' : '')
+      + (verifyNotes.length
+        ? '<div class="dr-guide-row"><span class="dr-outcome-k">实测记录</span><ul class="ver-list">'
+          + verifyNotes.map(n => '<li>' + esc(n) + '</li>').join('') + '</ul></div>' : '')
+      + (risks.length
+        ? '<div class="dr-guide-row dr-guide-risk"><span class="dr-outcome-k">风险与未验项</span><ul class="ver-list">'
+          + risks.map(r => '<li>' + esc(r) + '</li>').join('') + '</ul></div>' : '')
+      + '</div>' : '';
+
+  const shotsHtml = screenshots.length
+    ? '<div class="dr-guide-row"><span class="dr-outcome-k">页面实测截图 · 点图放大</span>'
+      + '<div class="shots dr-shots">'
+      + screenshots.map(s => '<figure class="dr-shot-item"><img src="' + esc(s.url) + '" alt="'
+        + esc(s.name || '实测截图') + '" loading="lazy"><figcaption>' + esc(s.name || '') + '</figcaption></figure>').join('')
+      + '</div></div>' : '';
+
   return '<section class="dr-outcome" aria-label="成果摘要">'
-    + '<h4>成果摘要</h4>'
-    + (digest ? '<p class="dr-outcome-summary"><span class="dr-outcome-k">交付摘要</span> · '
-      + esc(digest) + '</p>'
-      : '<p class="dr-outcome-summary"><span class="dr-outcome-k">交付摘要</span> · 未记录</p>')
-    + fullSummary
+    + '<h4>成果展示</h4>'
     + '<div class="dr-outcome-grid">'
-    + drStat('改动数量',
+    + drStat('验证情况', verifyValue, verifyMeta, verifyTone)
+    + drStat('审阅把关', reviewValue, roundText, reviewTone)
+    + drStat('未解决问题', pendingValue, pendingMeta, pendingTone)
+    + drStat('改动规模',
       files.length ? files.length + ' 个文件' : '暂无文件',
       files.length ? '+' + additions + ' / −' + deletions : '未记录变更')
-    + drStat('验证情况', verifyValue, verifyMeta, verifyTone)
-    + drStat('审阅结论', reviewValue, roundText, reviewTone)
-    + drStat('未解决问题', pendingValue, pendingMeta, pendingTone)
     + '</div>'
-    + (entrances.length ? '<div class="dr-outcome-links"><span class="dr-outcome-k">成果入口</span>'
-      + entrances.join('') + '</div>' : '')
+    + (digest ? '<div class="dr-outcome-summary"><span class="dr-outcome-k">做了什么</span><div class="dr-outcome-text">'
+      + esc(digest).replace(/\n/g, '<br>') + '</div></div>'
+      : '<p class="dr-outcome-summary"><span class="dr-outcome-k">做了什么</span> · 未记录</p>')
+    + fullSummary
+    + guideHtml
+    + shotsHtml
     + '</section>';
 }
 
-function drDeliveryNext(sheet, { signed, active, testFailed, reviewItems, canResolveFindings, readyNote }){
+function drAcceptanceBlock(sheet, { signed = false, interactive = false } = {}){
+  const items = Array.isArray(sheet.acceptance) ? sheet.acceptance : [];
+  if (!items.length) return '';
+  const checks = sheet.acceptance_checks || {};
+  if (interactive) {
+    const confirmed = items.filter(item => checks[item.id]).length;
+    const rows = items.map(item => {
+      const saved = !!checks[item.id];
+      const left = sheet.review_id
+        ? '<button type="button" role="checkbox" aria-checked="' + (saved ? 'true' : 'false') + '"'
+          + ' class="dr-ac-toggle' + (saved ? ' is-checked' : '') + '"'
+          + ' data-acceptance-mode="' + (saved ? 'clear' : 'manual') + '"'
+          + ' data-acceptance-item="' + esc(item.id) + '" data-review-id="' + esc(sheet.review_id) + '">'
+          + '<span class="dr-ac-box" aria-hidden="true"></span>'
+          + '<span class="dr-ac-text">' + esc(item.text) + '</span></button>'
+        : '<span class="dr-ac-text">· ' + esc(item.text) + '</span>';
+      const rejectBtn = '<button type="button" class="mini-btn dr-ac-reject" data-acceptance-reject="'
+        + esc(item.text) + '">不符合</button>';
+      return '<li class="dr-ac-row">' + left + rejectBtn + '</li>';
+    }).join('');
+    return '<div class="dr-ac-block">'
+      + '<div class="dr-ac-head"><h5>验收标准核对 · 已确认 ' + confirmed + '/' + items.length + '</h5>'
+      + '<span class="dr-ac-hint">点条目勾选符合，有问题点「不符合」带入退回说明</span></div>'
+      + '<ul class="dr-ac-list">' + rows + '</ul></div>';
+  }
+  if (signed) {
+    return '<div class="dr-ac-block"><div class="dr-ac-head"><h5>已核对的验收标准（' + items.length + ' 条）</h5></div>'
+      + '<ul class="ver-list">' + items.map(item => '<li>✓ ' + esc(item.text) + '</li>').join('') + '</ul></div>';
+  }
+  return '<details class="flow-adv dr-ac-fold"><summary>查看验收标准（' + items.length + ' 条）</summary>'
+    + '<ul class="ver-list">' + items.map(item => '<li>' + (checks[item.id] ? '✓ ' : '') + esc(item.text) + '</li>').join('') + '</ul></details>';
+}
+
+function drDeliveryNext(sheet, { t, signed, active, testFailed, reviewItems, findingsHtml, canResolveFindings, readyNote }){
   if (signed) {
     return '<section class="dr-next dr-priority is-done" aria-label="下一步"><div class="dr-priority-label">下一步</div>'
       + '<h4>已完成验收</h4><p>交付与验收标准已确认，无需继续处理。</p></section>';
   }
   if (sheet.state === 'ready' && active) {
-    return '<section class="dr-next dr-priority" aria-label="下一步"><div class="dr-priority-label">下一步</div>'
+    const checklist = drAcceptanceBlock(sheet, { interactive: true });
+    return '<section class="dr-next dr-priority" aria-label="下一步"><div class="dr-priority-label">下一步 · 待签字</div>'
       + '<h4>确认交付并签字</h4><p>' + esc(readyNote) + '</p>'
+      + checklist
+      + '<textarea class="dec-note" id="drReworkNote" rows="2" maxlength="3000" aria-label="验收备注或不符合说明" placeholder="验收备注（可选）；如发现不符合项，点上方「不符合」或直接写明问题再退回开发"></textarea>'
       + '<div class="dr-cta"><button type="button" class="mini-btn primary" data-flow-action="sign-off"'
-      + ' data-flow-ack="' + esc(sheet.id) + '">确认验收完成</button></div></section>';
+      + ' data-flow-ack="' + esc(sheet.id) + '">确认验收完成</button>'
+      + (sheet.dev_session_id ? '<button type="button" class="mini-btn" data-flow-action="fix-ready">退回开发修复</button>' : '')
+      + '</div></section>';
   }
   if (testFailed && active) {
-    return '<section class="dr-next dr-priority alert" aria-label="下一步"><div class="dr-priority-label">下一步 · 优先</div>'
-      + '<h4>先修复未通过的测试</h4><p>测试没有通过，交付还不能签字；修复后会重新记录测试与审阅。</p>'
+    const cmd = sheet.test?.command || sheet.test_command || '';
+    const exitText = sheet.test?.exitCode !== undefined && sheet.test?.exitCode !== null
+      ? '退出码 ' + sheet.test.exitCode : '';
+    const logSnippet = sheet.test_log
+      ? sheet.test_log.split(/\r?\n/).slice(-8).join('\n').trim() : '';
+    return '<section class="dr-next dr-priority alert" aria-label="下一步"><div class="dr-priority-label">下一步 · 需要处理</div>'
+      + '<h4>测试未通过，需要你决定如何处理</h4>'
+      + '<p>' + esc(sheet.message || '自动修复测试未通过，请核对失败原因并补充指令后退回开发。') + '</p>'
+      + (cmd || exitText ? '<div class="dr-confirm-box"><div class="dr-outcome-k">失败命令'
+        + (exitText ? ' · ' + esc(exitText) : '') + '</div>'
+        + (cmd ? '<div><code>' + esc(cmd) + '</code></div>' : '')
+        + (logSnippet ? '<pre class="flow-log">' + esc(logSnippet) + '</pre>' : '') + '</div>' : '')
+      + '<textarea class="dec-note" id="drReworkNote" rows="2" maxlength="3000" aria-label="补充修复指令或原因" placeholder="补充说明或修复要求（可选，例如：不要改业务代码，补齐 mock 环境后重跑）"></textarea>'
       + '<div class="dr-cta"><button type="button" class="mini-btn primary" data-flow-action="fix-test">'
-      + '一键让开发修复测试</button></div></section>';
+      + '一键让开发修复测试</button>'
+      + (sheet.dev_session_id ? drViewButton('查看开发会话', 'agents', '', sheet.dev_session_id) : '')
+      + '</div></section>';
   }
   if (sheet.state === 'changes_requested' && active && canResolveFindings) {
+    const blockers = reviewItems.filter(item => item.severity === 'blocker').length;
+    const optionals = reviewItems.length - blockers;
     const fixable = reviewItems.length > 0;
-    const detail = fixable
-      ? '可勾选下方审阅意见退回开发，也可以知悉意见后直接验收。'
-      : '核对下方交付信息后，决定退回修复或知悉验收。';
-    return '<section class="dr-next dr-priority alert" aria-label="下一步"><div class="dr-priority-label">下一步 · 优先</div>'
-      + '<h4>' + (fixable ? '处理审阅意见' : '核对验收事项') + '</h4><p>' + esc(detail) + '</p><div class="dr-cta">'
+    const heading = blockers && optionals
+      ? '需要你裁决：' + blockers + ' 项必改、' + optionals + ' 项建议'
+      : blockers ? '需要你裁决：' + blockers + ' 项必改（已达自动修复上限）'
+      : optionals ? '无必改项，有 ' + optionals + ' 项可选建议待你决定'
+      : '核对审阅结论';
+    const detail = blockers
+      ? '已自动互搏 ' + Number(sheet.rounds || 0) + '/' + Number(sheet.max_rounds ?? 3) + ' 轮仍有以下未收敛问题。你可以勾选需要修的项并补充说明退回开发，或写明理由直接知悉验收：'
+      : fixable
+        ? '代码没有阻塞必改项，以下为可选优化建议。你可以勾选想改的项并补充说明退回，或直接知悉并验收：'
+        : (sheet.message || '核对下方审阅结论后，可补充说明退回开发或直接知悉验收。');
+    return '<section class="dr-next dr-priority alert" aria-label="下一步"><div class="dr-priority-label">下一步 · 待你裁决</div>'
+      + '<h4>' + esc(heading) + '</h4><p>' + esc(detail) + '</p>'
+      + (sheet.review?.summary ? '<div class="dr-confirm-box"><div class="dr-outcome-k">审阅官结论</div><div class="doc-md">'
+        + mdToHtml(sheet.review.summary) + '</div></div>' : '')
+      + (findingsHtml ? '<div class="dr-confirm-box"><div class="dr-outcome-k">具体问题清单（勾选要退回修复的项）</div>' + findingsHtml + '</div>' : '')
+      + '<textarea class="dec-note" id="drReworkNote" rows="2" maxlength="3000" aria-label="补充处理意见或原因" placeholder="补充你的意见、修复指令或不修改的原因（可选；不勾选条目也可直接写指令退回开发）"></textarea>'
+      + '<div class="dr-cta">'
       + (fixable ? '<button type="button" class="mini-btn primary" data-flow-action="fix-review">'
-        + '将选中项退回开发修复</button>' : '')
-      + '<button type="button" class="mini-btn' + (fixable ? '' : ' primary') + '" data-flow-action="sign-off"'
+        + '将选中项退回开发修复</button>' : '<button type="button" class="mini-btn" data-flow-action="fix-review">按说明退回开发</button>')
+      + '<button type="button" class="mini-btn' + (fixable && blockers ? '' : ' primary') + '" data-flow-action="sign-off"'
       + ' data-flow-ack="' + esc(sheet.id) + '">知悉审阅意见并确认验收</button>'
       + '</div></section>';
+  }
+  if (sheet.state === 'blocked' && active) {
+    const diffArt = (drEvidence.artifacts || []).find(a => a.id === sheet.diff_id);
+    const unattributed = Array.isArray(sheet.unattributed_paths) && sheet.unattributed_paths.length
+      ? sheet.unattributed_paths
+      : (Array.isArray(diffArt?.meta?.unattributed_paths) ? diffArt.meta.unattributed_paths : []);
+    const devBtn = (primary = false) => sheet.dev_session_id
+      ? drViewButton('查看开发会话', 'agents', '', sheet.dev_session_id, primary)
+      : drViewButton('查看证据与记录', 'materials', 'artifacts', '', primary);
+    const waiveBtn = '<button type="button" class="mini-btn" data-waive-review>人工结案</button>';
+    const projectReady = !!(projectForTask(t)?.dirs?.length && !projectForTask(t).archived_at);
+    if (unattributed.length && sheet.diff_id) {
+      return '<section class="dr-next dr-priority alert" aria-label="下一步"><div class="dr-priority-label">下一步 · 待核对</div>'
+        + '<h4>核对未归属改动并继续验收</h4>'
+        + '<p>以下文件没有记录到 Agent 写入工具事件（常见于 Agent 通过 shell 命令删改文件，或工作区存在手动修改）。确认归属无误后可直接放行测试与审阅：</p>'
+        + '<ul class="ver-list">' + unattributed.slice(0, 10).map(file => '<li><code>' + esc(file) + '</code></li>').join('')
+        + (unattributed.length > 10 ? '<li>等共 ' + unattributed.length + ' 个文件</li>' : '') + '</ul>'
+        + '<div class="dr-cta"><button type="button" class="mini-btn primary" data-flow-action="confirm-delivery"'
+        + ' data-flow-diff="' + esc(sheet.diff_id) + '">确认归属并继续测试 / 送审</button>'
+        + devBtn(false) + waiveBtn + '</div></section>';
+    }
+    if (sheet.diff_id && /测试证据/.test(sheet.message || '')) {
+      return '<section class="dr-next dr-priority alert" aria-label="下一步"><div class="dr-priority-label">下一步 · 待核对</div>'
+        + '<h4>补齐测试证据</h4><p>' + esc(sheet.message) + '</p>'
+        + '<div class="dr-cta">' + reviewTestButton(true) + devBtn(false) + waiveBtn + '</div></section>';
+    }
+    return '<section class="dr-next dr-priority alert" aria-label="下一步"><div class="dr-priority-label">下一步 · 待核对</div>'
+      + '<h4>交付受阻，待人工核对</h4>'
+      + '<p>' + esc(sheet.message || '当前交付单无法自动推进，请核对开发输出或工作区状态。') + '</p>'
+      + '<div class="dr-cta">' + devBtn(true)
+      + (projectReady && !t.blocked ? '<button type="button" class="mini-btn" data-flow-dispatch="dev">继续开发</button>' : '')
+      + waiveBtn + '</div></section>';
   }
   return '';
 }
@@ -314,21 +473,25 @@ function drDeliveryNext(sheet, { signed, active, testFailed, reviewItems, canRes
 function drFlowDelivery(t){
   const sheet = t.delivery;
   const files = Array.isArray(sheet.files) ? sheet.files : [];
-  const fileButtons = files.map(({ file, additions, deletions }) => '<button type="button" class="mini-btn" data-flow-file="'
-    + esc(file) + '">' + esc(file) + ' (+' + additions + '/−' + deletions + ')</button>').join('');
+  const additions = files.reduce((n, file) => n + (Number(file.additions) || 0), 0);
+  const deletions = files.reduce((n, file) => n + (Number(file.deletions) || 0), 0);
+  const fileButtons = files.map(({ file, additions: add, deletions: del }) => '<button type="button" class="mini-btn" data-flow-file="'
+    + esc(file) + '">' + esc(file) + ' (+' + add + '/−' + del + ')</button>').join('');
   const testFailed = sheet.state === 'test_failed';
   const review = sheet.review;
-  const acceptance = (sheet.acceptance || []).map(item => '<li>' + esc(item.text) + '</li>').join('');
   const completed = t.status === 'done';
   const signed = completed && drReviews.cases.some(r => r.id === sheet.review_id && r.status === 'closed' && r.decision === 'approved');
   const active = !completed && !t.archived_at && !t.merged_into && t.runtime_state === 'active';
   const canResolveFindings = sheet.state === 'changes_requested' && active;
+  const acceptanceBelow = (sheet.state === 'ready' && active) ? '' : drAcceptanceBlock(sheet, { signed });
   const findings = (review?.items || []).map(item => {
-    const kind = item.severity === 'blocker' ? '必改' : '可选';
+    const isBlocker = item.severity === 'blocker';
+    const kind = isBlocker ? '必改' : '可选';
     const text = esc([item.file, item.summary].filter(Boolean).join(' · '))
       + ' <small>(' + kind + ')</small>';
     return canResolveFindings
-      ? '<label class="flow-check"><input type="checkbox" data-flow-issue="' + esc(item.id) + '"><span>' + text + '</span></label>'
+      ? '<label class="flow-check"><input type="checkbox" data-flow-issue="' + esc(item.id) + '"'
+        + (isBlocker ? ' checked' : '') + '><span>' + text + '</span></label>'
       : '<div class="flow-check">' + text + '</div>';
   }).join('');
   const needDecision = (review?.need_decision || []).map(item => '<div class="flow-check"><b>'
@@ -342,36 +505,65 @@ function drFlowDelivery(t){
     + (testFailed ? ' open' : '') + '><summary>测试日志</summary><pre class="flow-log">'
     + esc(sheet.test_log) + '</pre></details>' : '')
     + '</div>' : '';
-  const reviewHtml = review ? '<div>'
+  const showReviewBelow = review && !canResolveFindings;
+  const reviewHtml = showReviewBelow ? '<div class="dr-review-brief">'
+    + '<h4>' + (review.verdict === 'pass' && !review.parse_failed && !findings && !needDecision ? '只读审阅通过' : 'AI 审阅把关结论') + '</h4>'
     + (review.summary ? '<div class="doc-md">' + mdToHtml(review.summary) + '</div>' : '')
-    + '<h4>' + (review.verdict === 'pass' && !review.parse_failed && !findings && !needDecision ? '只读审阅通过' : '审阅结论') + '</h4>' + findings
+    + findings
     + (needDecision ? '<div><h4>待决定</h4>' + needDecision
       + (pendingDecision ? '<div class="flow-actions">'
         + drViewButton('处理待决定', 'action', 'decisions', pendingDecision.id, true) + '</div>' : '')
       + '</div>' : '')
     + (roundText ? '<div class="hint">' + esc(roundText) + '</div>' : '')
     + (sheet.heterogeneous_warning ? '<div class="hint">' + esc(sheet.heterogeneous_warning) + '</div>' : '')
-    + '</div>' : '';
+    + '</div>'
+    : (canResolveFindings && (needDecision || roundText || sheet.heterogeneous_warning)
+      ? '<div class="dr-review-brief">'
+        + (needDecision ? '<div><h4>待决定</h4>' + needDecision
+          + (pendingDecision ? '<div class="flow-actions">'
+            + drViewButton('处理待决定', 'action', 'decisions', pendingDecision.id, true) + '</div>' : '')
+          + '</div>' : '')
+        + (roundText ? '<div class="hint">' + esc(roundText) + '</div>' : '')
+        + (sheet.heterogeneous_warning ? '<div class="hint">' + esc(sheet.heterogeneous_warning) + '</div>' : '')
+        + '</div>' : '');
   const readyBits = [];
   if (sheet.test) readyBits.push(sheet.test.exitCode === 0 ? '项目测试已通过' : '测试结果已记录');
-  if (review?.verdict === 'pass' && !review.parse_failed) readyBits.push('审阅结论已就绪');
-  const readyNote = readyBits.length ? readyBits.join('，') + '。核对验收标准后完成签收。'
-    : '核对交付摘要和验收标准后完成签收。';
+  if (review?.verdict === 'pass' && !review.parse_failed) readyBits.push('AI 只读审阅已通过');
+  const readyNote = readyBits.length ? readyBits.join('，') + '。逐条勾选验收标准即可签收，发现问题可点「不符合」退回开发，无需逐行读代码。'
+    : '逐条勾选验收标准即可签收，发现问题可点「不符合」退回开发。';
   const stateLabel = signed ? '已签字' : completed ? '任务已完成' : ({
     ready: '待签字', changes_requested: '有审阅意见', test_failed: '测试未通过', blocked: '待核对'
   }[sheet.state] || sheet.state || '');
   const stateTone = signed ? 'is-ok' : sheet.state === 'ready' ? 'is-warn'
     : ['test_failed', 'blocked'].includes(sheet.state) ? 'is-bad' : 'is-warn';
+  const techLinks = [
+    sheet.dev_session_id ? drViewButton('开发会话', 'agents', '', sheet.dev_session_id) : '',
+    (drEvidence.artifacts || []).some(a => a.kind === 'diff' || a.kind === 'test')
+      ? drViewButton('证据与记录', 'materials', 'artifacts') : '',
+    (drReviews.latest || (drReviews.cases || []).length)
+      ? drViewButton('审阅记录', 'materials', 'review') : ''
+  ].filter(Boolean).join('');
+  const codeFoldTitle = files.length
+    ? '查看代码改动（' + files.length + ' 个文件，+' + additions + ' / −' + deletions + '）'
+    : '技术证据与会话入口';
+  const codeFold = (fileButtons || techLinks)
+    ? '<details class="flow-adv dr-code-fold"><summary>' + esc(codeFoldTitle) + '</summary>'
+      + (fileButtons ? '<div class="flow-actions">' + fileButtons + '</div>' : '')
+      + (techLinks ? '<div class="dr-outcome-links"><span class="dr-outcome-k">追溯入口</span>' + techLinks + '</div>' : '')
+      + '</details>'
+    : '';
   return '<section class="dr-consensus flow-detail" aria-label="交付批阅单">'
     + '<div class="dr-delivery-head"><h3>' + (signed ? '交付已签字' : '交付批阅单') + '</h3>'
     + (stateLabel ? '<span class="dr-outcome-state ' + stateTone + '">' + esc(stateLabel) + '</span>' : '')
     + '</div>'
-    + drDeliveryNext(sheet, { signed, active, testFailed,
-      reviewItems: review?.items || [], canResolveFindings, readyNote })
+    + drDeliveryNext(sheet, { t, signed, active, testFailed,
+      reviewItems: review?.items || [], findingsHtml: findings, canResolveFindings, readyNote })
     + drDeliverySummary(t, sheet)
-    + (fileButtons ? '<div><h4>变更文件</h4><div class="flow-actions">' + fileButtons + '</div></div>' : '')
-    + test + reviewHtml + (sheet.message ? '<div class="hint">' + esc(sheet.message) + '</div>' : '')
-    + (acceptance ? '<div><h4>验收标准</h4><ul class="ver-list">' + acceptance + '</ul></div>' : '')
+    + reviewHtml
+    + test
+    + (sheet.message && sheet.state !== 'blocked' ? '<div class="hint">' + esc(sheet.message) + '</div>' : '')
+    + acceptanceBelow
+    + codeFold
     + '</section>';
 }
 
@@ -470,16 +662,29 @@ function drFlowPlan(session, t, opts = {}){
     || (rawPr ? '规划已更新，请重新送审' : '方案待采纳');
   const adopt = '<button type="button" class="mini-btn' + (ready ? ' primary' : '')
     + '" data-flow-plan="' + esc(planTurnId) + '">' + (ready ? '拍板并开始开发' : '直接拍板并开发') + '</button>';
+  const showInlinePlanIssues = !!pr && ['changes_requested', 'parse_failed', 'blocked'].includes(pr.state) && !pending && !incomplete;
   const submit = '<button type="button" class="mini-btn' + (pending ? '' : ' primary')
-    + '" data-flow-review-plan="' + esc(planTurnId) + '"' + (missing ? ' disabled' : '') + '>'
-    + (savedChoices ? '修订并复核' : incomplete ? '重新送审完整方案' : retryReview || rawPr ? '重新送审' : '送方案审阅') + '</button>';
+    + '" data-flow-review-plan="' + esc(planTurnId) + '"'
+    + (showInlinePlanIssues ? ' data-flow-revise="1"' : '')
+    + (missing ? ' disabled' : '') + '>'
+    + (savedChoices ? '修订并复核' : incomplete ? '重新送审完整方案' : showInlinePlanIssues && pr.state === 'changes_requested' ? '按意见修订并复核' : retryReview || rawPr ? '重新送审' : '送方案审阅') + '</button>';
   const next = pending ? '先确认业务口径，处理完再复核方案。'
-    : ready ? '核对方案和开发模型后，由你确认开工。'
+    : ready ? '方案已通过 AI 审阅。核对下方方案摘要和开发模型后，由你确认开工。'
     : missing ? route.primary.error
     : incomplete ? '保留当前方案和已确认的决定。完整复审通过后，再由你发起开发。'
+    : showInlinePlanIssues ? '自动修订已达上限或审阅受阻。请看清以下未解决问题，补充你的要求或驳回理由后再继续修订复核：'
     : '先检查方案和待定口径。审阅结束后仍需你确认开发。';
+  const inlinePlanIssuesHtml = showInlinePlanIssues
+    ? '<div class="dr-confirm-box">'
+      + (pr.state === 'blocked' && pr.message ? '<div class="hint">' + esc(pr.message) + '</div>' : '')
+      + (review?.summary ? '<div class="dr-outcome-k">审阅官结论</div><div class="doc-md">' + mdToHtml(review.summary) + '</div>' : '')
+      + (mustFix ? '<div class="dr-outcome-k">仍未解决的必改项</div><ul class="ver-list">' + mustFix + '</ul>' : '')
+      + '</div>'
+      + '<textarea class="dec-note" id="drPlanReviseNote" rows="2" maxlength="3000" aria-label="补充方案修订要求或原因" placeholder="补充你的修订要求或驳回某条意见的原因（可选）"></textarea>'
+    : '';
   return '<section class="dr-next flow-detail" aria-label="方案与下一步">'
     + '<div class="dr-priority"><h4>' + esc(title) + '</h4><p>' + esc(next) + '</p>'
+    + inlinePlanIssuesHtml
     + (planDigest ? '<p class="dr-plan-excerpt">' + esc(planDigest) + '</p>' : '')
     + (t.verify_blocked ? '<p>查证仍有待确认项　' + drViewButton('查看查证依据', 'materials', 'verify') + '</p>' : '')
     + (ready && !blocked ? '<div class="flow-options">' + drFlowModel('dev') + '</div>' : '')
@@ -493,7 +698,7 @@ function drFlowPlan(session, t, opts = {}){
     + (hideReview || !route ? '' : '<details class="flow-adv"' + (missing ? ' open' : '') + '><summary>审阅设置'
       + (route?.primary.ok ? ' · ' + esc([route.primary.model || route.primary.agent, route.primary.effort].filter(Boolean).join(' · ')) : '')
       + '</summary>' + drReviewRoute(session) + '</details>')
-    + reviewHtml
+    + (showInlinePlanIssues ? '' : reviewHtml)
     + '<details class="flow-adv"><summary>' + (synActive ? '双模型盲写合成方案' : '方案全文')
     + '</summary><div class="doc-md">' + mdToHtml(planText || '') + '</div>'
     + (synActive && syn.heterogeneous_warning ? '<div class="hint">' + esc(syn.heterogeneous_warning) + '</div>' : '')
@@ -541,9 +746,15 @@ async function drFlowAction(btn){
       await api('PATCH', base, { autopilot: drTask.autopilot === false });
       $('#drMore').open = false;
     } else if (reviewPlanTurnId) {
-      const strongReview = !!btn.closest('section')?.querySelector('#drStrongReview')?.checked;
-      const defaultReviewEffort = !!btn.closest('section')?.querySelector('#drDefaultReviewEffort')?.checked;
-      await api('POST', base + '/review-plan', { planTurnId: reviewPlanTurnId, strongReview, defaultReviewEffort });
+      const box = btn.closest('section');
+      const strongReview = !!box?.querySelector('#drStrongReview')?.checked;
+      const defaultReviewEffort = !!box?.querySelector('#drDefaultReviewEffort')?.checked;
+      const note = String(box?.querySelector('#drPlanReviseNote')?.value || '').trim();
+      const revise = btn.dataset.flowRevise === '1';
+      await api('POST', base + '/review-plan', {
+        planTurnId: reviewPlanTurnId, strongReview, defaultReviewEffort,
+        ...(revise ? { revise: true } : {}), ...(note ? { note } : {})
+      });
     } else if (blindPlan || dispatch || planTurnId) {
       const fastTrack = dispatch === 'fast';
       const role = dispatch === 'plan' ? 'plan' : 'dev';
@@ -573,14 +784,23 @@ async function drFlowAction(btn){
         drFlowNote = '';
         drFlowNotes.delete(id);
       }
-    } else if (action === 'fix-test' || action === 'fix-review') {
+    } else if (action === 'confirm-delivery') {
+      await api('POST', base + '/confirm-delivery', { diffId: btn.dataset.flowDiff || '' });
+    } else if (action === 'fix-test' || action === 'fix-review' || action === 'fix-ready') {
       const reviewItems = [...$('#drOverview').querySelectorAll('[data-flow-issue]:checked')].map(item => item.dataset.flowIssue);
-      if (action === 'fix-review' && !reviewItems.length) throw new Error('请先勾选要退回的审阅意见');
-      await api('POST', base + '/rework', { includeTestFailure: action === 'fix-test', reviewItems });
+      const noteEl = $('#drOverview').querySelector('#drReworkNote');
+      const note = String(noteEl?.value || '').trim();
+      if (action === 'fix-review' && !reviewItems.length && !note) throw new Error('请先勾选要退回的审阅意见，或填写补充说明');
+      if (action === 'fix-ready' && !note) {
+        noteEl?.focus();
+        throw new Error('请先点某条验收标准的「不符合」，或在上方输入框写明需要修改的问题');
+      }
+      await api('POST', base + '/rework', { includeTestFailure: action === 'fix-test', reviewItems, ...(note ? { note } : {}) });
     } else {
+      const note = action === 'sign-off' ? String($('#drOverview').querySelector('#drReworkNote')?.value || '').trim() : '';
       if (action === 'sign-off' && !await confirmCompletion(id)) return;
       const body = action === 'sign-off'
-        ? { acknowledgedDeliveryId: btn.dataset.flowAck || '' }
+        ? { acknowledgedDeliveryId: btn.dataset.flowAck || '', ...(note ? { note } : {}) }
         : (btn.dataset.flowAck ? { acknowledgedDeliveryId: btn.dataset.flowAck } : undefined);
       await api('POST', base + '/' + action, body);
     }
@@ -699,13 +919,19 @@ function drSetOverview(html){
   const buttonLabel = btn => btn.getAttribute('aria-label') || btn.textContent;
   const label = focused?.tagName === 'BUTTON' ? buttonLabel(focused) : '';
   const expanded = [...host.querySelectorAll('details[open] > summary')].map(node => node.textContent);
+  const openPanels = [...host.querySelectorAll('details[open][data-live-panel]')].map(node => node.dataset.livePanel);
   const options = [...host.querySelectorAll('#drStrongSynth, #drStrongReview, #drDefaultReviewEffort')];
+  const textNotes = [...host.querySelectorAll('#drReworkNote, #drPlanReviseNote')].map(el => ({
+    id: el.id, value: el.value, selStart: el.selectionStart, selEnd: el.selectionEnd, focused: focused === el
+  }));
+  const issueChecks = new Map([...host.querySelectorAll('[data-flow-issue]')].map(el => [el.dataset.flowIssue, el.checked]));
   for (let i = selList.length - 1; i >= 0; i--) {
     if (host.contains(selList[i].wrap)) selList.splice(i, 1);
   }
   host.innerHTML = html;
   host.querySelectorAll('details > summary').forEach(node => {
-    if (expanded.includes(node.textContent)) node.parentElement.open = true;
+    const panel = node.parentElement.dataset.livePanel;
+    if (expanded.includes(node.textContent) || (panel && openPanels.includes(panel))) node.parentElement.open = true;
     if (focused?.tagName === 'SUMMARY' && focused.textContent === node.textContent) {
       node.focus({ preventScroll:true });
     }
@@ -716,6 +942,19 @@ function drSetOverview(html){
     replacement.checked = !replacement.disabled && input.checked;
     if (focused === input) replacement.focus({ preventScroll:true });
   }
+  for (const note of textNotes) {
+    const replacement = host.querySelector('#' + note.id);
+    if (!replacement) continue;
+    replacement.value = note.value;
+    if (note.focused) {
+      replacement.focus({ preventScroll: true });
+      try { replacement.setSelectionRange(note.selStart, note.selEnd); } catch {}
+    }
+  }
+  for (const [issueId, checked] of issueChecks) {
+    const cb = host.querySelector('[data-flow-issue="' + CSS.escape(issueId) + '"]');
+    if (cb) cb.checked = checked;
+  }
   if (host.querySelector('.sel-native')) {
     buildSels(host);
     selSync();
@@ -724,6 +963,7 @@ function drSetOverview(html){
     bindDecisionHandlers(host);
   }
   if (label) [...host.querySelectorAll('button')].find(btn => buttonLabel(btn) === label)?.focus({ preventScroll:true });
+  if (typeof drSyncLiveClock === 'function') drSyncLiveClock();
 }
 
 function drRenderOverview(t){
@@ -837,10 +1077,9 @@ function drRenderOverview(t){
     return;
   }
 
-  // 2. 交付验收态（含受阻待核对）：首屏直接展示成果摘要、受阻/审阅结论与签字入口，下方保留折叠需求。
+  // 2. 交付验收态（含受阻待核对）：首屏直接展示成果摘要、受阻/审阅结论与签字/核对放行入口，绝不回退到阶段 1 按钮。
   if ((t.status === 'done' || t.runtime_state === 'active') && !t.archived_at && !t.merged_into && ['ready', 'changes_requested', 'test_failed', 'blocked'].includes(t.delivery?.state)) {
     overview(drFlowDelivery(t) + drFlowProgress(t) + inlineDecs
-      + (t.delivery?.state === 'blocked' ? drClarifyBlock(t) : '')
       + drConsensusBlock(t, { collapsed: true }));
     return;
   }

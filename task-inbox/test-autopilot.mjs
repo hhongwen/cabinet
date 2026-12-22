@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { openRuntime } from './runtime.mjs';
 import { parseReviewResult } from './collaboration.mjs';
-import { checkHeterogeneousReviewer, ensureDecisionOptions } from './autopilot.mjs';
+import { checkHeterogeneousReviewer, createAutopilot, describeAgentEvent, ensureDecisionOptions } from './autopilot.mjs';
 
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cabinet-autopilot-')));
 const launches = [];
@@ -150,6 +150,13 @@ const adapter = kind => ({
       if (!text.includes('无归属记录')) {
         onEvent({ type: 'tool_use', part: { tool: 'edit', state: { status: 'completed', input: { filePath } } } });
       }
+      if (text.includes('带实测截图')) {
+        const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+        const shotPath = path.join(cwd, 'verify-page.png');
+        fs.writeFileSync(shotPath, png);
+        onEvent({ type: 'tool_use', part: { tool: 'write', state: { status: 'completed', input: { path: 'verify-page.png' } } } });
+        resultText = '已完成页面开发：\n- 新增「返利结果 → 返利明细汇总」菜单，访问 http://127.0.0.1:8069/web\n- 浏览器实测：22 项测试通过，截图见 `verify-page.png`\n- 风险：尚未部署生产环境复核';
+      }
       if (text.includes('控制进度')) await new Promise(resolve => { progress = { finish: resolve }; });
     }
     onEvent({ type: 'step_start', part: { messageID: 'message_' + taskId } });
@@ -188,7 +195,7 @@ async function fixture(name, { test, verify = false, ...task } = {}) {
   fs.writeFileSync(path.join(cwd, sourceFile), 'baseline\n');
   if (test) fs.writeFileSync(path.join(cwd, 'check.mjs'), test);
   const git = (...args) => execFileSync('git', ['-C', cwd, ...args]);
-  git('init', '-q');
+  git('init', '-q', '-b', 'feat/test');
   git('add', '-A');
   git('-c', 'user.name=Cabinet', '-c', 'user.email=cabinet@example.test', 'commit', '-qm', 'baseline');
   const project = await call('POST', '/api/projects', { name, dirs: [{ path: cwd, primary: true }],
@@ -236,6 +243,8 @@ try {
   assert.equal(rt.core.revision(), beforeDatabase);
   assert.notEqual(afterProgress.revision, beforeProgress.revision);
   assert.deepEqual(afterProgress.tasks.find(task => task.id === passing.id).live_state.files, [sourceFile]);
+  assert.ok(afterProgress.tasks.find(task => task.id === passing.id).live_state.started_at);
+  assert.ok(afterProgress.tasks.find(task => task.id === passing.id).live_state.last_event_at);
   progress.finish();
   const ready = await waitFor(passing, r => r.delivery?.state === 'ready');
   assert.equal(ready.delivery.test.exitCode, 0);
@@ -328,8 +337,35 @@ try {
   await call('POST', unknown.route + '/dispatch', {});
   const blocked = await waitFor(unknown, r => r.delivery?.state === 'blocked');
   assert.match(blocked.delivery.message, /归属待确认/);
+  assert.deepEqual(blocked.delivery.unattributed_paths, [sourceFile]);
   assert.equal(blocked.delivery.test, null);
   assert.equal(launches.filter(x => x.session.task_id === unknown.id).length, 1);
+
+  const confirmable = await fixture('unattributed-confirm', { text: '无归属记录', test: 'console.log("ok after confirm");' });
+  await call('POST', confirmable.route + '/dispatch', {});
+  const blockedConfirm = await waitFor(confirmable, r => r.delivery?.state === 'blocked');
+  assert.deepEqual(blockedConfirm.delivery.unattributed_paths, [sourceFile]);
+  await call('POST', confirmable.route + '/confirm-delivery', { diffId: blockedConfirm.delivery.diff_id });
+  const resumed = await waitFor(confirmable, r => r.delivery?.state === 'ready');
+  assert.equal(resumed.delivery.test.exitCode, 0);
+  assert.equal(resumed.delivery.review.verdict, 'pass');
+  assert.equal(resumed.delivery.attribution_confirmed, true);
+  await call('POST', confirmable.route + '/sign-off', { acknowledgedDeliveryId: resumed.delivery.id });
+  assert.equal((await call('GET', confirmable.route)).task.status, 'done');
+
+  const visual = await fixture('visual-delivery', { text: '带实测截图', test: 'console.log("ok");' });
+  await call('POST', visual.route + '/dispatch', {});
+  const visualReady = await waitFor(visual, r => r.delivery?.state === 'ready');
+  assert.equal(visualReady.delivery.screenshots.length, 1);
+  assert.equal(visualReady.delivery.screenshots[0].name, 'verify-page.png');
+  assert.match(visualReady.delivery.screenshots[0].url, /^\/api\/artifacts\/art_/);
+  assert.deepEqual(visualReady.delivery.guide.entry_points, ['返利结果 → 返利明细汇总']);
+  assert.deepEqual(visualReady.delivery.guide.urls, ['http://127.0.0.1:8069/web']);
+  assert.ok(visualReady.delivery.guide.verify_notes.some(x => x.includes('22 项测试通过')));
+  assert.ok(visualReady.delivery.guide.risks.some(x => x.includes('尚未部署生产环境')));
+  const shotResp = await fetch(rt.url + visualReady.delivery.screenshots[0].url);
+  assert.equal(shotResp.status, 200);
+  assert.equal(shotResp.headers.get('content-type'), 'image/png');
 
   const disabled = await fixture('disabled', { test: 'throw Error("不得运行测试");' });
   await call('PATCH', disabled.route, { autopilot: false });
@@ -845,6 +881,56 @@ try {
     await delay(20);
   }
   assert.deepEqual(chainStatuses.sort(), ['interrupted', 'interrupted']);
+
+  // 事件流进度文案：覆盖 OpenCode / Codex 真实脱敏事件结构，确保 files 与 activity 解耦。
+  {
+    const wd = '/repo/app';
+    assert.deepEqual(describeAgentEvent({ type: 'tool_use', part: { tool: 'read', state: { status: 'completed', input: { path: '/repo/app/src/a.py' } } } }, wd), { text: '已读取 src/a.py', tone: '' });
+    assert.deepEqual(describeAgentEvent({ type: 'tool_use', part: { tool: 'shell', state: { status: 'completed', input: { command: 'pytest tests/test_a.py' } } } }, wd), { text: '已执行 pytest tests/test_a.py', tone: '' });
+    assert.deepEqual(describeAgentEvent({ type: 'tool_use', part: { tool: 'grep', state: { status: 'error', input: {} } } }, wd), { text: '检索失败', tone: 'warn' });
+    assert.deepEqual(describeAgentEvent({ type: 'tool_use', part: { tool: 'openviking_read', state: { status: 'completed', input: { uri: 'viking://a/b.md' } } } }, wd), { text: '已查询记忆 viking://a/b.md', tone: '' });
+    assert.deepEqual(describeAgentEvent({ type: 'retry', attempt: 2, error: { message: 'EOF' } }, wd), { text: '模型请求重试中（第 2 次）', tone: 'warn' });
+    assert.deepEqual(describeAgentEvent({ type: 'text', part: { text: '文件都存在。下面核对字段。' } }, wd), { text: '文件都存在。', tone: '' });
+    assert.equal(describeAgentEvent({ type: 'text', part: { text: '{"verdict":"pass"}' } }, wd), null);
+    assert.deepEqual(describeAgentEvent({ type: 'item.started', item: { type: 'command_execution', command: '/bin/zsh -lc "git status --short"', status: 'in_progress' } }, wd), { text: '正在执行 git status --short', tone: '' });
+    assert.deepEqual(describeAgentEvent({ type: 'item.completed', item: { type: 'command_execution', command: '/bin/zsh -lc "npm test"', status: 'completed' } }, wd), { text: '已执行 npm test', tone: '' });
+    assert.deepEqual(describeAgentEvent({ type: 'item.completed', item: { type: 'file_change', status: 'completed', changes: [{ path: '/repo/app/x.js' }, { path: '/repo/app/y.js' }] } }, wd), { text: '已修改 x.js 等 2 个', tone: '' });
+    assert.deepEqual(describeAgentEvent({ type: 'item.completed', item: { type: 'agent_message', phase: 'commentary', text: '正在补充单测。' } }, wd), { text: '正在补充单测。', tone: '' });
+    assert.equal(describeAgentEvent({ type: 'item.completed', item: { type: 'agent_message', phase: 'final_answer', text: '已完成全部改动。' } }, wd), null);
+    assert.deepEqual(describeAgentEvent({ type: 'error', message: 'Reconnecting... 3/5 (workspace routing discovery failed)' }, wd), { text: '连接重试中（3/5）', tone: 'warn' });
+
+    const ap = createAutopilot({ core: rt.core, runner: {} });
+    const sess = { task_id: 'live_demo', role: 'dev', working_directory: wd };
+    ap.agentProgress({ session: sess, files: ['x.js'], event: { type: 'item.completed', item: { type: 'file_change', status: 'completed', changes: [{ path: '/repo/app/x.js' }] } } });
+    ap.agentProgress({ session: sess, files: ['x.js'], event: { type: 'tool_use', part: { tool: 'shell', state: { status: 'completed', input: { command: 'npm test' } } } } });
+    ap.agentProgress({ session: sess, files: ['x.js'], event: { type: 'tool_use', part: { tool: 'shell', state: { status: 'completed', input: { command: 'npm test' } } } } });
+    const st = ap.liveState('live_demo');
+    assert.equal(st.text, '已执行 npm test');
+    assert.equal(st.activity, '已执行 npm test');
+    assert.deepEqual(st.files, ['x.js']);
+    assert.equal(st.recent.length, 2);
+  }
+
+  // 验收待签字（ready）阶段发现验收标准不符合时，必须允许带原因退回原开发会话修复；空原因则拒绝。
+  {
+    const readyReject = await fixture('ready-reject', {
+      text: '待签字退回测试\n## 验收标准\n- 页面导出按钮可用'
+    });
+    await call('POST', readyReject.route + '/dispatch', { role: 'dev' });
+    const readyDetail = await waitFor(readyReject, r => r.delivery?.state === 'ready');
+    const readySheet = readyDetail.delivery;
+    assert.equal(readySheet.state, 'ready');
+    await assert.rejects(
+      () => call('POST', readyReject.route + '/rework', {}),
+      /验收不符合|退回原因/
+    );
+    await call('POST', readyReject.route + '/rework', { note: '验收不符合：页面导出按钮可用 — 点击导出按钮无响应' });
+    const afterRework = await waitFor(readyReject, r => r.delivery?.state === 'ready' && r.delivery.id !== readySheet.id);
+    assert.equal(afterRework.delivery.state, 'ready');
+    const devSess = (await call('GET', readyReject.route + '/sessions')).sessions.find(s => s.role === 'dev');
+    assert.equal(devSess.turn_count, 2);
+    assert.match(devSess.last_turn.user_text, /点击导出按钮无响应/);
+  }
 
   console.log('✓ 自动接力：配置测试、只读审阅、签字、失败修复、禁用、直通查证、采纳方案、方案互搏、实现互搏、双模型盲写与合成');
 } finally {

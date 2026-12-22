@@ -29,7 +29,7 @@ const runner = createAgentRunner({
 
 try {
   fs.mkdirSync(repo);
-  git('init', '-q');
+  git('init', '-q', '-b', 'feat/test');
   write('source.txt', 'original\n');
   write('probe.mjs', `import fs from 'node:fs';
     console.log(fs.readFileSync('source.txt', 'utf8').trim());

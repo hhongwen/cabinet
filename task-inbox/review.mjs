@@ -22,7 +22,7 @@ function isCurrentDiff(artifact, context, reqHash) {
 }
 
 export function evaluateReview({ task, policy, context, artifacts = [], rounds = 0, now = Date.now(),
-  requirementHash: reqHash = '', currentWorkspace, project, acceptanceChecks = {} } = {}) {
+  requirementHash: reqHash = '', currentWorkspace, project, acceptanceChecks = {}, delivery = false } = {}) {
   const checks = [];
   const active = task && !task.archived_at && !task.merged_into;
   checks.push(check('task', active, active ? '' : '任务已归档或被合并'));
@@ -103,7 +103,7 @@ export function evaluateReview({ task, policy, context, artifacts = [], rounds =
   checks.push(check('budget:rounds', Number(rounds) < maxRounds,
     Number(rounds) >= maxRounds ? '已达到最大审理轮数' : ''));
   const maxMinutes = policy ? Number(policy.max_minutes || 120) : 120;
-  const started = policy && policy.created_at ? Date.parse(policy.created_at) : now;
+  const started = delivery ? now : (policy && policy.created_at ? Date.parse(policy.created_at) : now);
   checks.push(check('budget:time', now - started <= maxMinutes * 60000,
     now - started > maxMinutes * 60000 ? '超出审理时间预算' : ''));
 
@@ -141,7 +141,8 @@ function inspectApproval(core, inputs, review, policy) {
   });
   const evaluation = evaluateReview({
     ...inputs, artifacts, policy, acceptanceChecks: review.acceptance_checks,
-    rounds: Math.max(0, Number(review.rounds || 1) - 1)
+    rounds: Math.max(0, Number(review.rounds || 1) - 1),
+    delivery: !!review.usage?.autopilot
   });
   if ((review.evidence_ids || []).some(id => !artifacts.some(a => a.id === id && a.check_state === 'checked'))) {
     evaluation.checks.push(check('evidence:record', false, '审理引用的证据已不存在或未核验'));
@@ -214,7 +215,7 @@ export function startReview(core, taskId, opts = {}) {
   const reusable = opts.delivery && latest?.usage?.autopilot && latest.status === 'waiting_decision'
     && latest.context_version === (context?.version || 0) && latest.requirement_hash === ctxHash;
   const rounds = opts.delivery ? 0 : Number(latest?.rounds || 0);
-  const evaluation = evaluateReview({ ...inputs, policy, rounds });
+  const evaluation = evaluateReview({ ...inputs, policy, rounds, delivery: !!opts.delivery });
   const hash = ctxHash || (() => {
     try {
       return crypto.createHash('sha256').update(JSON.stringify({

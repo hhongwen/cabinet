@@ -24,7 +24,8 @@ export function parseCodexEventLine(line) {
     threadId: e.thread_id || null,
     item: e.item && typeof e.item === 'object' ? e.item : null,
     usage: e.usage || null,
-    error: e.error || null
+    error: e.error || null,
+    message: typeof e.message === 'string' ? e.message : null
   };
 }
 

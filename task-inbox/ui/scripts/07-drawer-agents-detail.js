@@ -4,6 +4,61 @@
      Agent 会话   = 外部 CLI 的持久会话，真正去写代码 / 跑命令。
    混在一起会让人分不清「改成 P1」是改任务还是改代码。 */
 
+const AGENT_TIMEOUT_PRESETS = [
+  ['', '默认（30 分钟）'],
+  [String(2 * 3600000), '2 小时'],
+  [String(6 * 3600000), '6 小时'],
+  [String(12 * 3600000), '12 小时'],
+  ['0', '不限时（手动停止）']
+];
+
+function formatTimeoutLabel(ms) {
+  if (ms === 0) return '不限时';
+  if (ms > 0) {
+    return ms % 3600000 === 0 ? (ms / 3600000) + ' 小时' : Math.max(1, Math.round(ms / 60000)) + ' 分钟';
+  }
+  return '默认';
+}
+
+function timeoutOptionsHTML(currentMs) {
+  const cur = currentMs == null ? '' : String(currentMs);
+  const opts = AGENT_TIMEOUT_PRESETS.slice();
+  if (cur !== '' && !opts.some(([v]) => v === cur)) {
+    opts.push([cur, formatTimeoutLabel(Number(cur))]);
+  }
+  return opts.map(([v, label]) => '<option value="' + esc(v) + '"'
+    + (v === cur ? ' selected' : '') + '>' + esc(label) + '</option>').join('');
+}
+
+function formatElapsed(iso) {
+  if (!iso) return '';
+  const diffMs = Math.max(0, Date.now() - Date.parse(iso));
+  if (!Number.isFinite(diffMs)) return '';
+  const mins = Math.floor(diffMs / 60000);
+  if (mins < 1) return '不到 1 分钟';
+  if (mins < 60) return mins + ' 分钟';
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return m ? (h + ' 小时 ' + m + ' 分') : (h + ' 小时');
+}
+
+function shortExtId(id) {
+  const s = String(id || '').trim();
+  return s.length > 18 ? s.slice(0, 14) + '…' : s;
+}
+
+function extractRelayBlock(text) {
+  const raw = String(text || '');
+  const re = /```[^\n]*\n([\s\S]*?)```/g;
+  let last = '';
+  let m;
+  while ((m = re.exec(raw)) !== null) {
+    const inner = String(m[1] || '').trim();
+    if (inner) last = inner;
+  }
+  return last;
+}
+
 function agentSessionBusy(s) {
   return !!(s && (s.running || s.status === 'busy'));
 }
@@ -43,11 +98,13 @@ function agentSectionHTML(t) {
     const st = busy ? 'busy' : (s.status || 'idle');
     const model = s.model ? ' · ' + s.model : '';
     const turns = s.turn_count ? ' · ' + s.turn_count + ' 轮' : '';
+    const attached = s.external_session_id && !s.turn_count ? ' · 已挂载' : '';
+    const tout = s.timeout_ms != null ? ' · 超时 ' + formatTimeoutLabel(s.timeout_ms) : '';
     return '<div class="agent-row' + (active && active.id === s.id ? ' open' : '') + '">'
       + '<span class="agent-dot ' + esc(st) + '"></span>'
       + '<div class="agent-main">'
       + '<div class="agent-name">' + esc(sessionLabel(s) + model) + '</div>'
-      + '<div class="agent-sub">' + esc(agentStatusText(s) + turns) + '</div>'
+      + '<div class="agent-sub">' + esc(agentStatusText(s) + turns + attached + tout) + '</div>'
       + '</div>'
       + (active && active.id === s.id ? '' :
         '<button type="button" class="mini-btn" data-agent-open="' + esc(s.id) + '">打开</button>')
@@ -62,8 +119,17 @@ function agentActiveHTML(s, readOnly) {
   const out = [];
   if (last) {
     out.push('<div class="agent-body">');
-    out.push('<div class="agent-sub">' + esc(TURN_STATUS_LABEL[last.status] || last.status || '')
-      + (last.started_at ? ' · ' + esc(ago(last.started_at)) : '') + '</div>');
+    let meta = TURN_STATUS_LABEL[last.status] || last.status || '';
+    if (busy) {
+      const elapsed = formatElapsed(last.started_at || last.created_at);
+      if (elapsed) meta += ' · 已运行 ' + elapsed;
+      if (s.last_event_at) meta += ' · 距上次事件 ' + formatElapsed(s.last_event_at);
+      const effTout = s.effective_timeout_ms != null ? s.effective_timeout_ms : s.timeout_ms;
+      if (effTout != null) meta += ' · 超时 ' + formatTimeoutLabel(effTout);
+    } else if (last.started_at) {
+      meta += ' · ' + ago(last.started_at);
+    }
+    out.push('<div class="agent-sub">' + esc(meta) + '</div>');
     if (last.summary) {
       out.push('<div class="agent-summary"><div class="ver-h">这一轮摘要</div>'
         + '<div class="agent-summary-body">' + mdToHtml(last.summary) + '</div></div>');
@@ -74,7 +140,9 @@ function agentActiveHTML(s, readOnly) {
     }
     if (last.result_text) out.push('<details><summary>原始回复</summary><pre class="agent-result">'
       + esc(last.result_text) + '</pre></details>');
-    else if (busy) out.push('<div class="agent-hint">执行中…结果会在这一块出现。</div>');
+    else if (busy) out.push('<div class="agent-hint">' + (s.agent === 'opencode'
+      ? '执行中…OpenCode 长耗时命令在结束前不会上报中间事件。'
+      : '执行中…结果会在这一块出现。') + '</div>');
     if (last.error) out.push('<div class="agent-error">' + esc(last.error) + '</div>');
     out.push('</div>');
   }
@@ -84,11 +152,19 @@ function agentActiveHTML(s, readOnly) {
     const turnId = (s.running && s.running.id) || (last && last.id) || '';
     out.push('<button type="button" class="mini-btn" data-agent-stop="' + esc(turnId) + '">停止</button>');
   }
+  const canRelay = !busy && last && last.result_text && (drSessions.sessions || []).length >= 2;
+  if (canRelay) {
+    out.push('<button type="button" class="mini-btn primary" data-agent-relay="' + esc(s.id)
+      + '" data-turn-id="' + esc(last.id || '') + '">转发到其他会话</button>');
+  }
   out.push('<button type="button" class="mini-btn" data-agent-reconcile="' + esc(s.id) + '">核对状态</button>');
   if (!busy && last && last.summary_state !== 'done') {
     out.push('<button type="button" class="mini-btn" data-agent-summary="' + esc(last.id) + '">'
       + (last.summary_state === 'failed' ? '重试摘要' : '生成摘要') + '</button>');
   }
+  out.push('<select class="sel-native" data-sel="inline" data-agent-timeout="' + esc(s.id)
+    + '" aria-label="单轮超时"' + (busy ? ' disabled' : '') + '>'
+    + timeoutOptionsHTML(s.timeout_ms) + '</select>');
   if (!busy) {
     out.push('<button type="button" class="mini-btn" data-agent-del="' + esc(s.id) + '">删除会话</button>');
   }
@@ -100,6 +176,10 @@ function agentActiveHTML(s, readOnly) {
     ? '任务需求已随某一轮发送；这里只发你这一轮写的内容。'
     : '下一条消息会自动带上任务需求（标题 / 原文 / 需求说明）。')
     + '</div>');
+  if (s.external_session_id) {
+    out.push('<div class="agent-hint">外部会话 <code title="' + esc(s.external_session_id) + '">'
+      + esc(shortExtId(s.external_session_id)) + '</code></div>');
+  }
   out.push('<div class="agent-hint">' + (s.read_only ? '只读审阅范围 ' : '工作目录 ')
     + '<code>' + esc(s.working_directory || '') + '</code></div>');
   return out.join('');
@@ -107,7 +187,12 @@ function agentActiveHTML(s, readOnly) {
 
 function applySessionState(st) {
   if (!st || !st.session) return;
-  const next = { ...st.session, running: st.running || null };
+  const next = {
+    ...st.session,
+    running: st.running || null,
+    last_event_at: st.last_event_at ?? null,
+    effective_timeout_ms: st.effective_timeout_ms ?? null
+  };
   const list = drSessions.sessions || (drSessions.sessions = []);
   const i = list.findIndex(s => s.id === next.id);
   if (i >= 0) list[i] = { ...list[i], ...next };
@@ -425,6 +510,38 @@ function bindAgentEvents(t) {
       drReconcileAgent(rec.dataset.agentReconcile);
     });
   }
+  const timeoutSel = host.querySelector('[data-agent-timeout]');
+  if (timeoutSel) {
+    buildSels(host);
+    selSync();
+    timeoutSel.addEventListener('change', async (e) => {
+      e.stopPropagation();
+      const sid = timeoutSel.dataset.agentTimeout;
+      const raw = timeoutSel.value;
+      const val = raw === '' ? null : Number(raw);
+      timeoutSel.disabled = true;
+      try {
+        const r = await api('PATCH', '/api/sessions/' + encodeURIComponent(sid), { timeout_ms: val });
+        const cur = (drSessions.sessions || []).find(x => x.id === sid);
+        if (cur && r.session) cur.timeout_ms = r.session.timeout_ms;
+        drRenderAgent();
+        toast('单轮超时已更新（下一轮生效）');
+      } catch (err) {
+        toast('更新超时失败：' + err.message);
+        drRenderAgent();
+      }
+    });
+  }
+  const relayBtn = host.querySelector('[data-agent-relay]');
+  if (relayBtn) {
+    relayBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const sid = relayBtn.dataset.agentRelay;
+      const turnId = relayBtn.dataset.turnId || '';
+      const src = (drSessions.sessions || []).find(x => x.id === sid);
+      if (src) openRelayDialog(src, turnId);
+    });
+  }
   const del = host.querySelector('[data-agent-del]');
   if (del) {
     del.addEventListener('click', async (e) => {
@@ -526,6 +643,68 @@ function pollAgentSession(id) {
   drAgentTimer = setInterval(tick, 2000);
 }
 
+function openRelayDialog(sourceSession, turnId) {
+  const others = (drSessions.sessions || []).filter(x => x.id !== sourceSession.id);
+  if (!others.length) { toast('请先在这张任务卡下再建一个会话'); return; }
+  const rawText = String((sourceSession.last_turn && sourceSession.last_turn.result_text) || '').trim();
+  if (!rawText) { toast('上一轮没有可转发的正文'); return; }
+  const block = extractRelayBlock(rawText);
+  const hasToggle = Boolean(block && block !== rawText);
+  let mode = hasToggle ? 'block' : 'full';
+  const targetOpts = others.map(x => '<option value="' + esc(x.id) + '">'
+    + esc(sessionLabel(x) + (x.model ? ' · ' + x.model : '') + (agentSessionBusy(x) ? '（忙碌）' : ''))
+    + '</option>').join('');
+
+  const dlg = relDialog({
+    title: '转发到其他会话',
+    hint: '确认后直接发送到目标会话，并记入协作交接记录（不走固定审阅模板）。',
+    submitLabel: '确认发送',
+    wide: true,
+    bodyHTML: '<div class="agent-form">'
+      + '<label><span>目标会话</span><select class="relay-target sel-native" data-sel="field">'
+      + targetOpts + '</select></label>'
+      + '<div class="agent-act">'
+      + '<span class="agent-hint">' + (hasToggle ? '已自动提取最后一个代码块，可直接编辑。' : '已填入整条回复，可直接编辑。') + '</span>'
+      + (hasToggle ? '<button type="button" class="mini-btn" data-relay-toggle="1">改为全文</button>' : '')
+      + '</div>'
+      + '<textarea class="rel-split relay-text" rows="12" aria-label="转发内容"></textarea>'
+      + '</div>',
+    onSubmit: async () => {
+      const targetSessionId = dlg.querySelector('.relay-target').value;
+      const text = dlg.querySelector('.relay-text').value.trim();
+      if (!targetSessionId) throw new Error('请选择目标会话');
+      if (!text) throw new Error('转发内容不能为空');
+      const r = await api('POST', '/api/tasks/' + encodeURIComponent(drTaskId) + '/handoffs', {
+        mode: 'relay',
+        targetSessionId,
+        sourceSessionId: sourceSession.id,
+        sourceTurnId: turnId || undefined,
+        text
+      });
+      drActiveSessionId = targetSessionId;
+      await drLoad();
+      if (r.queued) {
+        pollAgentSession(targetSessionId);
+        toast('已转发并开始执行');
+      } else {
+        toast('该内容已转发过，未重复发送');
+      }
+    }
+  });
+  buildSels(dlg);
+  selSync();
+  const ta = dlg.querySelector('.relay-text');
+  if (ta) ta.value = hasToggle ? block : rawText;
+  const toggleBtn = dlg.querySelector('[data-relay-toggle]');
+  if (toggleBtn && ta) {
+    toggleBtn.addEventListener('click', () => {
+      mode = mode === 'block' ? 'full' : 'block';
+      ta.value = mode === 'block' ? block : rawText;
+      toggleBtn.textContent = mode === 'block' ? '改为全文' : '仅取代码块';
+    });
+  }
+}
+
 /* 新建会话：复用关系弹窗的壳，不另造一套 modal。 */
 async function drStartAgent(t, preselectRole = 'dev') {
   if (!t) return;
@@ -560,19 +739,31 @@ async function drStartAgent(t, preselectRole = 'dev') {
       + '</div></label>'
       + '<div><label for="agent-model">模型</label>'
       + comboMarkup('agent-model', '留空 = 用 Agent 默认模型') + '</div>'
+      + '<label><span>已有外部会话 ID（选填）</span>'
+      + '<input class="agent-ext-id" placeholder="ses_... 或 codex://threads/...">'
+      + '</label>'
+      + '<div class="agent-hint">挂载已有会话后默认不重复注入任务背景。如 Codex Desktop 正打开该线程，发送可能因占锁失败。</div>'
+      + '<label><span>单轮超时</span>'
+      + '<select class="agent-timeout sel-native" data-sel="field">' + timeoutOptionsHTML(null) + '</select>'
+      + '</label>'
       + '</div>',
     onSubmit: async () => {
       const role = dlg.querySelector('.agent-role').value;
       const agent = dlg.querySelector('.agent-agent').value;
       const dir = dlg.querySelector('.agent-dir').value.trim();
       const model = dlg.querySelector('#agent-model').value.trim();
+      const extId = dlg.querySelector('.agent-ext-id').value.trim();
+      const toutRaw = dlg.querySelector('.agent-timeout').value;
       if (!dir) throw new Error('工作目录不能为空');
       const r = await api('POST', '/api/tasks/' + encodeURIComponent(t.id) + '/sessions', {
-        role, agent, working_directory: dir, model: model || undefined
+        role, agent, working_directory: dir,
+        model: model || undefined,
+        ...(extId ? { external_session_id: extId } : {}),
+        ...(toutRaw !== '' ? { timeout_ms: Number(toutRaw) } : {})
       });
       drActiveSessionId = r.session.id;
       await drLoad();
-      toast(r.created ? '已创建 Agent 会话' : '已打开已有会话');
+      toast(extId ? '已挂载外部会话' : (r.created ? '已创建 Agent 会话' : '已打开已有会话'));
     }
   });
 

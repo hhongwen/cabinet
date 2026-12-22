@@ -644,7 +644,7 @@ async function openSettings(){
     $('#c-backend').value = cfg.backend || 'auto';
     $('#c-model').value = cfg.model || '';
     $('#c-classify').checked = cfg.classify !== false;
-    $('#c-rework-rounds').value = String(cfg.auto_rework_rounds ?? 2);
+    $('#c-rework-rounds').value = String(cfg.auto_rework_rounds ?? 3);
     fillFeishuSettings(cfg.feishu);
   }
   renderRoleDefaults(cfg || {});

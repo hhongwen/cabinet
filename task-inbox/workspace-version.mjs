@@ -29,6 +29,38 @@ export function gitWorkspaceRoot(dir) {
   throw new Error(result.stderr.trim() || 'Git 无法定位工作区');
 }
 
+export function gitCurrentBranch(dir) {
+  const result = spawnSync('git', ['-C', dir, 'branch', '--show-current'], {
+    ...GIT_OPTIONS, encoding: 'utf8', env: gitEnvironment()
+  });
+  if (result.error || result.status !== 0) return '';
+  return String(result.stdout || '').trim();
+}
+
+export function gitWorkspaceSummary(dir, maxChars = 4000) {
+  if (!dir) return '';
+  let root;
+  try { root = gitWorkspaceRoot(dir); } catch { return ''; }
+  if (!root) return '';
+  const env = gitEnvironment();
+  const runText = (args) => {
+    const r = spawnSync('git', ['-C', root, '-c', 'core.fsmonitor=false', ...args], {
+      ...GIT_OPTIONS, encoding: 'utf8', env
+    });
+    return !r.error && r.status === 0 ? String(r.stdout || '').trim() : '';
+  };
+  const branch = gitCurrentBranch(root);
+  const status = runText(['status', '--short']);
+  const stat = readHead(root) ? runText(['diff', '--stat', 'HEAD']) : '';
+  const parts = [];
+  if (branch) parts.push('当前分支：' + branch);
+  if (status) parts.push('工作区状态（git status --short）：\n' + status);
+  if (stat) parts.push('相对 HEAD 统计（git diff --stat HEAD）：\n' + stat);
+  const text = parts.join('\n\n').trim();
+  if (!text) return '';
+  return text.length > maxChars ? text.slice(0, maxChars) + '\n[变更清单已截断]' : text;
+}
+
 function readHead(root) {
   const result = spawnSync('git', ['-C', root, 'rev-parse', '--verify', '--quiet', 'HEAD'], {
     ...GIT_OPTIONS, encoding: 'utf8', env: gitEnvironment()
@@ -162,4 +194,58 @@ export function observedWritePaths(event, dir, root) {
   return [...new Set(names.filter(name => typeof name === 'string' && name.trim()).map(name =>
     path.relative(root, pathWithExistingParent(path.resolve(dir, name.trim()))).split(path.sep).join('/')
   ).filter(name => name && name !== '..' && !name.startsWith('../') && !path.isAbsolute(name)))];
+}
+
+export function observedShellCommand(event) {
+  if (event?.type === 'tool_use' && event.part?.state?.status === 'completed') {
+    const { tool, state } = event.part;
+    if (tool === 'shell' || tool === 'bash') {
+      const command = typeof state.input?.command === 'string' ? state.input.command
+        : typeof state.input?.cmd === 'string' ? state.input.cmd : '';
+      const workdir = typeof state.input?.workdir === 'string' ? state.input.workdir
+        : typeof state.input?.cwd === 'string' ? state.input.cwd : '';
+      if (command.trim()) return { command, workdir };
+    }
+  } else if (event?.type === 'item.completed' && event.item?.type === 'command_execution'
+    && event.item.status === 'completed' && typeof event.item.command === 'string' && event.item.command.trim()) {
+    return { command: event.item.command, workdir: '' };
+  }
+  return null;
+}
+
+export function commandMentionsPath(commands, relPath, dir, root) {
+  if (!Array.isArray(commands) || !commands.length || !relPath) return false;
+  const normalized = String(relPath).replace(/\\/g, '/').replace(/^\.\//, '');
+  const abs = root ? path.resolve(root, normalized) : '';
+  const candidates = new Set([normalized]);
+  if (abs) candidates.add(abs);
+  if (dir && abs) {
+    const fromDir = path.relative(dir, abs).split(path.sep).join('/');
+    if (fromDir && !fromDir.startsWith('../')) candidates.add(fromDir);
+  }
+  const hasToken = (cmd, token) => {
+    if (!token) return false;
+    let idx = cmd.indexOf(token);
+    while (idx !== -1) {
+      const before = idx === 0 ? '' : cmd[idx - 1];
+      const after = idx + token.length >= cmd.length ? '' : cmd[idx + token.length];
+      const okBefore = !before || /[\s"'`=:><,;({[/]/.test(before);
+      const okAfter = !after || /[\s"'`=:><,;)}\]]/.test(after);
+      if (okBefore && okAfter) return true;
+      idx = cmd.indexOf(token, idx + 1);
+    }
+    return false;
+  };
+  for (const item of commands) {
+    const cmd = String(item?.command || '');
+    if (!cmd) continue;
+    for (const c of candidates) {
+      if (hasToken(cmd, c)) return true;
+    }
+    if (item?.workdir && abs) {
+      const fromWorkdir = path.relative(item.workdir, abs).split(path.sep).join('/');
+      if (fromWorkdir && !fromWorkdir.startsWith('../') && hasToken(cmd, fromWorkdir)) return true;
+    }
+  }
+  return false;
 }

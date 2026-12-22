@@ -21,6 +21,7 @@ console.log('\n=== 1. JSONL 解析 ===');
 {
   eq('thread.started', parseCodexEventLine('{"type":"thread.started","thread_id":"t1"}').threadId, 't1');
   eq('item 文本', parseCodexEventLine('{"type":"item.completed","item":{"type":"agent_message","text":"OK"}}').item.text, 'OK');
+  eq('error 顶层 message', parseCodexEventLine('{"type":"error","message":"Reconnecting... 2/5 (timeout)"}').message, 'Reconnecting... 2/5 (timeout)');
   eq('坏行 null', parseCodexEventLine('nope'), null);
   const s = summarizeCodex([
     { type: 'thread.started', threadId: 't1' },

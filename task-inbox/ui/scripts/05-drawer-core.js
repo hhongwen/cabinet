@@ -21,6 +21,7 @@ const decisionDestDrafts = new Map();
 let drReviews = { latest: null, cases: [], policies: [] };
 let drActiveSessionId = null;
 let drAgentTimer = null;
+let drLiveClockTimer = null;
 let drAgentFailures = 0;
 let drTab = 'req';
 let drTarget = null;
@@ -66,10 +67,27 @@ async function drRefreshFlow(){
     || next.classify_state !== drTask.classify_state || next.verification_state !== drTask.verification_state
     || next.live_state?.stage !== drTask.live_state?.stage || next.agent_status !== drTask.agent_status) {
     await drLoad();
-  } else if (next.live_state?.text !== drTask.live_state?.text) {
+  } else if (next.live_state?.updated_at !== drTask.live_state?.updated_at
+    || next.live_state?.text !== drTask.live_state?.text) {
     drTask.live_state = next.live_state;
     drRenderOverview(drTask);
   }
+}
+
+function drSyncLiveClock(){
+  const update = () => {
+    const node = drTaskId && $('#drOverview [data-live-clock]');
+    if (!node || typeof formatLiveClock !== 'function') {
+      clearInterval(drLiveClockTimer);
+      drLiveClockTimer = null;
+      return false;
+    }
+    const clock = formatLiveClock(node.dataset.started, node.dataset.last);
+    if (node.textContent !== clock.text) node.textContent = clock.text;
+    node.classList.toggle('is-warn', clock.stale);
+    return true;
+  };
+  if (update() && !drLiveClockTimer) drLiveClockTimer = setInterval(update, 5000);
 }
 
 function drOpen(id, { section, record, opener } = {}){
@@ -100,6 +118,8 @@ function drOpen(id, { section, record, opener } = {}){
   drComposerSession = null;
   clearInterval(drAgentTimer);
   drAgentTimer = null;
+  clearInterval(drLiveClockTimer);
+  drLiveClockTimer = null;
   drAgentFailures = 0;
   const drInput = $('#drInput');
   drInput.value = drChatDrafts.get(id) || '';
@@ -153,6 +173,8 @@ function drClose(){
   drComposerSession = null;
   clearInterval(drAgentTimer);
   drAgentTimer = null;
+  clearInterval(drLiveClockTimer);
+  drLiveClockTimer = null;
   drAgentFailures = 0;
   drDocClose(false);
   $('#drMore').open = false;

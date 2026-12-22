@@ -11,7 +11,7 @@ const repo = path.join(tmp, 'repo');
 fs.mkdirSync(data, { recursive: true });
 fs.mkdirSync(repo, { recursive: true });
 fs.writeFileSync(path.join(repo, 'base.txt'), 'base\n', 'utf8');
-execFileSync('git', ['-C', repo, 'init', '-q']);
+execFileSync('git', ['-C', repo, 'init', '-q', '-b', 'feat/test']);
 execFileSync('git', ['-C', repo, 'config', 'user.email', 'auto@example.com']);
 execFileSync('git', ['-C', repo, 'config', 'user.name', 'Auto']);
 execFileSync('git', ['-C', repo, 'add', '-A']);

@@ -151,6 +151,23 @@ console.log('\n=== 2. 角色材料 ===');
   ok('方案审阅时完整保留当前共识', longPlanPreview.body.includes('CONTEXT_TAIL_END'));
   const longImplPreview = buildMaterialPreview({ task, role: 'review', context: longContext });
   ok('实现审阅材料完整保留长共识', longImplPreview.body.includes('CONTEXT_TAIL_END'));
+
+  const wsReview = buildMaterialPreview({
+    task, role: 'review', context: longContext,
+    allowWorkspaceRead: true,
+    workspaceSummary: '当前分支：feat/demo\nM a.py',
+    artifacts: [{ id: 'art_big', kind: 'diff', path: 'd.diff', sha256: 'abc', excerpt: 'x'.repeat(25000) }]
+  });
+  ok('只读工作区审阅允许读盘核实', wsReview.body.includes('直接读取仓库源码') && !wsReview.body.includes('只依据以上材料'));
+  ok('只读工作区审阅带累计变更摘要', wsReview.body.includes('工作区累计变更') && wsReview.body.includes('feat/demo'));
+  ok('超 24KB diff 截断提示直接读工作区', wsReview.body.includes('Diff 超长已截断，完整内容请直接读取工作区文件'));
+
+  const dupBody = '## 完整方案\nUNIQUE_DEDUP_MARKER\n步骤一、步骤二';
+  const dedupPreview = buildMaterialPreview({
+    task: { ...task, brief: dupBody }, role: 'review',
+    context: { version: 8, source: 'dispatch', body: dupBody + '\n\n## 补充决定\nA' }
+  });
+  eq('brief 已被共识包含时审阅材料只注入一次', dedupPreview.body.split('UNIQUE_DEDUP_MARKER').length - 1, 1);
 }
 
 console.log('\n=== 3. 协作动态 ===');

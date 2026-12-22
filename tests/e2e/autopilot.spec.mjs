@@ -64,15 +64,61 @@ test('录入、点选、交办与批阅单直接签字', async ({ page, request 
   await expect(overview).toContainText('项目测试通过');
   await expect(overview).toContainText('只读审阅通过');
   await expect(overview).toContainText('新模式符合选择');
+  // 代码改动默认折叠在次级区域，避免首屏糊满代码文件名
+  const codeFold = overview.locator('.dr-code-fold');
+  await expect(codeFold).toHaveJSProperty('open', false);
+  // 验收标准核对直接前置在顶部签字卡里（不需向下翻找，也不显示伪按钮「待人工点验」）
+  const topCard = overview.locator('.dr-priority');
+  const acBlock = topCard.locator('.dr-ac-block');
+  await expect(acBlock).toBeVisible();
+  await expect(acBlock).not.toContainText('待人工点验');
+  const acCheck = acBlock.getByRole('checkbox', { name: /新模式符合选择/ });
+  await expect(acCheck).toHaveAttribute('aria-checked', 'false');
+  await acCheck.click();
+  await expect(acBlock.getByRole('checkbox', { name: /新模式符合选择/ })).toHaveAttribute('aria-checked', 'true');
+  await expect(acBlock).toContainText('已确认 1/1');
+  // 展开代码改动明细后仍可点击查看 Diff
+  await codeFold.locator('summary').click();
   await overview.getByRole('button', { name: 'autopilot.txt (+1/−0)' }).click();
   await expect(page.locator('#drDoc')).toContainText('+developed');
   await page.locator('#drDocClose').click();
-  await overview.getByRole('button', { name: '确认验收完成' }).click();
+  await topCard.getByRole('button', { name: '确认验收完成' }).click();
   await expect(overview).toContainText('交付已签字');
   await expect(page.locator('dialog[open]')).toHaveCount(0);
   const saved = await (await request.get(`/api/tasks/${task.id}`)).json();
   expect(saved.task.status).toBe('done');
   expect(saved.task.brief).toContain('简化模式');
+});
+
+test('待签字交付发现验收标准不符合时，可直接点不符合并退回开发', async ({ page, request }) => {
+  const project = await projectFor(request, { test_command: 'node check.mjs' });
+  const task = await (await request.post('/api/tasks', { data: {
+    title: '验收不符合退回测试', project_id: project.id, classify: false,
+    text: '汇总页\n## 验收标准\n- 支持按经销商导出明细'
+  } })).json();
+  const route = '/api/tasks/' + task.id;
+  await request.post(route + '/dispatch', { data: { role: 'dev' } });
+  await page.goto('/#board');
+  const card = page.locator(`.card[data-id="${task.id}"]`);
+  await expect(card.locator('.card-flow')).toContainText('测试与审阅已过 · 待签字', { timeout: 15000 });
+  await card.click();
+  const overview = page.locator('#drOverview');
+  const topCard = overview.locator('.dr-priority');
+  await expect(topCard.locator('.dr-ac-block')).toContainText('支持按经销商导出明细');
+  const firstAck = await topCard.getByRole('button', { name: '确认验收完成' }).getAttribute('data-flow-ack');
+  await topCard.locator('.dr-ac-block').getByRole('button', { name: '不符合' }).click();
+  await expect(topCard.locator('#drReworkNote')).toHaveValue(/验收不符合：支持按经销商导出明细/);
+  await topCard.locator('#drReworkNote').fill('验收不符合：支持按经销商导出明细 — 导出按钮点击后报错 500');
+  await topCard.getByRole('button', { name: '退回开发修复' }).click();
+  await expect(async () => {
+    const { delivery } = await (await request.get(route + '/delivery')).json();
+    expect(delivery?.state).toBe('ready');
+    expect(delivery?.id).not.toBe(firstAck);
+  }).toPass({ timeout: 15000 });
+  const { sessions } = await (await request.get(route + '/sessions')).json();
+  const dev = sessions.find(s => s.role === 'dev');
+  expect(dev.turn_count).toBe(2);
+  expect(dev.last_turn.user_text).toContain('导出按钮点击后报错 500');
 });
 
 test('直通开发的审阅意见可选中退回原会话', async ({ page, request }) => {
@@ -89,8 +135,12 @@ test('直通开发的审阅意见可选中退回原会话', async ({ page, reque
   await card.click();
   const overview = page.locator('#drOverview');
   await expect(overview.getByRole('button', { name: '确认验收完成' })).toHaveCount(0);
-  await overview.getByRole('checkbox', { name: /请处理边界情况/ }).check();
-  await overview.getByRole('button', { name: '将选中项退回开发修复' }).click();
+  // 具体问题清单直接前置在顶部裁决卡片里，无需翻到下方
+  const topCard = overview.locator('.dr-priority');
+  await expect(topCard).toContainText('请处理边界情况');
+  await topCard.getByRole('checkbox', { name: /请处理边界情况/ }).check();
+  await topCard.locator('#drReworkNote').fill('顺便补一条负数单测');
+  await topCard.getByRole('button', { name: '将选中项退回开发修复' }).click();
   await expect(overview.getByRole('button', { name: '确认验收完成' })).toBeVisible({ timeout: 15000 });
   const { sessions } = await (await request.get(`/api/tasks/${task.id}/sessions`)).json();
   const dev = sessions.filter(session => session.role === 'dev');
@@ -100,6 +150,7 @@ test('直通开发的审阅意见可选中退回原会话', async ({ page, reque
   expect(collaboration.rework_count).toBe(1);
   expect(collaboration.turns.some(t=>t.rework_reason==='人工退回')).toBeTruthy();
   expect(dev[0].last_turn.user_text).toContain('请处理边界情况');
+  expect(dev[0].last_turn.user_text).toContain('顺便补一条负数单测');
 });
 
 test('知悉审阅建议后仍可正常签字', async ({ page, request }) => {
@@ -117,12 +168,14 @@ test('知悉审阅建议后仍可正常签字', async ({ page, request }) => {
   await expect(overview).toContainText('项目测试通过');
   const signOff = overview.getByRole('button', { name: '知悉审阅意见并确认验收' });
   await expect(signOff).toBeVisible();
+  await overview.locator('#drReworkNote').fill('本期先保留原命名，下期统一整理');
   await signOff.click();
   await expect(overview).toContainText('交付已签字');
   await expect(page.locator('dialog[open]')).toHaveCount(0);
   const { latest } = await (await request.get(route + '/reviews')).json();
   expect(latest.decision).toBe('approved');
   expect(latest.reason).toContain('已知悉审阅意见');
+  expect(latest.reason).toContain('本期先保留原命名，下期统一整理');
   const { sessions } = await (await request.get(route + '/sessions')).json();
   expect(sessions.find(s => s.role === 'dev').turn_count).toBe(1);
 });
@@ -138,7 +191,34 @@ test('接力受阻后卡片保留状态，并可查看原因', async ({ page, re
   const card = page.locator(`.card[data-id="${task.id}"]`);
   await expect(card.locator('.card-flow')).toContainText('接力受阻 · 待核对');
   await card.click();
-  await expect(page.locator('#drOverview')).toContainText('这轮没有可验收的工作区改动');
+  const ov = page.locator('#drOverview');
+  await expect(ov).toContainText('这轮没有可验收的工作区改动');
+  await expect(ov.getByRole('button', { name: '先出方案' })).toHaveCount(0);
+  await expect(ov.getByRole('button', { name: '直接开发' })).toHaveCount(0);
+});
+
+test('归属待确认的交付可直接在卡片核对放行并继续测试审阅', async ({ page, request }) => {
+  const project = await projectFor(request, { test_command: 'node check.mjs' });
+  const task = await (await request.post('/api/tasks', { data: {
+    title: '无归属记录', project_id: project.id, classify: false
+  } })).json();
+  const route = '/api/tasks/' + task.id;
+  await request.post(route + '/dispatch', { data: { role: 'dev' } });
+  await page.goto('/#board');
+  const card = page.locator(`.card[data-id="${task.id}"]`);
+  await expect(card.locator('.card-flow')).toContainText('接力受阻 · 待核对', { timeout: 15000 });
+  await card.click();
+  const ov = page.locator('#drOverview');
+  await expect(ov).toContainText('核对未归属改动并继续验收');
+  await expect(ov).toContainText('autopilot.txt');
+  await expect(ov.getByRole('button', { name: '先出方案' })).toHaveCount(0);
+  await expect(ov.getByRole('button', { name: '直接开发' })).toHaveCount(0);
+  await ov.getByRole('button', { name: '确认归属并继续测试 / 送审' }).click();
+  await expect(ov.getByRole('button', { name: '确认验收完成' })).toBeVisible({ timeout: 15000 });
+  await expect(ov).toContainText('项目测试通过');
+  await ov.getByRole('button', { name: '确认验收完成' }).click();
+  await expect(ov).toContainText('交付已签字');
+  expect((await (await request.get(route)).json()).task.status).toBe('done');
 });
 
 test('可自定义澄清、先出方案并采纳后交办开发', async ({ page, request }) => {

@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { createCore } from './core.mjs';
-import { startReview, decideReview, setReviewAcceptance } from './review.mjs';
+import { evaluateReview, startReview, decideReview, setReviewAcceptance } from './review.mjs';
 
 let pass = 0, fail = 0;
 const ok = (name, cond, extra = '') => {
@@ -265,6 +265,39 @@ console.log('\n=== 8. 逐项验收 ===');
   const closed = decideReview(core, r.id, { decision: 'approve' });
   eq('验收项全部覆盖后可以结案', closed.status, 'closed');
   eq('结案保留证据关联', closed.acceptance_checks.a2.artifact_id, diff.id);
+}
+
+console.log('\n=== 9. 自动交付审理不因历史策略过期而超时阻断 ===');
+{
+  const t = core.add({ title: '跨天自动交付任务', project: 'P' });
+  const ctx = core.saveTaskContext(t.id, { body: '目标：跨天任务交付', expectedVersion: 0 });
+  const p = core.createReviewPolicy({ taskId: t.id, acceptance: '页面可用', maxRounds: 1, maxMinutes: 120, requireTest: false });
+  core.conn().run('UPDATE review_policies SET created_at = ? WHERE id = ?', ['2026-12-01T00:00:00.000Z', p.id]);
+  const oldPolicy = core.latestReviewPolicy(t.id);
+  const diff = {
+    id: 'art_old_policy_diff', kind: 'diff', check_state: 'checked',
+    created_at: new Date().toISOString(),
+    meta: { context_version: ctx.version, worktree_changed: true }
+  };
+  const manualEv = evaluateReview({ task: core.getTask(t.id), context: ctx, artifacts: [diff], policy: oldPolicy, rounds: 0 });
+  ok('手动审理仍保留时间预算检查', manualEv.checks.some(c => c.name === 'budget:time' && !c.ok));
+  const deliveryEv = evaluateReview({ task: core.getTask(t.id), context: ctx, artifacts: [diff], policy: oldPolicy, rounds: 0, delivery: true });
+  ok('自动交付审理不受旧策略创建时间超时阻断', deliveryEv.checks.some(c => c.name === 'budget:time' && c.ok));
+}
+
+console.log('\n=== 10. 新审理单自动将旧待决审理单置为 superseded ===');
+{
+  const t = core.add({ title: '审理单替代测试', project: 'P' });
+  const c1 = core.saveTaskContext(t.id, { body: '共识 v1', expectedVersion: 0 });
+  const r1 = core.createReviewCase({ taskId: t.id, contextVersion: c1.version, status: 'waiting_decision', acceptance: 'A' });
+  eq('旧审理单初始为 waiting_decision', r1.status, 'waiting_decision');
+  const oldTime = '2026-01-01T00:00:00.000Z';
+  core.conn().run('UPDATE tasks SET updated_at = ? WHERE id = ?', [oldTime, t.id]);
+  const c2 = core.saveTaskContext(t.id, { body: '共识 v2', expectedVersion: c1.version });
+  const r2 = core.createReviewCase({ taskId: t.id, contextVersion: c2.version, status: 'waiting_decision', acceptance: 'A' });
+  eq('新审理单为 waiting_decision', r2.status, 'waiting_decision');
+  eq('旧审理单自动置为 superseded', core.getReviewCase(r1.id).status, 'superseded');
+  ok('创建审理单同步更新任务 updated_at', core.getTask(t.id).updated_at > oldTime);
 }
 
 core.close();

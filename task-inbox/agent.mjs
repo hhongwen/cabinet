@@ -16,11 +16,81 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import { createOpenCodeAdapter } from './opencode-agent.mjs';
 import { createCodexAdapter } from './codex-agent.mjs';
-import { gitWorkspaceRoot, openWorkspaceSnapshots, observedWritePaths } from './workspace-version.mjs';
+import { gitWorkspaceRoot, gitCurrentBranch, openWorkspaceSnapshots, observedWritePaths, observedShellCommand, commandMentionsPath } from './workspace-version.mjs';
 import { requirementHash } from './verification.mjs';
 import { buildReadOnlyAgentConfig, prepareReadOnlyWorkspace } from './readonly-workspace.mjs';
+import { redactSecrets } from './redact.mjs';
 
 const DEFAULT_TIMEOUT = 30 * 60 * 1000;
+const PROJECT_AGENTS_MAX_BYTES = 32 * 1024;
+const DEFAULT_PROTECTED_BRANCHES = ['main', 'master', 'uat', 'prod', 'production'];
+
+function parseBranchList(raw) {
+  if (Array.isArray(raw)) {
+    return raw.map((s) => String(s || '').trim().toLowerCase()).filter(Boolean);
+  }
+  return String(raw || '').split(/[,\s]+/).map((s) => s.trim().toLowerCase()).filter(Boolean);
+}
+
+export function resolveProtectedBranches(project = null) {
+  if (project && project.protected_branches !== undefined && project.protected_branches !== null) {
+    return new Set(parseBranchList(project.protected_branches));
+  }
+  if (process.env.CABINET_PROTECTED_BRANCHES !== undefined) {
+    return new Set(parseBranchList(process.env.CABINET_PROTECTED_BRANCHES));
+  }
+  return new Set(DEFAULT_PROTECTED_BRANCHES);
+}
+
+export function readProjectAgents(workingDirectory) {
+  if (!workingDirectory) return '';
+  let realWork = '';
+  try {
+    realWork = fs.realpathSync(workingDirectory);
+    if (!fs.statSync(realWork).isDirectory()) return '';
+  } catch { return ''; }
+
+  const dirs = [];
+  try {
+    const root = gitWorkspaceRoot(realWork);
+    if (root) dirs.push(root);
+  } catch { /* 非 Git 目录或无法访问时仅看当前工作目录 */ }
+  if (!dirs.includes(realWork)) dirs.push(realWork);
+
+  const sections = [];
+  for (const dir of dirs) {
+    for (const name of ['AGENTS.override.md', 'AGENTS.md']) {
+      const file = path.join(dir, name);
+      try {
+        if (!fs.statSync(file).isFile()) continue;
+        const body = fs.readFileSync(file, 'utf8').trim();
+        if (body) {
+          sections.push({ label: dirs.length > 1 ? path.relative(dirs[0], file) || name : name, body });
+        }
+        break;
+      } catch { /* 不可读时跳过 */ }
+    }
+  }
+  if (!sections.length) return '';
+
+  const combined = sections.length === 1
+    ? sections[0].body
+    : sections.map((s) => '### ' + s.label + '\n' + s.body).join('\n\n');
+  const buf = Buffer.from(combined, 'utf8');
+  if (buf.length <= PROJECT_AGENTS_MAX_BYTES) return combined;
+  return buf.subarray(0, PROJECT_AGENTS_MAX_BYTES).toString('utf8')
+    + '\n\n（注：超出 32KB 上限，剩余内容请直接读取原文件）';
+}
+
+export function formatProjectAgents(workingDirectory) {
+  const content = readProjectAgents(workingDirectory);
+  if (!content) return '';
+  return [
+    '【项目级 AGENTS.md（硬约束，优先级高于通用偏好）】',
+    '执行前必须遵守以下项目规范；若其中包含与当前任务相关的条件路由文档（如分支、测试、接口契约等），须先读取对应文档再行动。',
+    content
+  ].join('\n');
+}
 
 function contextText(text) {
   return String(text || '').trim();
@@ -40,6 +110,8 @@ export function buildTaskContext(task, session, context = null) {
   if (t.project) lines.push('项目：' + t.project);
   if (session && session.role) lines.push('角色：' + session.role);
   if (session && session.working_directory) lines.push('工作目录：' + session.working_directory);
+  const projectAgents = formatProjectAgents(session && session.working_directory);
+  if (projectAgents) lines.push(projectAgents);
 
   const original = contextText(t.payload && t.payload.text);
   if (original) lines.push('原始描述：\n' + original);
@@ -356,6 +428,15 @@ export function createAgentRunner(opts = {}) {
       try { workspace = gitWorkspaceRoot(session.working_directory); }
       catch (e) { captureError = e.message; }
     }
+    if (workspace && session.role === 'dev' && !forceReadOnly) {
+      const branch = gitCurrentBranch(workspace);
+      if (branch && resolveProtectedBranches(project).has(branch.toLowerCase())) {
+        throw new Error(
+          '当前 Git 分支「' + branch + '」属于受保护分支，禁止直接执行开发。'
+          + '请先切换到工作分支（例如：git switch -c feat/<主题>）后再重试。'
+        );
+      }
+    }
     const writer = workspaceWriters.get(workspace);
     if (writer === sessionId) throw new Error('这个会话还有一轮在执行');
     if (writer) throw new Error('这个 Git 工作区已有一轮在执行，请等待或停止该轮');
@@ -377,12 +458,18 @@ export function createAgentRunner(opts = {}) {
       return { turn: failed, done: Promise.resolve(failed) };
     }
 
+    const effectiveTimeoutMs = session.timeout_ms === 0
+      ? 0
+      : (Number(session.timeout_ms) > 0 ? Number(session.timeout_ms) : timeoutMs);
     const controller = new AbortController();
     const entry = {
       turnId: turn.id,
       sessionId,
       controller,
       timedOut: false,
+      startedAt: new Date().toISOString(),
+      lastEventAt: null,
+      timeoutMs: effectiveTimeoutMs,
       done: null
     };
     running.set(turn.id, entry);
@@ -398,14 +485,22 @@ export function createAgentRunner(opts = {}) {
     let stderrText = '';
     let contextMarked = false;
     const reportedWrites = new Set();
+    const reportedCommands = [];
     const onEvent = (ev) => {
       if (streamClosed) return;
-      try { stream.write(JSON.stringify(ev) + '\n'); } catch { /* 文件已关，不阻断执行 */ }
+      entry.lastEventAt = new Date().toISOString();
+      try { stream.write(redactSecrets(JSON.stringify(ev)) + '\n'); } catch { /* 文件已关，不阻断执行 */ }
       if (ev && ev.type === 'stderr' && ev.text) stderrText += ev.text + '\n';
       if (workspace && session.role === 'dev') {
         for (const file of observedWritePaths(ev, session.working_directory, workspace)) reportedWrites.add(file);
+        const cmd = observedShellCommand(ev);
+        if (cmd) reportedCommands.push(cmd);
       }
-      if (opts.onProgress && (ev?.type === 'tool_use' || ev?.item?.type === 'file_change' || ev?.item?.type === 'command_execution')) {
+      const progressEvent = ev?.type === 'tool_use' || ev?.type === 'step_start' || ev?.type === 'retry'
+        || ev?.type === 'text' || ev?.type === 'error' || ev?.type === 'turn.started'
+        || ev?.type === 'item.started' || ev?.type === 'item.completed'
+        || ev?.item?.type === 'file_change' || ev?.item?.type === 'command_execution';
+      if (opts.onProgress && progressEvent) {
         try { opts.onProgress({ session, turn, files: [...reportedWrites], event: ev }); }
         catch { /* 界面进度不影响执行 */ }
       }
@@ -469,10 +564,13 @@ export function createAgentRunner(opts = {}) {
         // 不要 unref：超时计时器本身就是「这一轮还在跑」的最后一个句柄。
         // unref 之后如果 Agent 是纯内存假实现（测试里就是这样），Node 会
         // 在计时器触发前直接退出，留下一个永远不结束的 await。
-        timer = setTimeout(() => {
-          entry.timedOut = true;
-          controller.abort();
-        }, timeoutMs);
+        // effectiveTimeoutMs === 0 表示不设硬超时，由用户手动停止。
+        if (effectiveTimeoutMs > 0) {
+          timer = setTimeout(() => {
+            entry.timedOut = true;
+            controller.abort();
+          }, effectiveTimeoutMs);
+        }
 
         // 中断可能发生在 start() 返回之后、这里注册监听之前。已经 abort 的
         // signal 不会再触发 addEventListener，必须显式判一次，否则这一轮
@@ -511,7 +609,7 @@ export function createAgentRunner(opts = {}) {
       let error = '';
       if (entry.timedOut) {
         status = 'failed';
-        error = '执行超时（' + Math.max(1, Math.round(timeoutMs / 60000)) + ' 分钟）已中止';
+        error = '执行超时（' + Math.max(1, Math.round(effectiveTimeoutMs / 60000)) + ' 分钟）已中止';
       } else if (controller.signal.aborted) {
         status = 'interrupted';
         error = '已手动停止';
@@ -566,8 +664,10 @@ export function createAgentRunner(opts = {}) {
             const after = snapshots.capture();
             const changes = snapshots.compare(before, after);
             if (changes.patch.length) {
-              const observed = changes.paths.filter(file => reportedWrites.has(file));
-              const unattributed = changes.paths.filter(file => !reportedWrites.has(file));
+              const isObserved = file => reportedWrites.has(file)
+                || commandMentionsPath(reportedCommands, file, session.working_directory, workspace);
+              const observed = changes.paths.filter(isObserved);
+              const unattributed = changes.paths.filter(file => !isObserved(file));
               core.recordTurnDiff({
                 taskId: session.task_id, turnId: turn.id, patch: changes.patch,
                 checkState: status === 'completed' ? 'checked' : 'unchecked',
@@ -623,10 +723,16 @@ export function createAgentRunner(opts = {}) {
     if (!session) return null;
     const entry = [...running.values()].find((e) => e.sessionId === sessionId);
     const runningTurn = entry ? core.getTurn(entry.turnId) : core.openTurn(sessionId);
+    const effectiveTimeoutMs = session.timeout_ms === 0
+      ? 0
+      : (Number(session.timeout_ms) > 0 ? Number(session.timeout_ms) : timeoutMs);
     return {
       session,
       turns: core.listTurns(sessionId, 20),
-      running: runningTurn || null
+      running: runningTurn || null,
+      last_event_at: entry ? entry.lastEventAt : null,
+      timeout_ms: session.timeout_ms ?? null,
+      effective_timeout_ms: effectiveTimeoutMs
     };
   }
 

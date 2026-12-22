@@ -83,7 +83,7 @@ export function summarizeExport(json) {
     status,
     // 会话创建时所属的项目目录。用来防止把「Cabinet 项目下创建、工作目录
     // 却写 novartis」的会话继续拿来跑（PWD 修复只对新建会话生效）。
-    directory: info.directory || null,
+    directory: info.directory || info.location?.directory || null,
     lastText,
     messageCount: messages.length,
     messages

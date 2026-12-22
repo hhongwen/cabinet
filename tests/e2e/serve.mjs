@@ -30,7 +30,9 @@ const fake = {
         if (flow && !text.includes('无工作区变更')) {
           const filePath = path.join(session.working_directory, 'autopilot.txt');
           fs.appendFileSync(filePath, text.includes('修复已确认的交付问题') ? 'fixed\n' : 'developed\n');
-          onEvent({ type: 'tool_use', part: { tool: 'edit', state: { status: 'completed', input: { filePath } } } });
+          if (!text.includes('无归属记录')) {
+            onEvent({ type: 'tool_use', part: { tool: 'edit', state: { status: 'completed', input: { filePath } } } });
+          }
         }
         onEvent({ type: 'text', text: '假回复：' + text, part: {} });
         onEvent({ type: 'step_finish', part: { reason: 'stop' } });

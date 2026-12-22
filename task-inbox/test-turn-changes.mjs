@@ -27,7 +27,7 @@ const runner = createAgentRunner({
 
 try {
   fs.mkdirSync(repo);
-  git('init', '-q');
+  git('init', '-q', '-b', 'feat/test');
   write('base.txt', 'base');
   write('user.txt', 'base');
   write('.gitignore', 'ignored.txt');
@@ -107,6 +107,21 @@ try {
   });
   assert.deepEqual(oc23.artifact.meta.observed_paths, ['v23-patch.txt', 'v23-write.txt']);
   assert.deepEqual(oc23.artifact.meta.unattributed_paths, []);
+
+  // Agent 通过 shell 命令删除/重定向写入的文件可正常归属，无关手动修改仍归属待确认
+  const shellOp = await run(onEvent => {
+    fs.unlinkSync(path.join(repo, 'v23-write.txt'));
+    write('summary.diff', 'diff output');
+    write('stray.txt', 'external manual edit');
+    onEvent({
+      type: 'tool_use', part: { tool: 'shell', state: { status: 'completed', input: {
+        command: 'rm -f v23-write.txt && git diff > summary.diff',
+        workdir: repo
+      } } }
+    });
+  });
+  assert.deepEqual(shellOp.artifact.meta.observed_paths, ['summary.diff', 'v23-write.txt']);
+  assert.deepEqual(shellOp.artifact.meta.unattributed_paths, ['stray.txt']);
 
   const committed = await run(() => {
     write('base.txt', 'committed by agent');

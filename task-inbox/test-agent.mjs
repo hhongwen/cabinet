@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 
 import { createCore } from './core.mjs';
 import { createAgentRunner, buildTaskContext, buildContextUpdate } from './agent.mjs';
+import { redactSecrets } from './redact.mjs';
 import { createOpenCodeAdapter, parseEventLine, summarizeExport } from './opencode-agent.mjs';
 import { resolveCliBin } from './backend.mjs';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -117,6 +118,10 @@ eq('导出保留项目目录', summarizeExport({
   info: { outcome: 'succeeded', directory: '/x/project', time: { busy: 10, idle: 20 } },
   messages: []
 }).directory, '/x/project');
+eq('导出兼容 location.directory', summarizeExport({
+  info: { outcome: 'succeeded', location: { directory: '/y/project' }, time: { busy: 10, idle: 20 } },
+  messages: []
+}).directory, '/y/project');
 eq('导出带消息索引', summarizeExport(okExport).messages[0].id, 'msg_1');
 eq('消息 completed 标记', summarizeExport(okExport).messages[0].completed, true);
 
@@ -718,6 +723,119 @@ console.log('\n=== 20. TaskContext 注入后续发送 ===');
   ok('共识更新后下一轮带更新块', seen[1].includes('当前共识更新 v2'));
   ok('第二轮不再重复完整任务背景', !seen[1].includes('【Cabinet 任务上下文】'));
   eq('会话记录已发送版本', core.getSession(sess.id).context_version, 2);
+  runner.close();
+}
+
+console.log('\n=== 21. 项目级 AGENTS.md 注入与受保护分支门禁 ===');
+{
+  const repo = path.join(tmp, 'agents-branch-repo');
+  const sub = path.join(repo, 'packages', 'sub');
+  fs.mkdirSync(sub, { recursive: true });
+  fs.writeFileSync(path.join(repo, 'AGENTS.md'), 'ROOT_RULE: 禁止在 master 开发');
+  fs.writeFileSync(path.join(sub, 'AGENTS.md'), 'SUB_RULE: 子目录规则');
+  fs.writeFileSync(path.join(sub, 'AGENTS.override.md'), 'SUB_OVERRIDE: 覆盖子目录规则');
+  const git = (...args) => execFileSync('git', ['-C', repo, ...args], { stdio: 'ignore' });
+  git('init', '-q', '-b', 'master');
+  git('add', '-A');
+  git('-c', 'user.name=Cabinet', '-c', 'user.email=cabinet@example.test', 'commit', '-qm', 'init');
+
+  const subCtx = buildTaskContext({ title: '规范注入', project: 'P', payload: {}, brief: '' },
+    { role: 'dev', working_directory: sub });
+  ok('注入根目录 AGENTS.md', subCtx.includes('ROOT_RULE: 禁止在 master 开发'));
+  ok('同目录 AGENTS.override.md 覆盖 AGENTS.md',
+    subCtx.includes('SUB_OVERRIDE: 覆盖子目录规则') && !subCtx.includes('SUB_RULE: 子目录规则'));
+  ok('根目录规则排在子目录之前',
+    subCtx.indexOf('ROOT_RULE') < subCtx.indexOf('SUB_OVERRIDE'));
+  ok('标注项目级硬约束', subCtx.includes('【项目级 AGENTS.md（硬约束'));
+
+  const bigRepo = path.join(tmp, 'agents-big');
+  fs.mkdirSync(bigRepo, { recursive: true });
+  fs.writeFileSync(path.join(bigRepo, 'AGENTS.md'), 'A'.repeat(40000));
+  const bigCtx = buildTaskContext({ title: '超长规范', project: 'P', payload: {}, brief: '' },
+    { role: 'dev', working_directory: bigRepo });
+  ok('超 32KB 的 AGENTS.md 给出提示', bigCtx.includes('超出 32KB 上限'));
+
+  const seen = [];
+  const adapter = {
+    ...fakeAdapter('ok'),
+    async runTurn({ text, onEvent }) {
+      seen.push(text);
+      onEvent({ type: 'step_start', part: { messageID: 'msg_br' } });
+      onEvent({ type: 'text', text: 'ok', part: {} });
+      onEvent({ type: 'step_finish', part: { reason: 'stop' } });
+      return { resultText: 'ok', exitCode: 0, finalReason: 'stop' };
+    }
+  };
+  const runner = createAgentRunner({ core, dataDir: tmp, adapters: [adapter], timeoutMs: 2000 });
+  const t = core.add({ title: '分支门禁测试', project: 'P' });
+  const devSess = core.createSession({ taskId: t.id, role: 'dev', agent: 'opencode', workingDirectory: repo });
+  const planSess = core.createSession({ taskId: t.id, role: 'plan', agent: 'opencode', workingDirectory: repo });
+
+  let blockedErr = null;
+  try { runner.start({ sessionId: devSess.id, text: '开始改代码' }); }
+  catch (e) { blockedErr = e; }
+  ok('dev 在 master 分支被拦截', !!blockedErr && /master/.test(blockedErr.message) && /受保护分支/.test(blockedErr.message));
+  eq('被拦截时不创建 turn', core.listTurns(devSess.id, 10).length, 0);
+
+  await runner.start({ sessionId: planSess.id, text: '做规划' }).done;
+  ok('plan 在 master 分支允许执行', seen.length === 1 && seen[0].includes('ROOT_RULE'));
+
+  git('switch', '-q', '-c', 'feat/demo');
+  await runner.start({ sessionId: devSess.id, text: '开始改代码' }).done;
+  eq('dev 切换到 feat 分支后放行', core.listTurns(devSess.id, 10).length, 1);
+
+  const prevEnv = process.env.CABINET_PROTECTED_BRANCHES;
+  process.env.CABINET_PROTECTED_BRANCHES = 'feat/demo';
+  let customErr = null;
+  try { runner.start({ sessionId: devSess.id, text: '继续改' }); }
+  catch (e) { customErr = e; }
+  if (prevEnv === undefined) delete process.env.CABINET_PROTECTED_BRANCHES;
+  else process.env.CABINET_PROTECTED_BRANCHES = prevEnv;
+  ok('支持 CABINET_PROTECTED_BRANCHES 覆盖', !!customErr && /feat\/demo/.test(customErr.message));
+
+  runner.close();
+}
+
+console.log('\n=== 22. 敏感信息落盘脱敏与任务活跃时间更新 ===');
+{
+  const sample = 'PGPASSWORD=supersecret psql postgres://odoo:dbpass123@127.0.0.1:5432/db -H "Authorization: Bearer tok_1234567890abcdef" sk-abcdefghijklmnop1234 PGPASSWORD=$ENV_VAR';
+  const masked = redactSecrets(sample);
+  ok('脱敏环境变量口令', masked.includes('PGPASSWORD=***') && !masked.includes('supersecret'));
+  ok('脱敏数据库连接串口令', masked.includes('postgres://odoo:***@127.0.0.1:5432/db') && !masked.includes('dbpass123'));
+  ok('脱敏 Bearer 令牌', masked.includes('Bearer ***') && !masked.includes('tok_1234567890abcdef'));
+  ok('脱敏 sk- 密钥', !masked.includes('sk-abcdefghijklmnop1234'));
+  ok('保留 shell 变量引用不误伤', masked.includes('PGPASSWORD=$ENV_VAR'));
+
+  const t = core.add({ title: '脱敏与活跃时间测试', project: 'P' });
+  const oldTime = '2026-01-01T00:00:00.000Z';
+  core.conn().run('UPDATE tasks SET updated_at = ? WHERE id = ?', [oldTime, t.id]);
+  const s = core.createSession({ taskId: t.id, role: 'plan', agent: 'opencode', workingDirectory: tmp });
+  const secretAdapter = {
+    ...fakeAdapter('ok'),
+    async runTurn({ onEvent }) {
+      onEvent({ type: 'step_start', part: { messageID: 'msg_sec' } });
+      onEvent({ type: 'tool_use', part: { tool: 'shell', state: { input: { command: 'PGPASSWORD=my_secret_pw psql' } } } });
+      onEvent({ type: 'text', text: 'PGPASSWORD=my_secret_pw 已执行', part: {} });
+      onEvent({ type: 'step_finish', part: { reason: 'stop' } });
+      return { externalRef: 'msg_sec', resultText: '结果 PGPASSWORD=my_secret_pw', exitCode: 0, finalReason: 'stop' };
+    }
+  };
+  const runner = createAgentRunner({ core, dataDir: tmp, adapters: [secretAdapter], timeoutMs: 2000 });
+  const finished = await runner.start({ sessionId: s.id, text: '执行检查' }).done;
+  ok('Turn 结果正文已脱敏', finished.result_text.includes('PGPASSWORD=***') && !finished.result_text.includes('my_secret_pw'));
+  const evRaw = fs.readFileSync(path.join(tmp, finished.events_file), 'utf8');
+  ok('事件文件已脱敏', evRaw.includes('PGPASSWORD=***') && !evRaw.includes('my_secret_pw'));
+  ok('Turn 完成后同步更新任务 updated_at', core.getTask(t.id).updated_at > oldTime);
+
+  const ho = core.createHandoff({
+    taskId: t.id, role: 'review', targetSessionId: s.id, targetAgent: 'opencode',
+    body: '命令 PGPASSWORD=handoff_pw', refs: {}, materialHash: 'h1', idempotencyKey: 'k_redact_1'
+  });
+  ok('Handoff 正文已脱敏', ho.body.includes('PGPASSWORD=***') && !ho.body.includes('handoff_pw'));
+
+  core.conn().run('UPDATE tasks SET updated_at = ? WHERE id = ?', [oldTime, t.id]);
+  core.saveTaskContext(t.id, { body: '新共识', expectedVersion: 0 });
+  ok('保存共识后同步更新任务 updated_at', core.getTask(t.id).updated_at > oldTime);
   runner.close();
 }
 

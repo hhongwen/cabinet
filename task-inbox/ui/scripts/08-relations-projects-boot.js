@@ -384,6 +384,20 @@ $('#drawer').addEventListener('click', async e => {
     await drRegisterTestEvidence(btn);
   } else if (btn.dataset.runTests) {
     await drRunProjectTest(btn);
+  } else if (btn.dataset.acceptanceReject) {
+    const itemText = btn.dataset.acceptanceReject;
+    const noteEl = $('#drOverview').querySelector('#drReworkNote');
+    if (noteEl) {
+      const cur = noteEl.value.trim();
+      const line = '验收不符合：' + itemText + ' — ';
+      if (!cur.includes('验收不符合：' + itemText)) {
+        noteEl.value = cur ? cur + '\n' + line : line;
+      }
+      noteEl.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      noteEl.focus();
+      try { noteEl.setSelectionRange(noteEl.value.length, noteEl.value.length); } catch {}
+      toast('已带入不符合项，补充具体现象后点「退回开发修复」');
+    }
   } else if (btn.dataset.acceptanceMode) {
     const artifactId = btn.closest('li')?.querySelector('[data-acceptance-evidence]')?.value;
     if (btn.dataset.acceptanceMode === 'evidence' && !artifactId) { toast('请先选择证据'); return; }
