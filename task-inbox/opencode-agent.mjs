@@ -14,6 +14,8 @@ import path from 'node:path';
 import { spawn, spawnSync, execFile } from 'node:child_process';
 
 import { resolveCliBin } from './backend.mjs';
+import { reportedNumber, sumKnown, mergeUsageStep, knownUsage } from './usage-metrics.mjs';
+import { createProcessTreeStopper } from './process-tree.mjs';
 
 /**
  * 解析一行 JSONL。坏行返回 null，不抛 —— CLI 偶尔会在 JSON 前面
@@ -34,7 +36,7 @@ export function parseEventLine(line) {
       : (typeof e.text === 'string' ? e.text : ''),
     finishReason: e.type === 'step_finish' ? (part.reason || e.reason || null) : null,
     tokens: e.type === 'step_finish' ? part.tokens ?? null : null,
-    cost: e.type === 'step_finish' ? part.cost ?? 0 : 0,
+    cost: e.type === 'step_finish' ? reportedNumber(part.cost) : null,
     error: e.type === 'error' ? [e.error?.message, e.error?.data?.message, e.error, e.message]
       .find(message => typeof message === 'string' && message.trim()) || '' : ''
   };
@@ -92,27 +94,6 @@ export function summarizeExport(json) {
 
 function newExternalSessionId() {
   return 'ses_' + Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
-}
-
-/**
- * 杀掉整棵进程树。OpenCode 可能自己再起子进程，只 kill 父进程会留下
- * 一个还在跑的 Agent —— 下一轮就会抢同一个会话。
- */
-function killTree(child) {
-  if (!child || child.killed) return;
-  if (process.platform === 'win32' && child.pid) {
-    try {
-      spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
-        windowsHide: true, stdio: 'ignore'
-      });
-    } catch { /* 已经退出 */ }
-    return;
-  }
-  try { child.kill('SIGTERM'); } catch { /* 已经退出 */ }
-  const timer = setTimeout(() => {
-    try { child.kill('SIGKILL'); } catch { /* 已经退出 */ }
-  }, 2000);
-  if (timer.unref) timer.unref();
 }
 
 function baseCommand(opts = {}) {
@@ -256,6 +237,7 @@ export function createOpenCodeAdapter(opts = {}) {
     const child = spawn(base.command, args, {
       cwd: session.working_directory,
       env: sessionEnv(session, configPath),
+      detached: process.platform !== 'win32',
       windowsHide: true,
       stdio: ['pipe', 'pipe', 'pipe']
     });
@@ -268,8 +250,6 @@ export function createOpenCodeAdapter(opts = {}) {
     let sawError = false;
     let errorMessage = '';
     let usage = null;
-    let cost = 0;
-    const count = value => Number.isFinite(value) ? Math.max(0, value) : 0;
     const steps = [];
     let current = [];
 
@@ -297,24 +277,19 @@ export function createOpenCodeAdapter(opts = {}) {
         current.push(parsed.text);
       } else if (parsed.type === 'step_finish') {
         finalReason = parsed.finishReason;
-        cost += count(parsed.cost);
         const tokens = parsed.tokens;
-        const read = tokens?.cache?.read;
-        const write = tokens?.cache?.write;
-        if ([tokens?.input, tokens?.output, tokens?.reasoning, tokens?.total, read, write].some(Number.isFinite)) {
-          usage ??= { input_tokens: 0, output_tokens: 0, reasoning_tokens: 0, cache_read_tokens: 0,
-            cache_write_tokens: 0, total_tokens: 0, cost: 0 };
-          // OpenCode reports uncached input separately from cache reads and writes.
-          const input = count(tokens.input) + count(read) + count(write);
-          const output = count(tokens.output);
-          const reasoning = count(tokens.reasoning);
-          usage.input_tokens += input;
-          usage.output_tokens += output;
-          usage.reasoning_tokens += reasoning;
-          usage.cache_read_tokens += count(read);
-          usage.cache_write_tokens += count(write);
-          usage.total_tokens += count(tokens.total) || (input + output + reasoning);
-        }
+        const read = reportedNumber(tokens?.cache?.read);
+        const write = reportedNumber(tokens?.cache?.write);
+        // OpenCode reports uncached input separately from cache reads and writes.
+        const input = sumKnown(reportedNumber(tokens?.input), read, write);
+        const output = reportedNumber(tokens?.output);
+        const reasoning = reportedNumber(tokens?.reasoning);
+        usage = mergeUsageStep(usage, {
+          input_tokens: input, output_tokens: output, reasoning_tokens: reasoning,
+          cache_read_tokens: read, cache_write_tokens: write,
+          total_tokens: reportedNumber(tokens?.total) ?? sumKnown(input, output, reasoning),
+          cost: parsed.cost
+        });
       } else if (parsed.type === 'error') {
         sawError = true;
         if (parsed.error) errorMessage = parsed.error;
@@ -343,19 +318,21 @@ export function createOpenCodeAdapter(opts = {}) {
       }
     });
 
+    const stopTree = createProcessTreeStopper(child);
+    let stopped;
     let aborted = false;
-    const onAbort = () => { aborted = true; killTree(child); };
+    const onAbort = () => { aborted = true; stopped = stopTree(); };
     if (signal) {
       if (signal.aborted) onAbort();
       else signal.addEventListener('abort', onAbort, { once: true });
     }
 
-    const result = await new Promise((resolve, reject) => {
-      child.on('error', (e) => reject(e));
+    let childError;
+    const result = await new Promise(resolve => {
+      child.on('error', (e) => { childError = e; });
       child.on('close', (code) => {
         if (stdoutBuf.trim()) flushLine(stdoutBuf);
         if (current.length) steps.push(current);
-        if (usage) usage.cost = cost;
         resolve({
           externalRef: lastMessageID,
           resultText: steps.length
@@ -364,7 +341,7 @@ export function createOpenCodeAdapter(opts = {}) {
           exitCode: code === null ? null : Number(code),
           finalReason: finalReason || (sawError ? 'error' : null),
           error: errorMessage,
-          usage,
+          usage: knownUsage(usage),
           stderr,
           stdinError: stdinError ? stdinError.message : null,
           aborted
@@ -379,6 +356,8 @@ export function createOpenCodeAdapter(opts = {}) {
     });
 
     if (signal) signal.removeEventListener('abort', onAbort);
+    await stopped;
+    if (childError) throw childError;
     return result;
   }
 

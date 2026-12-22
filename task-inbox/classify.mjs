@@ -10,6 +10,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createBackend } from './backend.mjs';
+import { attachmentName, resolveAttachment } from './attachment-paths.mjs';
 
 const PRIORITIES = ['p0', 'p1', 'p2', 'p3', 'p4'];
 const KINDS = ['text', 'image', 'image_text', 'link', 'file', 'mixed'];
@@ -112,10 +113,10 @@ function humanSize(n) {
 
 function describeFiles(files = [], resolve) {
   return files.map((f) => {
-    const raw = f.path || f;
-    const p = resolve ? (resolve(raw) || raw) : raw;
-    const name = path.basename(String(raw));
+    const p = resolve(f);
+    const name = attachmentName(f);
     const ext = path.extname(name).toLowerCase();
+    if (!p) return `- ${name}（附件不可用）`;
     let size = 0;
     try { size = fs.statSync(p).size; } catch { /* 忽略 */ }
     const line = `- ${name}（${ext || '无扩展名'}，${humanSize(size)}）`;
@@ -129,7 +130,7 @@ function describeFiles(files = [], resolve) {
 // 模型没给有效标题时的兜底
 function buildFallbackTitle(task, parsed) {
   const raw = String(task.title || '').trim();
-  const allNames = [...(task.images || []), ...(task.files || [])].map((x) => path.basename(String(x)));
+  const allNames = [...(task.images || []), ...(task.files || [])].map((x) => attachmentName(x));
   const isFilename = allNames.some((n) => n === raw);
   const generic = /^(截图|图片|附件|image|screenshot|file)$/i.test(raw) || isFilename;
   if (raw && !generic) return raw.slice(0, 120);
@@ -141,7 +142,7 @@ function buildFallbackTitle(task, parsed) {
   if (r) return r.split(/[，。,.]/)[0].slice(0, 120);
 
   const files = [...(task.images || []), ...(task.files || [])];
-  if (files.length) return '待整理：' + path.basename(String(files[0]));
+  if (files.length) return '待整理：' + attachmentName(files[0]);
   return '待整理';
 }
 
@@ -149,18 +150,6 @@ export function createClassifier(opts = {}) {
   const backend = opts.backend || createBackend(opts);
   const imagesDir = opts.imagesDir || '';
   const filesDir = opts.filesDir || '';
-
-  function resolveLocal(nameOrPath, dir) {
-    const s = String(nameOrPath || '');
-    if (!s) return null;
-    if (s.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(s)) return s;
-    // 先查目标目录 —— 不能先试相对路径，否则会被 cwd 里的同名文件截胡
-    if (dir) {
-      const guess = path.join(dir, path.basename(s));
-      if (fs.existsSync(guess)) return guess;
-    }
-    return fs.existsSync(s) ? path.resolve(s) : null;
-  }
 
   async function classify(task, opts = {}) {
     const lines = [];
@@ -187,14 +176,14 @@ export function createClassifier(opts = {}) {
     if (task.title && task.title !== task.text) lines.push('（标题候选：' + task.title + '）');
     if (task.urls && task.urls.length) lines.push('链接：\n' + task.urls.join('\n'));
     if (task.files && task.files.length) {
-      lines.push('附件：\n' + describeFiles(task.files, (n) => resolveLocal(n, filesDir)));
+      lines.push('附件：\n' + describeFiles(task.files, (n) => resolveAttachment(n, filesDir)));
     }
 
     const imgPaths = [];
     for (const img of (task.images || []).filter(Boolean).slice(0, 3)) {
-      const local = resolveLocal(img, imagesDir);
+      const local = resolveAttachment(img, imagesDir);
       if (local) imgPaths.push(local);
-      else lines.push('（一张图找不到：' + path.basename(String(img)) + '）');
+      else lines.push('（一张图找不到：' + attachmentName(img) + '）');
     }
     if (imgPaths.length) lines.push('附带了 ' + imgPaths.length + ' 张图片，直接看图判断内容。');
 

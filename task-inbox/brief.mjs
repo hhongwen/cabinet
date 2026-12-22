@@ -9,6 +9,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createBackend } from './backend.mjs';
+import { attachmentName, resolveAttachment } from './attachment-paths.mjs';
 
 const SYSTEM = `你是一个需求分析师。用户用一句话记下了一个任务，
 你要把它整理成一份能直接交给工程师（或 AI agent）执行的需求说明。
@@ -57,17 +58,6 @@ export function createBriefWriter(opts = {}) {
   const imagesDir = opts.imagesDir || '';
   const filesDir = opts.filesDir || '';
   const imageBase = opts.imageBase || 'http://127.0.0.1:46001';
-
-  function resolve(nameOrPath, dir) {
-    const s = String(nameOrPath || '');
-    if (!s) return null;
-    if (s.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(s)) return s;
-    if (dir) {
-      const g = path.join(dir, path.basename(s));
-      if (fs.existsSync(g)) return g;
-    }
-    return fs.existsSync(s) ? path.resolve(s) : null;
-  }
 
   function formatVerification(v) {
     if (!v || !['done', 'partial'].includes(v.state)) return '';
@@ -123,8 +113,9 @@ export function createBriefWriter(opts = {}) {
 
     if (task.payload?.files?.length) {
       const desc = task.payload.files.map((f) => {
-        const p = resolve(f, filesDir);
-        const name = path.basename(String(f));
+        const p = resolveAttachment(f, filesDir);
+        const name = attachmentName(f);
+        if (!p) return '- ' + name + '（附件不可用）';
         let size = 0;
         try { size = fs.statSync(p).size; } catch { /* 忽略 */ }
         const preview = p ? readTextPreview(p) : null;
@@ -164,7 +155,7 @@ export function createBriefWriter(opts = {}) {
     // 图片单独传，让模型能看图
     const images = [];
     for (const img of (task.payload?.images || []).slice(0, 3)) {
-      const p = resolve(img, imagesDir);
+      const p = resolveAttachment(img, imagesDir);
       if (p) images.push(p);
     }
 

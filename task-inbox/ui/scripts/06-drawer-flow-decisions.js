@@ -410,6 +410,7 @@ function drGitClosureHint(sheet){
 }
 
 function drDeliveryNext(sheet, { t, signed, active, testFailed, reviewItems, findingsHtml, canResolveFindings, readyNote }){
+  const reworkVersion = ' data-sheet-id="' + esc(sheet.id) + '" data-flow-diff="' + esc(sheet.diff_id || '') + '"';
   const disabled = sheet.version_stale || !(sheet.acceptance || []).length ||
     sheet.acceptance.some(i=>!['manual','verified','waived'].includes(i.status)) ? ' disabled' : '';
   if (signed) {
@@ -425,7 +426,7 @@ function drDeliveryNext(sheet, { t, signed, active, testFailed, reviewItems, fin
       + '<textarea class="dec-note" id="drReworkNote" rows="2" maxlength="3000" aria-label="验收备注或不符合说明" placeholder="验收备注（可选）；如发现不符合项，点上方「不符合」或直接写明问题再退回开发"></textarea>'
       + '<div class="dr-cta"><button type="button" class="mini-btn primary" data-flow-action="sign-off"'
       + disabled + ' data-flow-ack="' + esc(sheet.id) + '">确认验收完成</button>'
-      + (sheet.dev_session_id ? '<button type="button" class="mini-btn" data-flow-action="fix-ready">退回开发修复</button>' : '')
+      + (sheet.dev_session_id ? '<button type="button" class="mini-btn" data-flow-action="fix-ready"' + reworkVersion + '>退回开发修复</button>' : '')
       + '</div></section>';
   }
   if (testFailed && active) {
@@ -442,7 +443,7 @@ function drDeliveryNext(sheet, { t, signed, active, testFailed, reviewItems, fin
         + (cmd ? '<div><code>' + esc(cmd) + '</code></div>' : '')
         + (logSnippet ? '<pre class="flow-log">' + esc(logSnippet) + '</pre>' : '') + '</div>' : '')
       + '<textarea class="dec-note" id="drReworkNote" rows="2" maxlength="3000" aria-label="补充修复指令或原因" placeholder="补充说明或修复要求（可选，例如：不要改业务代码，补齐 mock 环境后重跑）"></textarea>'
-      + '<div class="dr-cta"><button type="button" class="mini-btn primary" data-flow-action="fix-test">'
+      + '<div class="dr-cta"><button type="button" class="mini-btn primary" data-flow-action="fix-test"' + reworkVersion + '>'
       + '一键让开发修复测试</button>'
       + (sheet.dev_session_id ? drViewButton('查看开发会话', 'agents', '', sheet.dev_session_id) : '')
       + '</div></section>';
@@ -469,8 +470,8 @@ function drDeliveryNext(sheet, { t, signed, active, testFailed, reviewItems, fin
       + drAcceptanceBlock(sheet,{interactive:true})
       + '<textarea class="dec-note" id="drReworkNote" rows="2" maxlength="3000" aria-label="补充处理意见或原因" placeholder="补充你的意见、修复指令或不修改的原因（可选；不勾选条目也可直接写指令退回开发）"></textarea>'
       + '<div class="dr-cta">'
-      + (fixable ? '<button type="button" class="mini-btn primary" data-flow-action="fix-review">'
-        + '将选中项退回开发修复</button>' : '<button type="button" class="mini-btn" data-flow-action="fix-review">按说明退回开发</button>')
+      + (fixable ? '<button type="button" class="mini-btn primary" data-flow-action="fix-review"' + reworkVersion + '>'
+        + '将选中项退回开发修复</button>' : '<button type="button" class="mini-btn" data-flow-action="fix-review"' + reworkVersion + '>按说明退回开发</button>')
       + '<button type="button" class="mini-btn' + (fixable && blockers ? '' : ' primary') + '" data-flow-action="sign-off"'
       + disabled + ' data-flow-ack="' + esc(sheet.id) + '">知悉审阅意见并确认验收</button>'
       + '</div></section>';
@@ -922,7 +923,7 @@ async function drFlowAction(btn){
         noteEl?.focus();
         throw new Error('请先点某条验收标准的「不符合」，或在上方输入框写明需要修改的问题');
       }
-      await api('POST', base + '/rework', { includeTestFailure: action === 'fix-test', reviewItems, ...(note ? { note } : {}) });
+      await api('POST', base + '/rework', { deliveryId: btn.dataset.sheetId, diffId: btn.dataset.flowDiff || null, includeTestFailure: action === 'fix-test', reviewItems, ...(note ? { note } : {}) });
     } else {
       const note = action === 'sign-off' ? String($('#drOverview').querySelector('#drReworkNote')?.value || '').trim() : '';
       if (action === 'sign-off' && !await confirmCompletion(id)) return;

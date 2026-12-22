@@ -4,6 +4,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { createCore } from './core.mjs';
 import { modelStats, recommendCollaborationScale } from './model-stats.mjs';
+import { createOpenCodeAdapter } from './opencode-agent.mjs';
+import { summarizeCodex } from './codex-agent.mjs';
+import { fileURLToPath } from 'node:url';
 
 // 1. 协作规模推荐四档测试
 {
@@ -27,6 +30,59 @@ import { modelStats, recommendCollaborationScale } from './model-stats.mjs';
   const std = recommendCollaborationScale({ priority: 'p2', title: '新增待校验结果筛选' });
   assert.equal(std.tier, 'standard');
   assert.deepEqual(std.slots, ['dev', 'impl_review']);
+}
+
+// 未知、部分采集和明确的 0 独立计数；不读取用户 DB 或调用模型。
+{
+  const rows = [
+    { model: 'cost-only', usage: { total_tokens: null, input_tokens: null, output_tokens: null, cost: 0.012 } },
+    { model: 'partial', usage: { total_tokens: null, input_tokens: 20, output_tokens: null, cost: null } },
+    { model: 'zero', usage: { total_tokens: 0, input_tokens: 0, output_tokens: 0, cost: 0 } },
+    { model: 'invalid', usage: { total_tokens: '', input_tokens: false, output_tokens: '0', cost: null } },
+    { model: 'full', usage: { total_tokens: 3, input_tokens: 1, output_tokens: 2, cost: 0.001 } },
+    { model: 'legacy', usage: { total_tokens: 0, input_tokens: 0, output_tokens: 0, cost: 0 } }
+  ].map(({ model, usage }) => ({ model, agent: 'opencode', slot: 'dev', status: 'completed', metrics: JSON.stringify({ usage, ...(model === 'legacy' ? {} : { usage_format: 2 }) }) }));
+  const s = modelStats({ all(sql) { return sql.includes('FROM session_turns') ? rows : []; } });
+  const row = name => s.by_model.find(r => r.model === name);
+  assert.equal(row('cost-only').measured_count, 0);
+  assert.equal(row('cost-only').total_tokens, null);
+  assert.equal(row('cost-only').cost, 0.012);
+  assert.equal(row('partial').measured_count, 1);
+  assert.equal(row('partial').total_tokens, null);
+  assert.equal(row('partial').token_partial_count, 1);
+  assert.equal(row('partial').input_tokens, 20);
+  assert.equal(row('partial').output_tokens, null);
+  assert.equal(row('partial').cost, null);
+  assert.equal(row('zero').total_tokens, 0);
+  assert.equal(row('zero').total_tokens_measured_count, 1);
+  assert.equal(row('zero').cost, 0);
+  assert.equal(row('zero').cost_measured_count, 1);
+  assert.equal(row('invalid').measured_count, 0);
+  assert.equal(row('invalid').total_tokens, null);
+  assert.equal(row('legacy').cost, null);
+  assert.equal(row('legacy').measured_count, 0);
+  assert.equal(s.summary.measured_count, 3);
+  assert.equal(s.summary.total_tokens_measured_count, 2);
+  assert.equal(s.summary.total_tokens, 3);
+  assert.equal(s.summary.input_tokens, 21);
+  assert.equal(s.summary.input_tokens_measured_count, 3);
+  assert.equal(s.summary.output_tokens_measured_count, 2);
+  assert.equal(s.summary.token_partial_count, 1);
+  assert.equal(s.summary.cost_measured_count, 3);
+  assert.equal(s.summary.cost, 0.013);
+  assert.equal(s.by_slot[0].total_tokens_measured_count, 2);
+}
+
+// Codex 事件只上报输入：输出/合计/费用应该是未知，而不是零。
+{
+  const partial = summarizeCodex([{type:'turn.completed', usage:{input_tokens:12}}], 0).usage;
+  assert.equal(partial.input_tokens, 12);
+  assert.equal(partial.output_tokens, null);
+  assert.equal(partial.total_tokens, null);
+  assert.equal(partial.cost, null);
+  const zero = summarizeCodex([{type:'turn.completed', usage:{input_tokens:0, output_tokens:0, cached_input_tokens:0}}], 0).usage;
+  assert.equal(zero.total_tokens, 0);
+  assert.equal(zero.cost, null);
 }
 
 // 2. 模型效能、返工率与审阅发现率统计测试
@@ -108,6 +164,33 @@ try {
   const onlyP1 = modelStats(db, { days: 30, projectId: p1.id });
   assert.equal(onlyP1.summary.turn_count, 3);
   assert.ok(!onlyP1.by_model.some(r => r.model === 'model-other-z'));
+
+  // 真正经过 OpenCode JSONL 解析，但子进程是本地固定夹具，不调用模型。
+  const fixture = fileURLToPath(new URL('./test-fixtures/fake-metering-opencode.mjs', import.meta.url));
+  const collect = async mode => createOpenCodeAdapter({
+    command:process.execPath, args:[fixture], env:{...process.env, CABINET_METERING_FIXTURE:mode}
+  }).runTurn({session:{working_directory:tmp, external_session_id:'ses_fixture'},text:'test'});
+  const costOnly = (await collect('cost-only')).usage;
+  assert.equal(costOnly.cost, 0.012);
+  assert.equal(costOnly.total_tokens, null);
+  const explicitZero = (await collect('zero')).usage;
+  assert.equal(explicitZero.total_tokens, 0);
+  assert.equal(explicitZero.cost, 0);
+  const mixed = (await collect('partial')).usage;
+  assert.equal(mixed.input_tokens, 15);
+  assert.equal(mixed.output_tokens, null);
+  assert.equal(mixed.total_tokens, null);
+  assert.equal(mixed.cost, null);
+  assert.equal((await collect('unknown')).usage, null);
+
+  // 持久化边界也须保留显式零，而非把任何费用缺省当成零。
+  const measured = core.startTurn(sOther.id, '只上报费用');
+  core.finishTurn(measured.id, {status:'completed', usage:{cost:0}});
+  const saved = modelStats(db, {projectId:p2.id}).summary;
+  assert.equal(saved.measured_count, 0);
+  assert.equal(saved.total_tokens, null);
+  assert.equal(saved.cost_measured_count, 1);
+  assert.equal(saved.cost, 0);
 
   console.log('✓ CAB-EXP-009 模型效能统计、审阅发现率与协作规模推荐验证通过');
 } finally {

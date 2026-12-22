@@ -330,8 +330,7 @@ export function createSessionStore({
     let reported = false;
     for (const key of USAGE_KEYS) {
       const n = value[key];
-      const ok = typeof n === 'number' && Number.isFinite(n)
-        && (key === 'cost' ? n > 0 : n >= 0);
+      const ok = typeof n === 'number' && Number.isFinite(n) && n >= 0;
       let normalized = ok ? n : null;
       // Codex 适配器用 0 表示未知，不能用它冒充真实值。
       if (isCodex && (key === 'reasoning_tokens'
@@ -441,6 +440,7 @@ export function createSessionStore({
         role: metrics.role == null ? null : metrics.role,
         effort: metrics.effort == null ? null : metrics.effort,
         rework_reason: metrics.rework_reason == null ? null : metrics.rework_reason,
+        usage_format: 2,
         usage
       })];
     }

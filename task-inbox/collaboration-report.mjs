@@ -1,3 +1,4 @@
+import { storedUsageNumber } from './usage-metrics.mjs';
 const USAGE_KEYS = ['input_tokens', 'output_tokens', 'reasoning_tokens', 'cache_read_tokens', 'cache_write_tokens', 'total_tokens', 'cost'];
 const TOKEN_KEYS = USAGE_KEYS.filter((key) => key !== 'cost');
 const REWORK_REASONS = new Set(['方案退回', '自动测试退回', '审阅退回', '人工退回']);
@@ -36,27 +37,21 @@ function asId(value) {
   return typeof value === 'number' && Number.isFinite(value) ? value : asText(value, 128);
 }
 
-function asNumber(value) {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
-}
-
 function asReworkReason(value) {
   const text = asText(value, 64);
   return text && REWORK_REASONS.has(text) ? text : null;
 }
 
-function normalizeUsage(raw, agent) {
+function normalizeUsage(raw, agent, format) {
   const source = asObject(raw);
   if (!source) return null;
   const name = (agent || '').toLowerCase();
   const codex = name.includes('codex');
-  const opencode = name.includes('opencode');
   const usage = {};
   let reported = false;
   for (const key of USAGE_KEYS) {
-    let value = asNumber(source[key]);
+    let value = storedUsageNumber(source[key], format);
     if (codex && ['reasoning_tokens', 'cache_write_tokens', 'cost'].includes(key)) value = null;
-    if (opencode && key === 'cost' && !(value > 0)) value = null;
     usage[key] = value;
     if (value !== null) reported = true;
   }
@@ -122,7 +117,7 @@ function buildTurn(row) {
       role: asText(metrics.role, 40) ?? asText(row.role, 40),
       effort: asText(metrics.effort, 24),
       rework_reason: asReworkReason(metrics.rework_reason),
-      usage: normalizeUsage(metrics.usage, agent),
+      usage: normalizeUsage(metrics.usage, agent, metrics.usage_format),
     },
   };
 }
@@ -156,14 +151,13 @@ function timing(items) {
 
 function totalsFor(turns) {
   const totals = emptyTotals();
-  const measured = turns.filter((turn) => turn.usage !== null);
-  if (!measured.length) return { totals, measured };
+  const measured = turns.filter((turn) => turn.usage && TOKEN_KEYS.some(key => turn.usage[key] !== null));
   for (const key of TOKEN_KEYS) {
-    if (measured.every((turn) => turn.usage[key] !== null)) {
+    if (measured.length && measured.every((turn) => turn.usage[key] !== null)) {
       totals[key] = add(measured.map((turn) => turn.usage[key]));
     }
   }
-  if (turns.every((turn) => turn.usage !== null && turn.usage.cost !== null)) {
+  if (turns.length && turns.every((turn) => turn.usage !== null && turn.usage.cost !== null)) {
     totals.cost = add(turns.map((turn) => turn.usage.cost));
   }
   return { totals, measured };

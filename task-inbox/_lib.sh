@@ -14,7 +14,7 @@ TI_PORTS=(46001 46002 46003 46004 46005)
 find_base() {
   local p
   for p in "${TI_PORTS[@]}"; do
-    if curl -s --max-time 1 "http://127.0.0.1:$p/api/ping" -o /dev/null 2>/dev/null; then
+    if curl -s --max-time 1 "http://127.0.0.1:$p/healthz" -o /dev/null 2>/dev/null; then
       echo "http://127.0.0.1:$p"
       return 0
     fi
@@ -26,7 +26,7 @@ find_base() {
 wait_port() {
   local want="$1" i
   for ((i = 0; i < want * 2; i++)); do
-    if curl -s --max-time 1 "http://127.0.0.1:$want/api/ping" -o /dev/null 2>/dev/null; then
+    if curl -s --max-time 1 "http://127.0.0.1:$want/healthz" -o /dev/null 2>/dev/null; then
       return 0
     fi
     sleep 0.5

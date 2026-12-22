@@ -528,10 +528,8 @@ export function createAgentRunner(opts = {}) {
       let result = null;
       let thrown = null;
       let timer = null;
-      let abortP = null;
       let snapshots;
       let before;
-      let execution;
       let reviewSnapshot;
 
       try {
@@ -576,25 +574,18 @@ export function createAgentRunner(opts = {}) {
           }, effectiveTimeoutMs);
         }
 
-        // 中断可能发生在 start() 返回之后、这里注册监听之前。已经 abort 的
-        // signal 不会再触发 addEventListener，必须显式判一次，否则这一轮
-        // 永远等不到结果（测试里「发完立刻停」就是这个时序）。
-        abortP = new Promise((resolve) => {
-          if (controller.signal.aborted) return resolve({ aborted: true });
-          controller.signal.addEventListener('abort', () => resolve({ aborted: true }), { once: true });
-        });
-
+        // abort 只是停止请求，不是退出回执。适配器必须等子进程关闭并清理
+        // 后才 resolve/reject；锁、事件流和快照都保持到这个边界。
         if (controller.signal.aborted) {
           result = { aborted: true };
         } else {
-          execution = adapter.runTurn({
+          result = await adapter.runTurn({
             session: launch,
             text: prompt,
             onEvent,
             signal: controller.signal,
             outputSchemaPath
           });
-          result = await Promise.race([execution, abortP]);
         }
         // Codex 的 thread_id 在首轮 thread.started 才出现，跑完再绑定。
         if (result && result.externalSessionId && !isolatedReadOnly) {
@@ -663,7 +654,7 @@ export function createAgentRunner(opts = {}) {
       }
 
       try {
-        if (before && !controller.signal.aborted) {
+        if (before) {
           try {
             const after = snapshots.capture();
             const changes = snapshots.compare(before, after);
@@ -675,18 +666,24 @@ export function createAgentRunner(opts = {}) {
               core.recordTurnDiff({
                 taskId: session.task_id, turnId: turn.id, patch: changes.patch,
                 checkState: status === 'completed' ? 'checked' : 'unchecked',
-                checkNote: unattributed.length
-                  ? '本轮期间的变化，部分路径无 Agent 写入事件，归属待确认'
-                  : '本轮期间的变化，Agent 写入事件覆盖相关路径',
+                checkNote: status !== 'completed'
+                  ? '本轮未正常完成，保留停止后的实际改动，需人工核对，不能作为已验收证据'
+                  : unattributed.length
+                    ? '本轮期间的变化，部分路径无 Agent 写入事件，归属待确认'
+                    : '本轮期间的变化，Agent 写入事件覆盖相关路径',
                 meta: {
                   source: 'git', workspace, worktree_changed: changes.worktree,
                   index_changed: changes.index, before_head: before.head, after_head: after.head,
                   before_worktree: before.worktree, after_worktree: after.worktree,
                   before_index: before.index, after_index: after.index,
                   context_version: contextVersion, requirement_hash: requirement,
-                  observed_paths: observed, unattributed_paths: unattributed
+                  observed_paths: observed, unattributed_paths: unattributed,
+                  ...(status !== 'completed' ? { incomplete_turn: true, turn_status: status } : {})
                 }
               });
+              if (status !== 'completed') {
+                error = [error, '已保留本轮未核验改动，请人工核对后再继续'].filter(Boolean).join('；');
+              }
             }
           } catch (e) { captureError = e.message; }
         }
@@ -703,16 +700,9 @@ export function createAgentRunner(opts = {}) {
       } finally {
         try { snapshots?.close(); } catch { /* 临时 Git 数据清理失败不改终态 */ }
         if (reviewSnapshot) {
-          const cleanup = () => { try { reviewSnapshot.cleanup(); } catch { /* 关闭前已清理 */ } };
-          if (controller.signal.aborted && execution) Promise.resolve(execution).then(cleanup, cleanup);
-          else cleanup();
+          try { reviewSnapshot.cleanup(); } catch { /* 关闭前已清理 */ }
         }
-        if (workspace) {
-          const release = () => workspaceWriters.delete(workspace);
-          // 中断请求先于进程退出。等适配器收回子进程再释放工作区。
-          if (controller.signal.aborted && execution) Promise.resolve(execution).then(release, release);
-          else release();
-        }
+        if (workspace) workspaceWriters.delete(workspace);
         running.delete(turn.id);
       }
       return core.getTurn(turn.id);
@@ -847,6 +837,8 @@ export function createAgentRunner(opts = {}) {
 
   async function withWorkspaceTest(workspace, run) {
     if (closing) throw new Error('运行器正在退出');
+    // 与开发回合使用同一真实 Git 根路径，避免 /var 与 /private/var 等别名绕过锁。
+    workspace = gitWorkspaceRoot(workspace) || fs.realpathSync(workspace);
     if (workspaceWriters.has(workspace)) throw new Error('这个 Git 工作区已有一轮在执行');
     const controller = new AbortController();
     workspaceWriters.set(workspace, controller);

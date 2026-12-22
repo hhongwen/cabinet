@@ -19,6 +19,7 @@ import path from 'node:path';
 import { runReadOnlyAnalysis, prepareReadOnlyWorkspace } from './readonly-analysis.mjs';
 import { sourceVersionHash } from './readonly-workspace.mjs';
 import { verificationQuestionId } from './plan-rules.mjs';
+import { attachmentName, resolveAttachment } from './attachment-paths.mjs';
 
 const DEFAULT_MODEL = process.env.CABINET_VERIFY_MODEL
   || process.env.CABINET_READONLY_MODEL
@@ -37,28 +38,23 @@ function clip(text, n) {
 export function requirementHash(task, project, opts = {}) {
   const payload = (task && task.payload) || {};
   const dirs = ((project && project.dirs) || []).map((d) => String(d.path || '').trim()).sort();
-  const files = (payload.files || []).map((f) => String(f && f.path ? f.path : f)).sort();
-  const images = (payload.images || []).map((f) => String(f && f.path ? f.path : f)).sort();
   const urls = (payload.urls || []).map(String).sort();
-  // 附件内容变了也必须失效；只看文件名会把「同名文件被替换」当成同一需求。
-  const fileHashes = files.map((f) => {
-    const p = path.isAbsolute(f) ? f : path.join(opts.filesDir || '', path.basename(f));
-    try {
-      const buf = fs.readFileSync(p);
-      return path.basename(f) + ':' + crypto.createHash('sha256').update(buf).digest('hex');
-    } catch {
-      return path.basename(f) + ':missing';
-    }
-  });
-  const imageHashes = images.map((f) => {
-    const p = path.isAbsolute(f) ? f : path.join(opts.imagesDir || '', path.basename(f));
-    try {
-      const buf = fs.readFileSync(p);
-      return path.basename(f) + ':' + crypto.createHash('sha256').update(buf).digest('hex');
-    } catch {
-      return path.basename(f) + ':missing';
-    }
-  });
+  // 附件内容变了也必须失效；不存在、越权或非普通文件不能读。
+  const attachmentHashes = (refs, dir, maxBytes) => (Array.isArray(refs) ? refs : [])
+    // Keep the pre-hardening raw-reference ordering for already valid data.
+    .map(ref => ({ref, sortKey:String(ref && ref.path ? ref.path : ref)}))
+    .sort((a,b) => a.sortKey < b.sortKey ? -1 : a.sortKey > b.sortKey ? 1 : 0)
+    .map(({ref}) => {
+      const name = attachmentName(ref);
+      const p = resolveAttachment(ref, dir);
+      try {
+        if (!p || fs.statSync(p).size > maxBytes) return name + ':missing';
+        const buf = fs.readFileSync(p);
+        return name + ':' + crypto.createHash('sha256').update(buf).digest('hex');
+      } catch { return name + ':missing'; }
+    });
+  const fileHashes = attachmentHashes(payload.files, opts.filesDir, 25 * 1024 * 1024);
+  const imageHashes = attachmentHashes(payload.images, opts.imagesDir, 12 * 1024 * 1024);
   const body = [
     String(task.project_id || task.project || ''),
     dirs.join('\n'),
@@ -125,7 +121,7 @@ export function buildVerificationPrompt(task, project) {
   if (task.brief) lines.push('已有需求说明：\n' + clip(task.brief, 4000));
   if (payload.urls && payload.urls.length) lines.push('相关链接：\n' + payload.urls.join('\n'));
   if (payload.files && payload.files.length) {
-    lines.push('附件：\n' + payload.files.map((f) => '- ' + String(f && f.path ? f.path : f)).join('\n'));
+    lines.push('附件：\n' + payload.files.map((f) => '- ' + attachmentName(f)).join('\n'));
   }
   lines.push(
     '',

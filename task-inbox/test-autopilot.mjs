@@ -329,7 +329,7 @@ try {
   assert.match(failure.delivery.message, /自动互搏上限/);
   assert.equal((await call('GET', failing.route + '/reviews')).cases.length, 0);
   assert.equal(launches.filter(x => x.session.task_id === failing.id).length, 1);
-  await call('POST', failing.route + '/rework', { includeTestFailure: true });
+  await call('POST', failing.route + '/rework', { deliveryId: failure.delivery.id, diffId: failure.delivery.diff_id, includeTestFailure: true });
   const readyAfterRework = await waitFor(failing, r => r.delivery?.state === 'ready');
   const devTurns = launches.filter(x => x.session.task_id === failing.id && x.session.role === 'dev');
   assert.equal(devTurns.length, 2);
@@ -1015,16 +1015,33 @@ try {
     const readyDetail = await waitFor(readyReject, r => r.delivery?.state === 'ready');
     const readySheet = readyDetail.delivery;
     assert.equal(readySheet.state, 'ready');
+    const version = { deliveryId: readySheet.id, diffId: readySheet.diff_id };
+    const note = '验收不符合：页面导出按钮可用 — 点击导出按钮无响应';
+    assert.ok(version.deliveryId && version.diffId);
     await assert.rejects(
-      () => call('POST', readyReject.route + '/rework', {}),
+      () => call('POST', readyReject.route + '/rework', { ...version }),
       /验收不符合|退回原因/
     );
-    await call('POST', readyReject.route + '/rework', { note: '验收不符合：页面导出按钮可用 — 点击导出按钮无响应' });
+    for (const body of [
+      { note }, { deliveryId: version.deliveryId, note },
+      { ...version, diffId: null, note },
+      { ...version, diffId: 'wrong_diff', note },
+      { ...version, deliveryId: 'wrong_delivery', note }
+    ]) {
+      await assert.rejects(() => call('POST', readyReject.route + '/rework', body), /交付单.*版本.*变化/);
+    }
+    assert.equal(launches.filter(x=>x.session.task_id===readyReject.id && x.session.role==='dev').length,1);
+    await call('POST', readyReject.route + '/rework', { ...version, note });
     const afterRework = await waitFor(readyReject, r => r.delivery?.state === 'ready' && r.delivery.id !== readySheet.id);
     assert.equal(afterRework.delivery.state, 'ready');
     const devSess = (await call('GET', readyReject.route + '/sessions')).sessions.find(s => s.role === 'dev');
     assert.equal(devSess.turn_count, 2);
     assert.match(devSess.last_turn.user_text, /点击导出按钮无响应/);
+    // A 已经退回并产生 B 后，A 的请求（包括重放）不能启动第 3 轮。
+    for (const old of [version, { deliveryId: afterRework.delivery.id, diffId: version.diffId }]) {
+      await assert.rejects(() => call('POST', readyReject.route + '/rework', { ...old, note }), /交付单.*版本.*变化/);
+    }
+    assert.equal((await call('GET', readyReject.route + '/sessions')).sessions.find(s=>s.role==='dev').turn_count,2);
   }
 
   console.log('✓ 自动接力：配置测试、只读审阅、签字、失败修复、禁用、直通查证、采纳方案、方案互搏、实现互搏、双模型盲写与合成');

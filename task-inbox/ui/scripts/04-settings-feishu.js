@@ -686,7 +686,9 @@ $('#cfgModelStatsFold')?.addEventListener('toggle', async (e) => {
         + '<td>' + fmtMs(row.avg_duration_ms) + '</td>'
         + '<td>' + fmtPct(row.rework_rate) + '</td>'
         + '<td>' + (row.review_count ? fmtPct(row.finding_rate) + ' (' + row.review_with_findings + '/' + row.review_count + ')' : '—') + '</td>'
-        + '<td>' + fmtTok(row.total_tokens) + (row.cost != null ? ' · ' + esc(row.cost) : '') + '</td></tr>').join('')
+        + '<td>Token：' + fmtTok(row.total_tokens) + ' <small>(' + esc(row.total_tokens_measured_count ?? row.measured_count) + '/' + esc(row.turn_count) + ' 轮总量已知'
+        + (row.token_partial_count ? '，另 ' + esc(row.token_partial_count) + ' 轮部分采集' : '') + ')</small><br>'
+        + '费用：' + (row.cost == null ? '—' : esc(String(row.cost))) + ' <small>(' + esc(row.cost_measured_count) + '/' + esc(row.turn_count) + ' 轮已知)</small></td></tr>').join('')
       + '</tbody></table></div>';
   } catch (err) {
     host.textContent = '加载模型统计失败：' + (err?.message || err);

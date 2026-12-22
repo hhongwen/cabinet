@@ -220,14 +220,34 @@ export function acquireDataLock(dataDir) {
       throw err;
     }
 
-    // 过期锁：用 rename 抢占而不是直接 unlink。rename 只有一个进程能成功，
-    // 输的那个会拿到 ENOENT 再重试，不会把别人的新锁误删。
-    const stale = file + '.stale-' + process.pid + '-' + id;
+    // 过期锁回收必须串行。rename(source, uniqueTarget) 本身不是 CAS：
+    // 两个回收者可先后 rename 掉旧锁和刚发布的新锁。先拿独占回收门，
+    // 门内重读所有者，且只移除确认过期的锁。正常发布仍由 link 独占。
+    const guard = file + '.reclaim';
+    let fd;
+    try { fd = fs.openSync(guard, 'wx', 0o600); }
+    catch (e) {
+      try { fs.unlinkSync(tmpFile); } catch {}
+      if (e.code !== 'EEXIST') throw e;
+      throw Object.assign(new Error('另一个实例正在回收数据锁；若此前异常退出，请确认无运行实例后手工核对 server.lock.reclaim'), { code: 'ELOCKED' });
+    }
     try {
-      fs.renameSync(file, stale);
-      try { fs.unlinkSync(stale); } catch { /* 删不掉也不影响抢锁 */ }
+      let current;
+      try { current = JSON.parse(fs.readFileSync(file, 'utf8')); }
+      catch (e) { if (e.code === 'ENOENT') continue; if (!(e instanceof SyntaxError)) throw e; }
+      if (current?.pid && pidAlive(current.pid)) {
+        throw Object.assign(new Error('这个数据目录已经有一个 Cabinet 在跑（pid ' + current.pid + '）'), { code: 'ELOCKED' });
+      }
+      // 若回收进程在此崩溃，guard 留在磁盘上并阻止下一次回收；宁可等待人工核对，
+      // 也不冒险递归抢占 guard。不存在锁时正常 link 仍可安全启动。
+      try { fs.unlinkSync(file); }
+      catch (e) { if (e.code !== 'ENOENT') throw e; }
     } catch (e) {
-      if (e.code !== 'ENOENT') throw e;
+      try { fs.unlinkSync(tmpFile); } catch {}
+      throw e;
+    } finally {
+      fs.closeSync(fd);
+      fs.unlinkSync(guard);
     }
   }
 
@@ -321,6 +341,14 @@ const MIME = {
 
 // ---------- 自动分类 ----------
 
+function taskInputStamp(task) {
+  if (!task) return '';
+  return JSON.stringify([task.updated_at, task.title, task.priority, task.payload, task.project_id,
+    task.project, task.category, task.kind, task.note, task.status, task.archived_at,
+    task.merged_into, task.dev_ready, task.dev_gaps, task.brief, task.brief_source,
+    task.classify_state]);
+}
+
 export function createClassifyQueue(core, opts = {}) {
   const onDone = opts.onDone || (() => {});
   let running = 0;
@@ -351,10 +379,13 @@ export function createClassifyQueue(core, opts = {}) {
   function resetClassifier() { classifier = null; classifierKey = ''; }
 
   async function runOne(id, { keepProject = false, keepPriority = false } = {}) {
-    const t = core.getTask(id);
+    const t = core.conn().tx(() => {
+      const current = core.getTask(id);
+      if (!current || current.merged_into || current.archived_at) return null;
+      return core.patch(id, { classify_state: 'pending' });
+    });
     if (!t) return null;
-
-    core.patch(id, { classify_state: 'pending' });
+    const beforeStamp = taskInputStamp(t);
     try {
       const projects = core.listProjects();
       const r = await buildClassifier().classify({
@@ -365,55 +396,69 @@ export function createClassifyQueue(core, opts = {}) {
         files: t.payload?.files || []
       }, { projects });
 
-      // 模型给的是项目名，这里对回 id。对不上就保持原样，标 needs_project
-      let projectId = null;
-      let projectName = null;
-      if (r.project) {
-        const hit = core.findProject(r.project);
-        if (hit) { projectId = hit.id; projectName = hit.name; }
-      }
+      // 模型请求期间用户可继续编辑。旧结果绝不能覆盖新需求/优先级等。
+      const updated = core.conn().tx(() => {
+        const current = core.getTask(id);
+        if (!current || taskInputStamp(current) !== beforeStamp) {
+          if (current && !current.merged_into && current.classify_state === 'pending') {
+            core.patch(id, { classify_state: 'failed', classify_reason: '任务已变化，旧分类结果已丢弃；请重新判断' });
+          }
+          return null;
+        }
+        // 模型给的是项目名，这里对回 id。对不上就保持原样，标 needs_project
+        let projectId = null;
+        let projectName = null;
+        if (r.project) {
+          const hit = core.findProject(r.project);
+          if (hit) { projectId = hit.id; projectName = hit.name; }
+        }
 
-      const patch = {
-        ...(keepPriority ? {} : { priority: r.priority }),
-        kind: r.kind,
-        title: r.title || t.title,
-        category: t.category || r.category,
-        classify_state: 'done',
-        classify_reason: r.reason || '',
-        classify_model: (r.backend ? r.backend + ':' : '') + (r.model || '')
-      };
+        const patch = {
+          ...(keepPriority ? {} : { priority: r.priority }),
+          kind: r.kind,
+          title: r.title || t.title,
+          category: t.category || r.category,
+          classify_state: 'done',
+          classify_reason: r.reason || '',
+          classify_model: (r.backend ? r.backend + ':' : '') + (r.model || '')
+        };
 
-      // 初判只负责「先把它挡在待澄清里」：模型明确说不够开发就落 0。
-      // undefined（模型没给这个字段）时不要覆盖 —— 老任务默认是 1，
-      // 覆盖成 0 会让一条已经在看板上的任务凭空消失。
-      //
-      // dev_gaps 必须和 dev_ready 一起落：只落 0 不落原因，待澄清页签里
-      // 就只能显示「缺东西」而说不出缺什么，用户还得自己再问一遍模型。
-      if (r.dev_ready !== undefined) {
-        patch.dev_ready = r.dev_ready ? 1 : 0;
-        patch.dev_gaps = r.dev_ready ? [] : (r.dev_gaps || []);
-        patch.gap_options = r.dev_ready ? [] : (r.gap_options || []);
-        patch.dev_ready_source = 'classify';
-        patch.dev_ready_at = new Date().toISOString();
-      }
-      if (!keepProject && projectId && projectId !== t.project_id) {
-        patch.project_id = projectId;
-        patch.project = projectName;
-      }
-      // 没判出项目：保留用户手选的，没有就留在「默认」并打标记
-      patch.needs_project = !projectId && (!t.project_id || t.project === '默认');
+        // 初判只负责「先把它挡在待澄清里」：模型明确说不够开发就落 0。
+        // undefined（模型没给这个字段）时不要覆盖 —— 老任务默认是 1，
+        // 覆盖成 0 会让一条已经在看板上的任务凭空消失。
+        //
+        // dev_gaps 必须和 dev_ready 一起落：只落 0 不落原因，待澄清页签里
+        // 就只能显示「缺东西」而说不出缺什么，用户还得自己再问一遍模型。
+        if (r.dev_ready !== undefined) {
+          patch.dev_ready = r.dev_ready ? 1 : 0;
+          patch.dev_gaps = r.dev_ready ? [] : (r.dev_gaps || []);
+          patch.gap_options = r.dev_ready ? [] : (r.gap_options || []);
+          patch.dev_ready_source = 'classify';
+          patch.dev_ready_at = new Date().toISOString();
+        }
+        if (!keepProject && projectId && projectId !== t.project_id) {
+          patch.project_id = projectId;
+          patch.project = projectName;
+        }
+        // 没判出项目：保留用户手选的，没有就留在「默认」并打标记
+        patch.needs_project = !projectId && (!t.project_id || t.project === '默认');
 
-      const updated = core.patch(id, patch);
-      if (updated && !updated.dev_ready && updated.dev_gaps.length) {
+        return core.patch(id, patch);
+      });
+      if (!updated) return null;
+      if (!updated.dev_ready && updated.dev_gaps.length) {
         core.emitTaskActivity({ type: 'classifyDone', taskId: id });
       }
       onDone(updated);
       return updated;
     } catch (e) {
-      core.patch(id, {
-        classify_state: 'failed',
-        classify_reason: String(e.message || e).slice(0, 200)
-      });
+      const current = core.getTask(id);
+      if (current && !current.merged_into && current.classify_state === 'pending') {
+        core.patch(id, {
+          classify_state: 'failed',
+          classify_reason: String(e.message || e).slice(0, 200)
+        });
+      }
       return null;
     }
   }
@@ -576,6 +621,27 @@ function currentVerificationFor(core, task) {
   return { verification: core.latestVerification(task.id), current: !!v, valid: v };
 }
 
+function generationStamp(core, task, project) {
+  return JSON.stringify({
+    task: taskInputStamp(task),
+    context: core.getTaskContext(task.id)?.version || 0,
+    messages: core.listMessages(task.id),
+    project: project ? { id: project.id, dirs: project.dirs, updated_at: project.updated_at } : null,
+    requirement: project ? requirementHash(task, project, { filesDir: core.filesDir, imagesDir: core.imagesDir }) : '',
+    verification: currentVerificationFor(core, task).valid?.id || null
+  });
+}
+
+function currentProjectForGeneration(core, task) {
+  return task.project_id ? core.getProject(task.project_id) : core.findProject(task.project);
+}
+
+function generationStillCurrent(core, id, before) {
+  const task = core.getTask(id);
+  return !!task && !task.merged_into && !task.archived_at &&
+    generationStamp(core, task, currentProjectForGeneration(core, task)) === before;
+}
+
 function taskTurnsFor(core, taskId) {
   const out = [];
   for (const s of core.listSessions(taskId)) {
@@ -669,16 +735,18 @@ export function createTaskServices(core, { queue, runner, autopilot, chatFactory
       return response(400, { error: '说点什么，或者贴张图/加个文件' });
     }
 
-    // 先取旧对话当上下文（不含这条新消息，和改造前一致），再写库
-    const thread = core.listMessages(t.id);
-
-    // 先把用户这句存进去，再调模型
-    core.pushMessage(t.id, {
-      role: 'user',
-      text: userText,
-      attachments: { images, files },
-      source
+    // 取对话、写入用户消息、捕获本轮输入必须是同一事务，避免 CLI 或其他窗口
+    // 在读取任务与标记快照之间插入新的需求。
+    const initial = core.conn().tx(() => {
+      const current = core.getTask(t.id);
+      if (!current || current.archived_at || current.merged_into) return null;
+      const thread = core.listMessages(t.id);
+      core.pushMessage(t.id, { role: 'user', text: userText, attachments: { images, files }, source });
+      const inputTask = core.getTask(t.id);
+      return { thread, inputTask, before: generationStamp(core, inputTask, currentProjectForGeneration(core, inputTask)) };
     });
+    if (!initial) return response(409, { error: '任务状态已变化，不能发送' });
+    const { thread, inputTask, before } = initial;
 
     const chat = chatFactory({
       ...opts,
@@ -691,13 +759,13 @@ export function createTaskServices(core, { queue, runner, autopilot, chatFactory
     let result;
     try {
       result = await chat.reply({
-        task: t,
+        task: inputTask,
         thread,
         userText,
         images,
         files,
         projects: core.listProjects().filter(project => !projectId || project.id === projectId),
-        verification: currentVerificationFor(core, t).valid || null
+        verification: currentVerificationFor(core, inputTask).valid || null
       });
     } catch (e) {
       if (!isActive()) return response(409, { error: '飞书连接已关闭' });
@@ -712,38 +780,35 @@ export function createTaskServices(core, { queue, runner, autopilot, chatFactory
 
     if (!isActive()) return response(409, { error: '飞书连接已关闭' });
 
-    // 应用补丁（模型说要改的字段）
-    if (result.patch && Object.keys(result.patch).length) {
-      const patch = { ...result.patch };
-      // 项目名要对回 id
-      if (projectId) {
-        delete patch.project;
-        delete patch.project_id;
-      } else if (patch.project) {
-        const hit = core.findProject(patch.project);
-        if (hit) { patch.project_id = hit.id; patch.project = hit.name; }
+    // 对话结果也是基于旧输入的建议。如果用户已编辑任务、继续发消息或修改共识，
+    // 只保留回复说明，不把旧模型建议当成已经执行的变更。
+    return core.conn().tx(() => {
+      const current = core.getTask(t.id);
+      if (!current || current.merged_into || current.archived_at) return response(409, { error: '任务状态已变化，旧回复未应用' });
+      const stale = !generationStillCurrent(core, t.id, before);
+      let applied = {};
+      if (!stale && result.patch && Object.keys(result.patch).length) {
+        const suggested = { ...result.patch };
+        if (projectId) {
+          delete suggested.project;
+          delete suggested.project_id;
+        } else if (suggested.project) {
+          const hit = core.findProject(suggested.project);
+          if (hit) { suggested.project_id = hit.id; suggested.project = hit.name; }
+        }
+        suggested.needs_project = false;
+        try { core.patch(t.id, suggested); applied = result.patch; }
+        catch { /* 字段非法，不声称已应用 */ }
       }
-      patch.needs_project = false;
-      try { core.patch(t.id, patch); } catch { /* 字段非法就跳过 */ }
-    }
-    // 模型判断哪些澄清点已经消除：只更新缺口，不替用户放行 dev_ready。
-    if (Array.isArray(result.gaps)) {
-      try { core.patch(t.id, { dev_gaps: result.gaps }); } catch { /* 跳过 */ }
-    }
-
-    const msg = core.pushMessage(t.id, {
-      role: 'assistant',
-      text: result.reply,
-      patch: result.patch
-    });
-
-    return response(200, {
-      reply: result.reply,
-      patch: result.patch,
-      clarify_points: result.clarify || [],
-      dev_gaps: core.getTask(t.id).dev_gaps,
-      message: msg,
-      task: core.getTask(t.id)
+      if (!stale && Array.isArray(result.gaps)) {
+        try { core.patch(t.id, { dev_gaps: result.gaps }); } catch {}
+      }
+      const replyText = stale ? result.reply + '\n（任务或对话已更新，本轮旧建议未自动应用，请核对。）' : result.reply;
+      const msg = core.pushMessage(t.id, { role: 'assistant', text: replyText, patch: applied });
+      return response(200, {
+        reply: replyText, patch: applied, clarify_points: stale ? [] : result.clarify || [],
+        conflict: stale, dev_gaps: core.getTask(t.id).dev_gaps, message: msg, task: core.getTask(t.id)
+      });
     });
   }
 
@@ -905,8 +970,8 @@ export function createHandler(core, opts = {}) {
     return '';
   };
 
-  // 桌面模式才有凭据。独立 Node 模式不传 authToken，行为与现在完全一样。
-  // 页面本身（/ 与 /quick）不含数据，允许匿名加载；数据与文件必须带凭据。
+  // 桌面与独立 Web 入口都提供凭据。库级测试可以注入无凭据 handler，
+  // 但 Host / Origin 校验不依赖凭据是否开启。Web 登录使用浏览器 Basic challenge。
   const tokenOk = (got) => {
     if (!authToken) return true;
     const s = String(got || '');
@@ -968,31 +1033,48 @@ export function createHandler(core, opts = {}) {
     // 认证在路由之前：/api、/images、/files 一律先验凭据。
     // 凭据只走 Header，或由第一次 Header 认证后下发的 HttpOnly Cookie。
     // URL 里不接受凭据：查询串会进历史、日志和诊断信息。
-    if (authToken) {
+    {
       // Host / Origin 校验：挡住 DNS rebinding 与跨站请求，端口参与身份判定。
       const host = String(req.headers.host || '');
       const okHost = !listenPort || host === '127.0.0.1:' + listenPort || host === 'localhost:' + listenPort;
       const origin = String(req.headers.origin || '');
       const okOrigin = !listenPort || !origin
         || origin === 'http://127.0.0.1:' + listenPort || origin === 'http://localhost:' + listenPort;
-      if (!okHost || !okOrigin) {
+      const fetchSite = String(req.headers['sec-fetch-site'] || '');
+      if (!okHost || !okOrigin || (fetchSite && !['same-origin', 'none'].includes(fetchSite))) {
         return json(res, 403, { error: '拒绝访问：Host/Origin 不匹配' });
       }
     }
 
-    if (authToken && (p.startsWith('/api/') || p.startsWith('/images/') || p.startsWith('/files/'))) {
+    // 启动脚本只需探测进程存活，不返回任务数/版本/路径等业务信息。
+    if (p === '/healthz' && req.method === 'GET') return json(res, 200, { cabinet: true, ok: true });
+
+    if (authToken && (opts.webAuth || p.startsWith('/api/') || p.startsWith('/images/') || p.startsWith('/files/'))) {
       const got = req.headers['x-cabinet-token'];
       const headerOk = tokenOk(Array.isArray(got) ? got[0] : got);
+      let basicOk = false;
+      if (opts.webAuth) {
+        const basic = String(req.headers.authorization || '').match(/^Basic ([A-Za-z0-9+/=]+)$/i);
+        if (basic) {
+          try {
+            const decoded = Buffer.from(basic[1], 'base64').toString('utf8');
+            basicOk = decoded.startsWith('cabinet:') && tokenOk(decoded.slice(8));
+          } catch {}
+        }
+      }
       const sid = readCookie(req, BROWSER_COOKIE);
       const cookieOk = !!sid && sid === BROWSER_SID;
-      if (!headerOk && !cookieOk) {
+      if (!headerOk && !basicOk && !cookieOk) {
+        if (opts.webAuth && !p.startsWith('/api/')) {
+          res.setHeader('WWW-Authenticate', 'Basic realm="Cabinet local"');
+          return json(res, 401, { error: '请使用 cabinet 与本机 Web 密码登录' });
+        }
         if (p.startsWith('/api/')) return json(res, 401, { error: '未授权：缺少或错误的访问凭据' });
         res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
         return res.end('未授权');
       }
-      // 第一次 Header 认证后给浏览器发一个 HttpOnly 同站 Cookie：
-      // <img src> 和附件这类没法自己带 Header 的请求靠它，凭据不进 URL。
-      if (headerOk && !cookieOk) {
+      // 第一次 Header/Basic 认证后下发同站 Cookie：凭据不进 URL。
+      if ((headerOk || basicOk) && !cookieOk) {
         res.setHeader('Set-Cookie',
           BROWSER_COOKIE + '=' + BROWSER_SID + '; HttpOnly; SameSite=Strict; Path=/; Max-Age=86400');
       }
@@ -1455,6 +1537,8 @@ export function createHandler(core, opts = {}) {
         // 老版本靠 task.messages 拿上下文，现在单独查最近几条
         const briefTask = { ...t, messages: core.recentMessages(t.id, 6) };
         const briefBefore = { at: t.brief_at, source: t.brief_source, text: t.brief };
+        const generationBefore = generationStamp(core, t, project);
+        const expectedVersion = core.getTaskContext(t.id)?.version || 0;
 
         const writer = createBriefWriter({
           ...opts,
@@ -1468,34 +1552,28 @@ export function createHandler(core, opts = {}) {
           const r = await writer.write({ task: briefTask, project, verification });
           // 生成期间用户手改了 Brief：以用户版本为准，自动稿不能覆盖。
           const now = core.getTask(t.id);
-          if (now.brief_source === 'user'
+          if (now?.brief_source === 'user'
             && (now.brief_at !== briefBefore.at || now.brief !== briefBefore.text)) {
             return json(res, 200, {
               brief: now.brief, brief_at: now.brief_at, brief_source: now.brief_source,
               cached: true, conflict: true
             });
           }
-          const updated = core.setBrief(t.id, r.brief, { source: 'auto' });
-          // 用户明确点了「重新生成」：顺手推进一版需求共识，保证概览/审理
-          // 预填读到的是同一份正文。自动过期刷新不写，避免版本空转。
-          let context = null;
-          if (b.force === true && String(r.brief || '').trim()) {
-            const cur = core.getTaskContext(t.id);
-            try {
-              context = core.saveTaskContext(t.id, {
-                body: r.brief,
-                expectedVersion: cur ? cur.version : 0,
-                source: 'brief',
+          const committed = core.conn().tx(() => {
+            if (!generationStillCurrent(core, t.id, generationBefore)) return null;
+            const updated = core.setBrief(t.id, r.brief, { source: 'auto' });
+            // 用户明确点了「重新生成」才推进共识版本；自动刷新不写。
+            const context = b.force === true && String(r.brief || '').trim()
+              ? core.saveTaskContext(t.id, {
+                body: r.brief, expectedVersion, source: 'brief',
                 requirementHash: project ? requirementHash(t, project, {
                   filesDir: core.filesDir, imagesDir: core.imagesDir
                 }) : ''
-              });
-            } catch { /* 并发更新过共识时，保留已生成的需求说明 */ }
-          }
-          return json(res, 200, {
-            brief: updated.brief, brief_at: updated.brief_at, from: r.backend,
-            context
+              }) : null;
+            return { brief: updated.brief, brief_at: updated.brief_at, from: r.backend, context };
           });
+          if (!committed) return json(res, 409, { error: '需求或共识已更新，请重新生成' });
+          return json(res, 200, committed);
         } catch (e) {
           return json(res, 500, { error: '生成失败：' + String(e.message || e).slice(0, 200) });
         }
@@ -1520,6 +1598,8 @@ export function createHandler(core, opts = {}) {
           const b = await readBody(req);
           const project = t.project_id ? core.getProject(t.project_id) : core.findProject(t.project);
           const verification = currentVerification(t).valid || null;
+          const generationBefore = generationStamp(core, t, project);
+          const expectedVersion = core.getTaskContext(id)?.version || 0;
           const clarifications = core.listMessages(id)
             .filter((m) => m.role === 'user' && String(m.text || '').trim())
             .map((m) => String(m.text).trim())
@@ -1538,21 +1618,20 @@ export function createHandler(core, opts = {}) {
               verification,
               clarifications
             });
-            const saved = core.setBrief(id, r.brief, { source: 'auto' });
-            const ctx = core.getTaskContext(id);
-            const hash = project ? requirementHash(t, project, {
-              filesDir: core.filesDir, imagesDir: core.imagesDir
-            }) : '';
-            const context = core.saveTaskContext(id, {
-              body: r.brief,
-              expectedVersion: ctx ? ctx.version : 0,
-              source: 'consensus',
-              requirementHash: hash
+            const committed = core.conn().tx(() => {
+              if (!generationStillCurrent(core, id, generationBefore)) return null;
+              const hash = project ? requirementHash(t, project, {
+                filesDir: core.filesDir, imagesDir: core.imagesDir
+              }) : '';
+              const saved = core.setBrief(id, r.brief, { source: 'auto' });
+              const context = core.saveTaskContext(id, {
+                body: r.brief, expectedVersion, source: 'consensus', requirementHash: hash
+              });
+              const updated = core.patch(id, { dev_ready: true, dev_gaps: [] });
+              return { brief: saved.brief, brief_at: saved.brief_at, context, task: updated };
             });
-            const updated = core.patch(id, { dev_ready: true, dev_gaps: [] });
-            return json(res, 200, {
-              brief: saved.brief, brief_at: saved.brief_at, context, task: updated
-            });
+            if (!committed) return json(res, 409, { error: '需求、对话或共识已更新，旧结果未保存，请重新整理' });
+            return json(res, 200, committed);
           } catch (e) {
             return json(res, 500, { error: '整理失败：' + String(e.message || e).slice(0, 200) });
           }

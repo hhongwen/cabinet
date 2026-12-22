@@ -7,6 +7,7 @@ logs/
 
 # 本地配置覆盖（真实 token、内网地址）
 cabinet.local.json
+web-auth.token
 .env
 .env.local
 

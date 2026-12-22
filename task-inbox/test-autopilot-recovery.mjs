@@ -103,11 +103,19 @@ try {
       return { exitCode: 0, finalReason: 'stop', resultText: step.text, externalRef: 'msg_codex' };
     }
   };
+  let devCalls = 0;
   const fakeOpenCode = {
     kind: 'opencode',
     async available() { return true; },
-    async ensureSession() { return { externalSessionId: 'ext_oc' }; },
-    async runTurn({ onEvent }) {
+    async ensureSession({session}) { return { externalSessionId: 'ext_oc_' + session.id, created: true }; },
+    async runTurn({ session, onEvent }) {
+      if (session.role === 'dev') {
+        devCalls++;
+        fs.appendFileSync(path.join(repo, 'app.js'), '// development call ' + devCalls + '\n');
+        onEvent({ type:'tool_use', part:{ tool:'write', state:{ status:'completed', input:{ path:'app.js' } } } });
+        if (devCalls > 1) return { exitCode:1, error:'ECONNRESET during stream', resultText:'部分执行' };
+        return { exitCode:0, finalReason:'stop', resultText:'第一轮开发完成' };
+      }
       onEvent({ type: 'step_finish', part: { reason: 'stop' } });
       return { exitCode: 0, finalReason: 'stop', resultText: '## 方案\n1. 最小改动', externalRef: 'msg_oc' };
     }
@@ -185,6 +193,44 @@ try {
     assert.equal(reviewCalls, 1);
   }
 
+  // 2d. 分类失败或过期回执必须拦截直通开发，不能落共识/创建开发会话。
+  {
+    const task = core.add({ title:'过期分类不得开发', project:project.name,
+      project_id:project.id, text:'新要求', dev_ready:true });
+    await autopilot.dispatch(task.id, {role:'dev', fastTrack:true,
+      classified:Promise.resolve(null)}).done;
+    assert.equal(core.listSessions(task.id).length, 0);
+    assert.equal(devCalls, 0);
+    assert.equal(core.getTaskContext(task.id), null);
+  }
+
+  // 2e. 自动开发返工已经写文件后断连：不得再发送同一开发命令。
+  {
+    core.updateProject(project.id, { test_command: 'node -e "process.exit(1)"' });
+    const task = core.add({ title:'部分改动后断连', project:project.name, project_id:project.id,
+      status:'doing', text:'模拟返工断连', dev_ready:true });
+    const session = core.createSession({ taskId:task.id, role:'dev', agent:'opencode',
+      workingDirectory:repo, model:'dev-m' });
+    const first = await runner.start({ sessionId:session.id, text:'正常开发' }).done;
+    assert.equal(first.status, 'completed');
+    await autopilot.turnFinished({ turn:first, session, task:core.getTask(task.id) });
+    const turns = core.listTurns(session.id);
+    assert.equal(devCalls, 2, '首次开发 + 一次返工；绝不能盲目再次发送');
+    const failed = turns.find(turn => turn.status === 'failed');
+    assert.ok(failed);
+    const partial = core.listArtifacts(task.id, {kind:'diff', sourceId:failed.id})[0];
+    assert.equal(partial.check_state, 'unchecked');
+    assert.equal(partial.meta.incomplete_turn, true);
+    const sheet = autopilot.delivery(task.id);
+    assert.equal(sheet.state, 'blocked');
+    assert.equal(sheet.failure_category, 'human');
+    assert.equal(sheet.diff_id, partial.id, '交付单引用失败回合未核验证据而非旧 Diff');
+    assert.equal(sheet.test_id, null);
+    assert.equal(sheet.recovery, 'inspect');
+    assert.match(sheet.message, /人工核对上轮会话及工作区/);
+  }
+
+  await runner.close();
   autopilot.close();
   console.log('✓ CAB-EXP-008 autopilot 异常三分类、有限技术重试与停止边界验证通过');
 } finally {
