@@ -698,6 +698,8 @@ function buildSections(t){
     : decisionsSection(t);
   if (decisions) secs.push(decisions);
   secs.push(reviewSection(t));
+
+  secs.push({ heading: '运行、设置与关系' });
   secs.push(runtimeSection(t));
   secs.push({ key: 'auto-review', title: '自动送审设置', body: autoReviewBlock(t) });
   secs.push({ key: 'verify-auto', title: '自动查证覆盖', body: autoVerifyBlock(t) });

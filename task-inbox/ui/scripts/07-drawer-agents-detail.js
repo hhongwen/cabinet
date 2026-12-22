@@ -386,10 +386,10 @@ function drSyncTabs() {
   const agents = drTab === 'agents';
   $('#drDetail').hidden = agents;
   $('#drOverview').hidden = drTab !== 'req';
-  $('#drManage').hidden = drTab !== 'more' || !drTask;
+  $('#drManage').hidden = drTab !== 'materials' || !drTask;
   $('#drAgents').hidden = !agents;
   $('#drFoot').hidden = !(agents || (drTab === 'req' && drFlowAi)) || !!drTask?.merged_into;
-  $('#drBack').hidden = !['action', 'more'].includes(drTab);
+  $('#drBack').hidden = drTab !== 'action';
   for (const section of $('#drSections').children) {
     section.hidden = drTab === 'action' ? section.dataset.k !== drTarget?.section
       : !section.dataset.view.split(' ').includes(drTab);
@@ -853,8 +853,7 @@ function drRenderDetail(t){
     if (sec.heading) return '<h3 class="sect-group-h" data-view="materials">' + esc(sec.heading) + '</h3>';
     const open = opened.has(sec.key) || sec.key === drTarget?.section;
     const view = sec.key === 'gaps' ? (t.runtime_state === 'active' && !t.archived_at && !t.merged_into && t.status !== 'done' ? 'materials' : 'req')
-      : sec.key === 'materials' ? 'more materials'
-      : ['runtime', 'rel', 'auto-review', 'verify-auto'].includes(sec.key) ? 'more' : 'materials';
+      : 'materials';
     return '<section class="sect' + (open ? ' open' : '') + '" data-k="' + sec.key + '" data-view="' + view + '">'
       + '<div class="sect-h"><button type="button" class="sect-toggle" aria-expanded="' + open + '" aria-controls="dr-sec-' + sec.key + '">'
       + '<span class="arw" aria-hidden="true">▶</span><span>' + esc(sec.title) + '</span></button>'

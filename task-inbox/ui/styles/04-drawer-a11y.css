@@ -481,11 +481,11 @@ body.col-resizing .drawer{transition:none}
 .dr-consensus{border:1px solid var(--hair);border-radius:var(--radius-md);
   padding:10px 12px;background:var(--silver-00);display:grid;gap:7px}
 .dr-req-card{background:var(--table-bg)}
-.dr-consensus-fold > summary{display:flex;align-items:center;justify-content:space-between;gap:8px;
+.dr-consensus-fold > summary,.dr-collab-fold > summary{display:flex;align-items:center;justify-content:space-between;gap:8px;
   cursor:pointer;font-size:12.5px;font-weight:600;color:var(--text-1);list-style:none}
-.dr-consensus-fold > summary::-webkit-details-marker{display:none}
-.dr-consensus-fold > summary::before{content:"▸";color:var(--text-3);font-size:11px;margin-right:4px}
-.dr-consensus-fold[open] > summary::before{content:"▾"}
+.dr-consensus-fold > summary::-webkit-details-marker,.dr-collab-fold > summary::-webkit-details-marker{display:none}
+.dr-consensus-fold > summary::before,.dr-collab-fold > summary::before{content:"▸";color:var(--text-3);font-size:11px;margin-right:4px}
+.dr-consensus-fold[open] > summary::before,.dr-collab-fold[open] > summary::before{content:"▾"}
 .dr-fold-meta{margin-left:auto;font:11px var(--font-mono);font-weight:400;color:var(--text-3);
   max-width:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dr-req-meta{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
@@ -775,3 +775,10 @@ body.solo #collapseBtn{display:none}
 .dr-delivery-steps{display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px;font-size:12px;color:var(--text-2)}
 .dr-delivery-steps span{padding:3px 0}
 [data-gap-warning]{font-size:12px;color:var(--orange-cta);margin:4px 0}
+.dr-snapshot{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;
+  padding:9px 12px;border:1px solid var(--hair);border-radius:var(--radius-md);background:var(--table-bg)}
+.dr-snapshot-meta{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.dr-recent{display:grid;gap:6px;padding:10px 12px;border:1px solid var(--hair);
+  border-radius:var(--radius-md);background:var(--silver-00)}
+.dr-recent h4{margin:0;font-size:12px;font-weight:700;color:var(--text-2)}
+.dr-manage{padding-top:10px;border-top:1px solid var(--hair)}

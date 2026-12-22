@@ -1168,8 +1168,9 @@ function drRenderOverview(t){
         <div>用量：${drCollabUsage(turn.usage)}</div>
       </details>`;
     }).join('');
-    return `<details class="dr-consensus">
-      <summary>AI 协作报告</summary>
+    const foldMeta = `共 ${drCollabNum(total)} 轮 · 实际运行 ${drCollabMs(collab.elapsed_ms)}`;
+    return `<details class="dr-consensus dr-collab-fold">
+      <summary><span>AI 协作报告</span><span class="dr-fold-meta">${foldMeta}</span></summary>
       <div class="hint">共 ${drCollabNum(total)} 轮 · Token 采集 ${coverage(collab.measured_count)} 轮 · 计时 ${coverage(collab.timed_count)} 轮 · 已标记返工 ${drCollabNum(collab.rework_count)} 轮</div>
       <div class="hint">实际运行 ${drCollabMs(collab.elapsed_ms)} · 累计用时 ${drCollabMs(collab.cumulative_ms)} · 同时运行 ${drCollabMs(collab.parallel_ms)}</div>
       <div class="hint">汇总用量（仅已采集轮次）：${drCollabUsage(collab.totals)}</div>
@@ -1177,6 +1178,31 @@ function drRenderOverview(t){
       <div class="hint">说明：输入 Token 含缓存；费用由适配器上报，不等于账单，币种未上报，不做换算；仅全部轮次均上报费用时才汇总。</div>
     </details>`;
   };
+  const drOverviewSnapshot = task => {
+    const arts = drEvidence.artifacts || [];
+    const diffArt = arts.find(a => a.kind === 'diff');
+    const testArt = arts.find(a => a.kind === 'test' || a.kind === 'test_log');
+    const chips = [];
+    if (diffArt) {
+      const n = Number(diffArt.meta?.file_count || diffArt.meta?.files?.length || 0);
+      chips.push(n > 0 ? `变更文件 ${n}` : '已有代码改动');
+    }
+    if (testArt) {
+      const ok = testArt.check_state === 'passed' || testArt.meta?.exit_code === 0;
+      chips.push(ok ? '测试已通过' : '测试待核对');
+    }
+    if (!chips.length) return '';
+    return '<section class="dr-snapshot" aria-label="交付成果摘要">'
+      + '<div class="dr-snapshot-meta">'
+      + chips.map(c => '<span class="dr-guide-pill">' + esc(c) + '</span>').join('')
+      + '</div><div class="dr-cta">'
+      + (diffArt ? '<button type="button" class="mini-btn" data-doc-open="diff">查看改动</button>' : '')
+      + drViewButton('资料与验收', 'materials', 'artifacts')
+      + '</div></section>';
+  };
+  const drRecentBlock = prog => prog
+    ? '<section class="dr-recent"><h4>最近进展</h4>' + prog.body + '</section>'
+    : '';
   const overview = content => drSetOverview(drStageBar(t) + content + drCollaborationReport(drSessions.collaboration));
   if (drSessions.unavailable) {
     overview('<section class="dr-next attention" role="alert">'
@@ -1264,9 +1290,9 @@ function drRenderOverview(t){
       + '<div class="dr-next-label">' + (attention ? '需要处理' : '当前状态') + '</div><h3>' + esc(status) + '</h3>'
       + (detail ? '<p>' + esc(detail) + '</p>' : '')
       + (action ? '<div class="dr-cta">' + action + '</div>' : '') + '</section>'
-      + drFlowProgress(t) + (t.delivery ? drFlowDelivery(t) : '')
+      + drFlowProgress(t) + (t.delivery ? drFlowDelivery(t) : drOverviewSnapshot(t))
       + drConsensusBlock(t, { collapsed: true })
-      + (progress ? '<h3>最近进展</h3>' + progress.body : ''));
+      + drRecentBlock(progress));
     return;
   }
 
@@ -1274,8 +1300,9 @@ function drRenderOverview(t){
   if (inlineDecs) {
     overview(inlineDecs
       + drFlowProgress(t)
+      + drOverviewSnapshot(t)
       + drConsensusBlock(t, { collapsed: true })
-      + (progress ? '<h3>最近进展</h3>' + progress.body : ''));
+      + drRecentBlock(progress));
     return;
   }
 
@@ -1294,16 +1321,16 @@ function drRenderOverview(t){
       status = sessionLabel(session) + ' · ' + agentStatusText(session);
       detail = session.last_turn?.error || '';
       action = drViewButton(stalled ? '核对会话' : '查看会话', 'agents', '', session.id, !!stalled)
-        + (stalled ? drViewButton('运行与接管', 'more', 'runtime') : '');
+        + (stalled ? drViewButton('运行与接管', 'materials', 'runtime') : '');
       attention = !!stalled;
     }
     overview('<section class="dr-next' + (attention ? ' attention' : '') + '">'
       + '<div class="dr-next-label">' + (attention ? '需要处理' : '当前状态') + '</div><h3>' + esc(status) + '</h3>'
       + (detail ? '<p>' + esc(detail) + '</p>' : '')
       + (action ? '<div class="dr-cta">' + action + '</div>' : '') + '</section>'
-      + drFlowProgress(t) + (t.delivery ? drFlowDelivery(t) : '')
+      + drFlowProgress(t) + (t.delivery ? drFlowDelivery(t) : drOverviewSnapshot(t))
       + drConsensusBlock(t, { collapsed: true })
-      + (progress ? '<h3>最近进展</h3>' + progress.body : ''));
+      + drRecentBlock(progress));
     return;
   }
 
