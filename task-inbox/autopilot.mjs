@@ -499,9 +499,48 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
   }
 
   function latestDelivery(taskId, task = core.getTask(taskId)) {
-    if (!task?.delivery_turn_id) return null;
-    const artifact = core.listArtifacts(taskId, { kind: 'delivery', sourceId: task.delivery_turn_id, limit: 1 })[0];
-    return artifact ? { ...artifact.meta, id: artifact.id, turn_id: artifact.source_id } : null;
+    const artifact = task?.delivery_turn_id
+      ? core.listArtifacts(taskId, { kind: 'delivery', sourceId: task.delivery_turn_id, limit: 1 })[0]
+      : null;
+    const recorded = artifact ? { ...artifact.meta, id: artifact.id, turn_id: artifact.source_id } : null;
+    if (task && task.status === 'doing' && !task.archived_at && !task.merged_into && !jobs.has(taskId)) {
+      const devSessions = core.listSessions(taskId).filter(s => s.role === 'dev');
+      if (devSessions.length && !devSessions.some(s => core.openTurn(s.id))) {
+        const latestDevTurn = devSessions
+          .flatMap(s => core.listTurns(s.id, 5))
+          .filter(t => t.status === 'completed')
+          .sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || '')))
+          .at(-1);
+        const recordedTurn = recorded?.turn_id ? core.getTurn(recorded.turn_id) : null;
+        const isNewer = latestDevTurn && (!recordedTurn
+          || (latestDevTurn.id !== recordedTurn.id
+            && String(latestDevTurn.created_at || '') > String(recordedTurn.created_at || '')));
+        if (isNewer) {
+          const ctxVersion = core.getTaskContext(taskId)?.version || 0;
+          const diff = core.listArtifacts(taskId, { kind: 'diff', sourceId: latestDevTurn.id, limit: 1 })[0];
+          if (diff?.meta?.worktree_changed && diff.check_state === 'checked'
+            && Number(diff.meta.context_version || 0) === ctxVersion) {
+            return {
+              id: 'pending_' + latestDevTurn.id,
+              turn_id: latestDevTurn.id,
+              state: 'blocked',
+              context_version: ctxVersion,
+              dev_session_id: latestDevTurn.session_id,
+              diff_id: diff.id,
+              test_id: null,
+              test_command: projectFor(task)?.test_command || '',
+              review: null,
+              review_id: null,
+              review_turn_id: null,
+              rounds: 0,
+              max_rounds: Math.max(0, Math.min(5, Number(core.loadSettings().auto_rework_rounds) || 0)),
+              message: '最新开发回合已完成，尚未完成实现审阅，请点击「继续测试 / 送审」恢复验收。'
+            };
+          }
+        }
+      }
+    }
+    return recorded;
   }
 
   const SCREENSHOT_MIME = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp' };

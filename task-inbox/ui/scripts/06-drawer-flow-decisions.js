@@ -19,7 +19,7 @@ function drAdoptedNeedsReview(t){
 }
 
 function taskStage(t){
-  if (t.archived_at || t.status === 'done' || drReviews.latest?.status === 'closed') return 5;
+  if (t.archived_at || t.status === 'done') return 5;
   const sessions = drSessions.sessions || [];
   const hasDev = sessions.some(s => s.role === 'dev');
   const hasDevCompleted = sessions.some(s => s.role === 'dev' && s.last_turn?.status === 'completed');
@@ -463,7 +463,10 @@ function drDeliveryNext(sheet, { t, signed, active, testFailed, reviewItems, fin
     return '<section class="dr-next dr-priority alert" aria-label="下一步"><div class="dr-priority-label">下一步 · 待核对</div>'
       + '<h4>交付受阻，待人工核对</h4>'
       + '<p>' + esc(sheet.message || '当前交付单无法自动推进，请核对开发输出或工作区状态。') + '</p>'
-      + '<div class="dr-cta">' + devBtn(true)
+      + '<div class="dr-cta">'
+      + (sheet.diff_id ? '<button type="button" class="mini-btn primary" data-flow-action="confirm-delivery" data-flow-diff="'
+        + esc(sheet.diff_id) + '">继续测试 / 送审</button>' : '')
+      + devBtn(!sheet.diff_id)
       + (projectReady && !t.blocked ? '<button type="button" class="mini-btn" data-flow-dispatch="dev">继续开发</button>' : '')
       + waiveBtn + '</div></section>';
   }
