@@ -7928,12 +7928,23 @@ function drFlowDelivery(t){
     (drReviews.latest || (drReviews.cases || []).length)
       ? drViewButton('审阅记录', 'materials', 'review') : ''
   ].filter(Boolean).join('');
+  const gs = sheet.git_status;
+  const cumulativeFiles = gs && gs.dirtyCount > files.length
+    ? '<div class="dr-guide-row"><span class="dr-outcome-k">工作区累计变更（相对 HEAD，共 ' + gs.dirtyCount + ' 个文件）</span>'
+      + '<ul class="ver-list">'
+      + (gs.modified || []).slice(0, 20).map(f => '<li><code>M</code> ' + esc(f) + '</li>').join('')
+      + (gs.untracked || []).slice(0, 10).map(f => '<li><code>?</code> ' + esc(f) + '</li>').join('')
+      + ((gs.modified?.length || 0) > 20 || (gs.untracked?.length || 0) > 10 ? '<li>其余文件请在仓库查看 git status</li>' : '')
+      + '</ul></div>'
+    : '';
   const codeFoldTitle = files.length
-    ? '查看代码改动（' + files.length + ' 个文件，+' + additions + ' / −' + deletions + '）'
+    ? '查看代码改动（本轮 ' + files.length + ' 个文件，+' + additions + ' / −' + deletions
+      + (gs && gs.dirtyCount > files.length ? '；累计 ' + gs.dirtyCount + ' 个' : '') + '）'
     : '技术证据与会话入口';
-  const codeFold = (fileButtons || techLinks)
+  const codeFold = (fileButtons || cumulativeFiles || techLinks)
     ? '<details class="flow-adv dr-code-fold"><summary>' + esc(codeFoldTitle) + '</summary>'
       + (fileButtons ? '<div class="flow-actions">' + fileButtons + '</div>' : '')
+      + cumulativeFiles
       + (techLinks ? '<div class="dr-outcome-links"><span class="dr-outcome-k">追溯入口</span>' + techLinks + '</div>' : '')
       + '</details>'
     : '';
@@ -9293,8 +9304,10 @@ function agentSectionHTML(t) {
   if (!list.length) {
     return '<span class="agent-empty">还没有 Agent 会话。创建会话后可以在这里发送消息。</span>';
   }
-  const active = list.find(s => s.id === drActiveSessionId) || list[0];
-  const rows = list.map(s => {
+  const isUnusedEmpty = s => !s.turn_count && !s.external_session_id && !agentSessionBusy(s) && (s.status || 'idle') === 'idle';
+  const primaryList = list.filter(s => !isUnusedEmpty(s));
+  const active = list.find(s => s.id === drActiveSessionId) || primaryList[0] || list[0];
+  const renderRow = s => {
     const busy = agentSessionBusy(s);
     const st = busy ? 'busy' : (s.status || 'idle');
     const model = s.model ? ' · ' + s.model : '';
@@ -9310,8 +9323,19 @@ function agentSectionHTML(t) {
       + (active && active.id === s.id ? '' :
         '<button type="button" class="mini-btn" data-agent-open="' + esc(s.id) + '">打开</button>')
       + '</div>';
-  }).join('');
-  return '<div class="agent-list">' + rows + '</div>' + (active ? agentActiveHTML(active, !!t.merged_into) : '');
+  };
+  const visible = primaryList.length
+    ? list.filter(s => !isUnusedEmpty(s) || (active && active.id === s.id))
+    : list;
+  const hiddenEmpty = primaryList.length
+    ? list.filter(s => isUnusedEmpty(s) && (!active || active.id !== s.id))
+    : [];
+  const rows = visible.map(renderRow).join('');
+  const emptyFold = hiddenEmpty.length
+    ? '<details class="flow-adv"><summary>未使用的空会话（' + hiddenEmpty.length + '）</summary>'
+      + '<div class="agent-list">' + hiddenEmpty.map(renderRow).join('') + '</div></details>'
+    : '';
+  return '<div class="agent-list">' + rows + '</div>' + emptyFold + (active ? agentActiveHTML(active, !!t.merged_into) : '');
 }
 
 function agentActiveHTML(s, readOnly) {

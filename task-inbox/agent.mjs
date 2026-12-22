@@ -630,7 +630,7 @@ export function createAgentRunner(opts = {}) {
           + (result.stderr ? '；' + tail(result.stderr) : '');
       } else if (result?.completedBeforeCleanup && result.finalReason === 'completed') {
         status = 'completed';
-        error = '已收到回合完成事件，Cabinet 清理了未退出的 CLI 进程';
+        error = '';
       } else if (!result || result.exitCode === null || result.exitCode === undefined) {
         status = 'failed';
         const reason = result?.stderr || stderrText || result?.finalReason;

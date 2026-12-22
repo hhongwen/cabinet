@@ -92,8 +92,10 @@ function agentSectionHTML(t) {
   if (!list.length) {
     return '<span class="agent-empty">还没有 Agent 会话。创建会话后可以在这里发送消息。</span>';
   }
-  const active = list.find(s => s.id === drActiveSessionId) || list[0];
-  const rows = list.map(s => {
+  const isUnusedEmpty = s => !s.turn_count && !s.external_session_id && !agentSessionBusy(s) && (s.status || 'idle') === 'idle';
+  const primaryList = list.filter(s => !isUnusedEmpty(s));
+  const active = list.find(s => s.id === drActiveSessionId) || primaryList[0] || list[0];
+  const renderRow = s => {
     const busy = agentSessionBusy(s);
     const st = busy ? 'busy' : (s.status || 'idle');
     const model = s.model ? ' · ' + s.model : '';
@@ -109,8 +111,19 @@ function agentSectionHTML(t) {
       + (active && active.id === s.id ? '' :
         '<button type="button" class="mini-btn" data-agent-open="' + esc(s.id) + '">打开</button>')
       + '</div>';
-  }).join('');
-  return '<div class="agent-list">' + rows + '</div>' + (active ? agentActiveHTML(active, !!t.merged_into) : '');
+  };
+  const visible = primaryList.length
+    ? list.filter(s => !isUnusedEmpty(s) || (active && active.id === s.id))
+    : list;
+  const hiddenEmpty = primaryList.length
+    ? list.filter(s => isUnusedEmpty(s) && (!active || active.id !== s.id))
+    : [];
+  const rows = visible.map(renderRow).join('');
+  const emptyFold = hiddenEmpty.length
+    ? '<details class="flow-adv"><summary>未使用的空会话（' + hiddenEmpty.length + '）</summary>'
+      + '<div class="agent-list">' + hiddenEmpty.map(renderRow).join('') + '</div></details>'
+    : '';
+  return '<div class="agent-list">' + rows + '</div>' + emptyFold + (active ? agentActiveHTML(active, !!t.merged_into) : '');
 }
 
 function agentActiveHTML(s, readOnly) {

@@ -567,12 +567,23 @@ function drFlowDelivery(t){
     (drReviews.latest || (drReviews.cases || []).length)
       ? drViewButton('审阅记录', 'materials', 'review') : ''
   ].filter(Boolean).join('');
+  const gs = sheet.git_status;
+  const cumulativeFiles = gs && gs.dirtyCount > files.length
+    ? '<div class="dr-guide-row"><span class="dr-outcome-k">工作区累计变更（相对 HEAD，共 ' + gs.dirtyCount + ' 个文件）</span>'
+      + '<ul class="ver-list">'
+      + (gs.modified || []).slice(0, 20).map(f => '<li><code>M</code> ' + esc(f) + '</li>').join('')
+      + (gs.untracked || []).slice(0, 10).map(f => '<li><code>?</code> ' + esc(f) + '</li>').join('')
+      + ((gs.modified?.length || 0) > 20 || (gs.untracked?.length || 0) > 10 ? '<li>其余文件请在仓库查看 git status</li>' : '')
+      + '</ul></div>'
+    : '';
   const codeFoldTitle = files.length
-    ? '查看代码改动（' + files.length + ' 个文件，+' + additions + ' / −' + deletions + '）'
+    ? '查看代码改动（本轮 ' + files.length + ' 个文件，+' + additions + ' / −' + deletions
+      + (gs && gs.dirtyCount > files.length ? '；累计 ' + gs.dirtyCount + ' 个' : '') + '）'
     : '技术证据与会话入口';
-  const codeFold = (fileButtons || techLinks)
+  const codeFold = (fileButtons || cumulativeFiles || techLinks)
     ? '<details class="flow-adv dr-code-fold"><summary>' + esc(codeFoldTitle) + '</summary>'
       + (fileButtons ? '<div class="flow-actions">' + fileButtons + '</div>' : '')
+      + cumulativeFiles
       + (techLinks ? '<div class="dr-outcome-links"><span class="dr-outcome-k">追溯入口</span>' + techLinks + '</div>' : '')
       + '</details>'
     : '';
