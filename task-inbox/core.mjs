@@ -89,8 +89,10 @@ export const DEFAULT_SETTINGS = {
   classify: true,                       // 关掉就只收不判
   // done 超过这么多天就自动归档。一年调一次的参数，所以只放库里，不做输入框。
   archive_after_days: 30,
-  // 自动互搏上限：0 = 完全退回人工 rework；默认 3 轮，可设 0..5。
-  auto_rework_rounds: 3,
+  // 自动互搏上限：0 = 完全退回人工 rework；默认 2 轮，可设 0..5。
+  auto_rework_rounds: 2,
+  // 技术性异常（超时/断连/限流/5xx）自动重试上限：默认 2 次，可设 0..3。
+  auto_tech_retries: 2,
   role_defaults: emptyRoleDefaults(),
   feishu: DEFAULT_FEISHU_SETTINGS
 };
@@ -2632,7 +2634,9 @@ export function createCore(dataDir) {
     out.role_defaults = normalizeRoleDefaults(out.role_defaults);
     out.feishu = normalizeFeishuSettings(out.feishu);
     const rounds = Number(out.auto_rework_rounds);
-    out.auto_rework_rounds = Number.isInteger(rounds) && rounds >= 0 && rounds <= 5 ? rounds : 3;
+    out.auto_rework_rounds = Number.isInteger(rounds) && rounds >= 0 && rounds <= 5 ? rounds : 2;
+    const retries = Number(out.auto_tech_retries);
+    out.auto_tech_retries = Number.isInteger(retries) && retries >= 0 && retries <= 3 ? retries : 2;
     return out;
   }
 
@@ -2659,6 +2663,11 @@ export function createCore(dataDir) {
       if (!Number.isInteger(n) || n < 0 || n > 5) throw new Error('auto_rework_rounds 必须是 0..5 的整数');
       next.auto_rework_rounds = n;
     }
+    if (patch.auto_tech_retries !== undefined) {
+      const n = Number(patch.auto_tech_retries);
+      if (!Number.isInteger(n) || n < 0 || n > 3) throw new Error('auto_tech_retries 必须是 0..3 的整数');
+      next.auto_tech_retries = n;
+    }
     // 归档阈值不做 UI，但要让脚本/CLI 能改；非法值直接拒，别留下一个「永不归档」的 0
     if (patch.archive_after_days !== undefined) {
       const n = Number(patch.archive_after_days);
@@ -2666,7 +2675,7 @@ export function createCore(dataDir) {
       next.archive_after_days = Math.round(n);
     }
 
-    const keys = ['backend', 'model', 'classify', 'archive_after_days', 'auto_rework_rounds', 'role_defaults'];
+    const keys = ['backend', 'model', 'classify', 'archive_after_days', 'auto_rework_rounds', 'auto_tech_retries', 'role_defaults'];
     const previousFeishu = next.feishu;
     if (patch.feishu !== undefined) {
       next.feishu = normalizeFeishuSettings(patch.feishu, next.feishu);

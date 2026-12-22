@@ -1,4 +1,5 @@
 import { diffFiles } from './diff-material.mjs';
+import { classifyAutopilotFailure, DEFAULT_TECH_RETRIES, waitWithSignal } from './autopilot-recovery.mjs';
 import { deliveryRecovery, timeBudgetExceeded } from './delivery-recovery.mjs';
 import { routeReview } from './plan-rules.mjs';
 import { planInputs } from './plan-material.mjs';
@@ -204,11 +205,16 @@ function acceptanceItems(body) {
   return items.length ? items : ['交付符合当前需求共识'];
 }
 
-export function createAutopilot({ core, runner, verifyQueue, currentVerification, reviewMaterial }) {
+export function createAutopilot({ core, runner, verifyQueue, currentVerification, reviewMaterial, techRetryDelayMs } = {}) {
   const live = new Map();
   const jobs = new Map();
   let revision = 0;
   let closed = false;
+  const retryDelayBase = Number.isFinite(Number(techRetryDelayMs))
+    ? Math.max(0, Number(techRetryDelayMs))
+    : (process.env.CABINET_TECH_RETRY_DELAY_MS !== undefined
+      ? Math.max(0, Number(process.env.CABINET_TECH_RETRY_DELAY_MS) || 0)
+      : 1500);
 
   function projectFor(task) {
     return task.project_id ? core.getProject(task.project_id) : core.findProject(task.project);
@@ -318,32 +324,66 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     return started;
   }
 
+  function techRetryLimit() {
+    const raw = core.loadSettings().auto_tech_retries;
+    const n = Number(raw);
+    return Number.isInteger(n) && n >= 0 && n <= 3 ? n : DEFAULT_TECH_RETRIES;
+  }
+
   async function deliverHandoff(job, {
     taskId, role, targetSession, body, refs = {}, key, options = {},
-    claimMessage = '材料已发送，待核对该会话', failureMessage = '执行未完成'
+    claimMessage = '材料已发送，待核对该会话', failureMessage = '执行未完成',
+    maxTechRetries = null, onTechRetry = null
   }) {
+    const limit = maxTechRetries === null ? techRetryLimit() : Math.max(0, Math.min(3, Number(maxTechRetries) || 0));
     const materialHash = crypto.createHash('sha256').update(body).digest('hex');
-    const handoff = core.createHandoff({
-      taskId, role, targetSessionId: targetSession.id, targetAgent: targetSession.agent,
-      body, refs, materialHash, idempotencyKey: key
-    });
-    if (!core.claimHandoff(handoff.id)) throw new Error(claimMessage);
-    try {
-      const started = startTurn(job, targetSession, body, options);
-      core.updateHandoff(handoff.id, { turnId: started.turn.id });
-      const result = await started.done;
-      core.updateHandoff(handoff.id, {
-        status: result.status === 'completed' ? 'delivered' : 'failed',
-        externalRef: result.external_ref,
-        receipt: JSON.stringify({ turn_id: result.id, status: result.status }),
-        deliveredAt: result.status === 'completed' ? new Date().toISOString() : null,
-        error: result.status === 'completed' ? '' : result.error
+    let attempt = 0;
+    while (true) {
+      const attemptKey = attempt === 0 ? key : `${key}:tech${attempt}`;
+      const handoff = core.createHandoff({
+        taskId, role, targetSessionId: targetSession.id, targetAgent: targetSession.agent,
+        body, refs: attempt === 0 ? refs : { ...refs, tech_retry: attempt },
+        materialHash, idempotencyKey: attemptKey
       });
-      if (result.status !== 'completed') throw new Error(result.error || failureMessage);
-      return { result, handoff: core.getHandoff(handoff.id) };
-    } catch (err) {
-      core.updateHandoff(handoff.id, { status: 'failed', error: message(err) });
-      throw err;
+      if (!core.claimHandoff(handoff.id)) throw new Error(claimMessage);
+      try {
+        const started = startTurn(job, targetSession, body, options);
+        core.updateHandoff(handoff.id, { turnId: started.turn.id });
+        const result = await started.done;
+        core.updateHandoff(handoff.id, {
+          status: result.status === 'completed' ? 'delivered' : 'failed',
+          externalRef: result.external_ref,
+          receipt: JSON.stringify({ turn_id: result.id, status: result.status }),
+          deliveredAt: result.status === 'completed' ? new Date().toISOString() : null,
+          error: result.status === 'completed' ? '' : result.error
+        });
+        if (result.status !== 'completed') {
+          const reason = result.status === 'unknown' ? 'Agent 执行结果未知，请核对会话' : (result.error || failureMessage);
+          throw new Error(reason);
+        }
+        return { result, handoff: core.getHandoff(handoff.id), techRetries: attempt };
+      } catch (err) {
+        core.updateHandoff(handoff.id, { status: 'failed', error: message(err) });
+        const category = classifyAutopilotFailure(err);
+        if (!closed && !job.controller.signal.aborted && category === 'technical' && attempt < limit) {
+          attempt++;
+          const reason = message(err);
+          onTechRetry?.({ attempt, maxRetries: limit, error: reason });
+          setLive(taskId, job.stage || 'developing',
+            (job.label ? job.label + ' · ' : '') + `技术异常自动重试（第 ${attempt}/${limit} 次）`,
+            [], { activity: reason, activity_tone: 'warn', recordActivity: true });
+          await waitWithSignal(retryDelayBase * attempt, job.controller.signal);
+          checkJob(taskId, job, { chain: job.chain });
+          continue;
+        }
+        if (attempt > 0 && category === 'technical') {
+          const exhausted = new Error(`技术性异常重试 ${attempt} 次后仍失败：${message(err)}`);
+          exhausted.failureCategory = 'technical';
+          throw exhausted;
+        }
+        if (err && typeof err === 'object' && !err.failureCategory) err.failureCategory = category;
+        throw err;
+      }
     }
   }
 
@@ -767,7 +807,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     };
   }
 
-  async function sendReview(job, task, sourceSession, reviewer, { key, preview }) {
+  async function sendReview(job, task, sourceSession, reviewer, { key, preview, onTechRetry = null }) {
     const target = reviewerSession(task, projectFor(task), sourceSession, reviewer);
     const decisionInstruction = reviewer.slotRole.startsWith('design_review')
       ? '\n已确认口径优先，旧方案或查证与它冲突时写入 must_fix，禁止换个问法重问。代码事实、权限实现、字段是否存在由你查证，技术缺陷与待验证项归 must_fix（如必须以问题表达，以 [技术] 或 [查证] 标记），需实测的列入验收计划。仅新增且确需用户决定的业务取舍集中写入 need_decision，对应查证待确认项时保留其 [vq_...] 编号前缀。已有口径确因新证据必须改变时，question 使用 [变更:决策ID] 前缀，impact 写明新证据和影响。增量复核只检查变更、上轮必改及其影响，不重开无关事项。'
@@ -796,7 +836,8 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
           raw: true, readOnly: true, ...(schemaPath ? { outputSchemaPath: schemaPath } : {})
         },
         claimMessage: '审阅材料已发送，待核对该会话',
-        failureMessage: '审阅未完成'
+        failureMessage: '审阅未完成',
+        onTechRetry
       });
       return {
         review: parseReviewResult(delivered.result.result_text),
@@ -828,7 +869,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     ].filter(Boolean).join('\n').slice(0, 6000);
   }
 
-  async function sendPlanRework(job, task, planSession, planTurn, review, round, reviewTurnId = '', userNote = '') {
+  async function sendPlanRework(job, task, planSession, planTurn, review, round, reviewTurnId = '', userNote = '', onTechRetry = null) {
     const context = core.getTaskContext(task.id);
     const noteText = excerpt(userNote, 3000);
     const noteHash = noteText ? ':' + crypto.createHash('sha256').update(noteText).digest('hex').slice(0, 8) : '';
@@ -847,12 +888,13 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
       },
       options: { raw: true, readOnly:true, reworkReason: noteText ? '人工意见修订' : '方案退回' },
       claimMessage: '方案修订材料已发送，待核对该会话',
-      failureMessage: '方案修订未完成'
+      failureMessage: '方案修订未完成',
+      onTechRetry
     });
     return delivered.result;
   }
 
-  async function sendDevRework(job, task, devSession, currentTurn, payload, round) {
+  async function sendDevRework(job, task, devSession, currentTurn, payload, round, onTechRetry = null) {
     const text = payload.type === 'test'
       ? '修复已确认的交付问题：\n\n' + testFailureText(payload.test)
       : '修复已确认的交付问题：\n\n' + findingsText(payload.review);
@@ -865,7 +907,8 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
       },
       options: { reworkReason: payload.type === 'test' ? '自动测试退回' : '审阅退回' },
       claimMessage: '修复材料已发送，待核对该会话',
-      failureMessage: '自动修复未完成'
+      failureMessage: '自动修复未完成',
+      onTechRetry
     });
     return delivered.result;
   }
@@ -1073,8 +1116,14 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
       let lastReviewTurn = null;
       let state = 'blocked';
       let note = '';
+      let failureCategory = '';
+      let techRetries = 0;
       let skillFallback = false;
       const history = [];
+      const recordTechRetry = ({ attempt: retryAttempt, maxRetries, error }) => {
+        techRetries++;
+        history.push({ round: round + 1, stage: 'tech_retry', attempt: retryAttempt, max_retries: maxRetries, error });
+      };
       const checkBasis = () => {
         const current = checkJob(id, job, {chain:true});
         if ((core.getTaskContext(id)?.version || 0) !== contextVersion
@@ -1085,7 +1134,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
         if (revise) {
           const current = checkBasis();
           setJobLive(id, job, 'planning', userNote ? '正在按你的意见修订新版方案' : '正在把已确认口径和必改项写入新版方案');
-          planTurn = await sendPlanRework(job, current, picked.session, planTurn, lastReview || {}, 0, previous?.review_turn_id || previous?.id || 'manual', userNote);
+          planTurn = await sendPlanRework(job, current, picked.session, planTurn, lastReview || {}, 0, previous?.review_turn_id || previous?.id || 'manual', userNote, recordTechRetry);
           // 用户明确请求的修订不占用后续自动打回次数。
         }
         while (true) {
@@ -1100,7 +1149,8 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
           const sent = await sendReview(job, current, picked.session, reviewer, {
             key: 'autopilot-plan-review:' + planTurn.id + ':a' + attempt
               + ':r' + round + ':' + reviewer.slotRole,
-            preview
+            preview,
+            onTechRetry: recordTechRetry
           });
           checkBasis();
           lastReview = routeReview(sent.review, context?.structured?.plan_rules || []);
@@ -1115,11 +1165,13 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
           });
           if (lastReview.parse_failed) {
             state = 'parse_failed';
+            failureCategory = 'human';
             note = '方案审阅回执无法解析，请人工核对原文';
             break;
           }
           if (lastReview.need_decision.length) {
             state = 'needs_decision';
+            failureCategory = 'human';
             note = '方案审阅有业务取舍待拍板';
             break;
           }
@@ -1127,11 +1179,12 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
             if (round < maxRounds) {
               setJobLive(id, job, 'planning', '方案修订中 · 第 ' + (round + 1) + '/' + maxRounds + ' 轮');
               planTurn = await sendPlanRework(job, current, picked.session, planTurn,
-                lastReview, round, lastReviewTurn?.id);
+                lastReview, round, lastReviewTurn?.id, '', recordTechRetry);
               round++;
               continue;
             }
             state = 'changes_requested';
+            failureCategory = 'verifiable';
             note = maxRounds ? '方案仍有必改项，已达自动互搏上限' : '方案仍有必改项，自动打回已关闭';
             break;
           }
@@ -1147,6 +1200,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
       } catch (err) {
         state = 'blocked';
         note = message(err);
+        failureCategory = err?.failureCategory || classifyAutopilotFailure(err);
         if (/Variant unavailable/i.test(note)) {
           note = (reviewer === strong ? '强模型复核' : '方案审阅')
             + '不支持当前推理档位，请改用默认档位后重新送审。' + note;
@@ -1154,7 +1208,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
       }
       if (!closed && !job.controller.signal.aborted) {
         const details = {
-          state, message: note,
+          state, message: note, failure_category: failureCategory, tech_retries: techRetries,
           plan_turn_id: planTurn.id, plan_session_id: picked.session.id,
           review_turn_id: lastReviewTurn?.id || null,
           review_session_id: reviewer.session?.id || null,
@@ -1352,16 +1406,22 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
       const history = [];
       let currentDevTurn = turn;
       let round = 0;
+      let techRetries = 0;
       const initialContext = core.getTaskContext(id);
       let info = {
         state: 'blocked', context_version: initialContext?.version || 0,
         dev_session_id: session.id, diff_id: null, test_id: null, test_command: '',
         review: null, review_id: null, review_turn_id: null,
-        rounds: 0, max_rounds: maxRounds, history,
+        rounds: 0, max_rounds: maxRounds, tech_retries: 0, failure_category: '', history,
         dev_skill: initialContext?.structured?.skill || '',
         dev_skill_fallback: !!initialContext?.structured?.skill_fallback,
         heterogeneous_warning: '', skill_fallback: !!initialContext?.structured?.skill_fallback,
         attribution_confirmed: false
+      };
+      const recordTechRetry = ({ attempt: retryAttempt, maxRetries, error }) => {
+        techRetries++;
+        info.tech_retries = techRetries;
+        history.push({ round: round + 1, stage: 'tech_retry', attempt: retryAttempt, max_retries: maxRetries, error });
       };
       const ensureContext = () => {
         if ((core.getTaskContext(id)?.version || 0) !== info.context_version) {
@@ -1430,11 +1490,12 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
                 ensureContext();
                 setJobLive(id, job, 'developing', '测试失败，自动打回开发 · 第 ' + (round + 1) + '/' + maxRounds + ' 轮');
                 currentDevTurn = await sendDevRework(job, current, session, currentDevTurn,
-                  { type: 'test', test }, round);
+                  { type: 'test', test }, round, recordTechRetry);
                 round++;
                 continue;
               }
               info.state = 'test_failed';
+              info.failure_category = 'verifiable';
               info.message = test.check_note || (confirmedDiffId ? '项目测试未通过，请核对测试结果' : '项目测试未通过，已达自动互搏上限');
               break;
             }
@@ -1452,7 +1513,8 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
           const preview = implementationReviewMaterial(current, currentDevTurn, reviewer, diff);
           const sent = await sendReview(job, current, session, reviewer, {
             key: 'autopilot-impl-review:' + currentDevTurn.id + reviewAttempt + ':r' + round + ':' + reviewer.slotRole,
-            preview
+            preview,
+            onTechRetry: recordTechRetry
           });
           current = checkJob(id, job, { chain: true });
           ensureContext();
@@ -1473,6 +1535,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
           });
           if (sent.review.parse_failed) {
             info.state = 'changes_requested';
+            info.failure_category = 'human';
             info.message = '实现审阅回执无法解析，请人工核对原文';
             break;
           }
@@ -1480,6 +1543,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
             createReviewDecisions(id, sent.review.need_decision,
               { stage: 'impl_review', dev_turn_id: currentDevTurn.id }, session.id);
             info.state = 'changes_requested';
+            info.failure_category = 'human';
             info.message = '实现审阅有业务取舍待拍板';
             break;
           }
@@ -1489,11 +1553,12 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
               ensureContext();
               setJobLive(id, job, 'developing', '实现审阅打回开发 · 第 ' + (round + 1) + '/' + maxRounds + ' 轮');
               currentDevTurn = await sendDevRework(job, current, session, currentDevTurn,
-                { type: 'review', review: sent.review }, round);
+                { type: 'review', review: sent.review }, round, recordTechRetry);
               round++;
               continue;
             }
             info.state = 'changes_requested';
+            info.failure_category = 'verifiable';
             info.message = maxRounds
               ? '实现审阅仍有必改项，已达自动互搏上限'
               : '实现审阅仍有必改项，自动打回已关闭';
@@ -1536,9 +1601,11 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
         }
       } catch (err) {
         info.message = message(err);
+        info.failure_category = err?.failureCategory || classifyAutopilotFailure(err);
         if (info.block_reason || info.state !== 'test_failed') info.state = 'blocked';
       }
       info.rounds = round;
+      info.tech_retries = techRetries;
       if (!closed && !job.controller.signal.aborted && core.getTask(id)) {
         try {
           info.screenshot_ids = collectDeliveryScreenshots(id, currentDevTurn, session.working_directory);

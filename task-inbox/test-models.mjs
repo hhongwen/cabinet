@@ -65,7 +65,8 @@ console.log('\n=== 4. 角色默认回退优先级 ===');
 
   eq('默认空配置', core.loadSettings().role_defaults.plan,
     { agent: '', model: '', effort: '', skill: '' });
-  eq('默认自动互搏轮数', core.loadSettings().auto_rework_rounds, 3);
+  eq('默认自动互搏轮数', core.loadSettings().auto_rework_rounds, 2);
+  eq('默认技术重试上限', core.loadSettings().auto_tech_retries, 2);
   core.saveSettings({ role_defaults: {
     plan: { agent: 'opencode', model: 'auto/plan' },
     dev: { agent: 'codex', model: 'gpt-6.2-sol' },
@@ -102,7 +103,15 @@ console.log('\n=== 4. 角色默认回退优先级 ===');
   let badRounds = '';
   try { core.saveSettings({ auto_rework_rounds: 6 }); } catch (e) { badRounds = e.message; }
   ok('非法轮数被拒', /0\.\.5/.test(badRounds), badRounds);
-  core.saveSettings({ auto_rework_rounds: 3 });
+  core.saveSettings({ auto_rework_rounds: 2 });
+  core.saveSettings({ auto_tech_retries: 0 });
+  eq('技术重试可关闭', core.loadSettings().auto_tech_retries, 0);
+  core.saveSettings({ auto_tech_retries: 3 });
+  eq('技术重试可设 3 次', core.loadSettings().auto_tech_retries, 3);
+  let badRetries = '';
+  try { core.saveSettings({ auto_tech_retries: 4 }); } catch (e) { badRetries = e.message; }
+  ok('超限技术重试被拒', /0\.\.3/.test(badRetries), badRetries);
+  core.saveSettings({ auto_tech_retries: 2 });
 
   // 异构 Agent：项目默认不能跨到别的角色 / 别的 Agent 上
   core.saveSettings({ role_defaults: {

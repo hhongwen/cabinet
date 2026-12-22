@@ -252,7 +252,12 @@ function drDeliverySummary(t, sheet){
     else { reviewValue = '要求修改'; reviewTone = 'warn'; }
   }
   const roundText = Number.isInteger(Number(sheet.rounds))
-    ? '自动互搏 ' + Number(sheet.rounds) + '/' + Number(sheet.max_rounds ?? 2) + ' 轮' : '';
+    ? '自动互搏 ' + Number(sheet.rounds) + '/' + Number(sheet.max_rounds ?? 2) + ' 轮'
+      + (Number(sheet.tech_retries) > 0 ? ' · 已自动重试技术异常 ' + Number(sheet.tech_retries) + ' 次' : '')
+    : '';
+  const failureCategoryLabel = {
+    technical: '技术性异常', verifiable: '可验证开发问题', human: '需人工决策'
+  }[sheet.failure_category] || '';
 
   const openDecisions = (drDecisions || []).filter(d =>
     ['pending', 'needs_evidence', 'deferred'].includes(d.status));
@@ -586,7 +591,12 @@ function drFlowDelivery(t){
   const pendingDecision = (drDecisions || []).find(d => d.status === 'pending'
     && (review?.need_decision || []).some(item => item.question === d.question));
   const roundText = Number.isInteger(Number(sheet.rounds))
-    ? '自动互搏 ' + Number(sheet.rounds) + '/' + Number(sheet.max_rounds ?? 2) + ' 轮' : '';
+    ? '自动互搏 ' + Number(sheet.rounds) + '/' + Number(sheet.max_rounds ?? 2) + ' 轮'
+      + (Number(sheet.tech_retries) > 0 ? ' · 已自动重试技术异常 ' + Number(sheet.tech_retries) + ' 次' : '')
+    : '';
+  const failureCategoryLabel = {
+    technical: '技术性异常', verifiable: '可验证开发问题', human: '需人工决策'
+  }[sheet.failure_category] || '';
   const testLabel = testFailed ? '测试未通过' : sheet.test?.exitCode === 0 ? '项目测试通过' : '';
   const test = testLabel ? '<div><h4>' + esc(testLabel) + '</h4>' + (sheet.test_log ? '<details'
     + (testFailed ? ' open' : '') + '><summary>测试日志</summary><pre class="flow-log">'
@@ -602,6 +612,7 @@ function drFlowDelivery(t){
         + drViewButton('处理待决定', 'action', 'decisions', pendingDecision.id, true) + '</div>' : '')
       + '</div>' : '')
     + (roundText ? '<div class="hint">' + esc(roundText) + '</div>' : '')
+    + (sheet.state === 'blocked' && failureCategoryLabel ? '<div class="hint">中断类型：' + esc(failureCategoryLabel) + '</div>' : '')
     + (sheet.heterogeneous_warning ? '<div class="hint">' + esc(sheet.heterogeneous_warning) + '</div>' : '')
     + '</div>'
     : (canResolveFindings && (needDecision || roundText || sheet.heterogeneous_warning)
