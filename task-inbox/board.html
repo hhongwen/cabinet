@@ -242,9 +242,47 @@ input,select,textarea{font:inherit}
 .brand-mark{width:34px;height:34px;flex:0 0 auto;display:block;line-height:0}
 .brand-mark svg{width:100%;height:100%;display:block;border-radius:var(--radius-sm)}
 .brand-mark svg rect{shape-rendering:crispEdges}
-/* 深色沿用同一组语义变量，覆盖常驻页面、抽屉和顶层弹窗。 */
+/* 深色沿用同一组语义变量，覆盖常驻页面、抽屉和顶层弹窗；支持手动切换浅/深/跟随系统。 */
+:root[data-theme="dark"]{
+  color-scheme:dark;
+  --ink:#F0F3F4; --slate-700:#BBC5CA; --text-2:#D2DADF; --text-3:#BBC5CA; --text-4:#A7B5BE;
+  --silver-00:#30393F; --silver-50:#252D32; --silver-200:#45535D;
+  --hair:#48565F; --line:#71828C; --line-strong:#8799A3; --rail-line:#71828C;
+  --accent-text:#FFB099; --accent-text-hi:#FFC0AB; --danger-text:#FFAFA7;
+  --orange-soft:#492E28; --orange-soft-hi:#53352C; --orange-soft-edge:#815548; --orange-soft-edge-hi:#AD7361;
+  --ok-text:#98DEC9; --warn-text:#F9CF91; --busy-text:#F9CF91; --danger-edge:#815548; --danger-edge-hi:#BC7C71;
+  --banner-bad-bg:#492E28; --banner-bad-ink:#FFC0AB; --banner-bad-edge:#815548;
+  --banner-warn-bg:#40351F; --banner-warn-ink:#F9CF91; --banner-warn-edge:#816A3F;
+  --boot-btn-hover:rgba(255,255,255,.14);
+  --draft-ink:#DED2F5; --draft-bg:#3E354B; --draft-edge:#736386;
+  --neutral-ink:#CCD7DD; --neutral-bg:#39464D;
+  --merge-ink:#AFD5F3; --merge-bg:#233B4B; --merge-edge:#567690;
+  --split-ink:#D0C9FA; --split-bg:#38344C; --split-edge:#746B97;
+  --dep-ink:#A5DEDC; --dep-bg:#263E43; --dep-edge:#50767B;
+  --ctl-edge:#657681; --ctl-edge-hi:#94A5AF;
+  --ctl-raise:linear-gradient(180deg,#3A454D,#30383F);
+  --ctl-inset:#252B30; --ctl-inset-shadow:inset 0 1px 3px rgba(0,0,0,.38);
+  --focus:#FFB099; --ctl-focus-ring:0 0 0 3px rgba(255,176,153,.28);
+  --table-bg:#293137; --table-head:#333E45; --table-row-hi:#354047; --table-edge:#657681;
+  --p0:#FFC0AB; --p0-soft:#492E28; --p1:#F9CF91; --p1-soft:#40351F;
+  --p2:#BAD6E4; --p2-soft:#30424C; --p3:#CCD7DD; --p3-soft:#354249;
+  --p4:#C3CBD1; --p4-soft:#394148;
+  --lg-bg:#111A24; --lg-c:#F2F4F7; --lg-line:#B7C0CC;
+  --side-top:#2D363C; --side-mid:#293137; --side-bot:#252D32;
+  --solid-topbar:#2D363C; --solid-filters:#293137; --solid-col:#303A41;
+  --solid-float:#2D353B; --solid-menu:#2D353B; --card-hover-bg:#323D44;
+  --num-edge:#657681; --num-todo-bg:#492E28; --num-todo-edge:#815548;
+  --num-doing-bg:#40351F; --num-doing-edge:#816A3F; --num-done-bg:#253E37; --num-done-edge:#537B6E;
+  --main-top:#2C353C; --main-mid:#252D32; --main-bot:#20272C;
+  --main-glow-a:#39464E; --main-glow-b:#303D45; --grid-line:#7E96A31A;
+  --sect-h-a:#353F46; --sect-h-b:#313B42;
+  --glass-strong-a:#37434A; --glass-hair:rgba(153,171,182,.28);
+  --raise-hi:inset 0 1px 0 rgba(255,255,255,.13);
+  --shadow-1:0 1px 2px rgba(0,0,0,.26); --shadow-2:0 12px 32px rgba(0,0,0,.30);
+}
+:root[data-theme="dark"] .sidebar::before{display:none}
 @media (prefers-color-scheme:dark){
-  :root{
+  :root:not([data-theme="light"]){
     color-scheme:dark;
     --ink:#F0F3F4; --slate-700:#BBC5CA; --text-2:#D2DADF; --text-3:#BBC5CA; --text-4:#A7B5BE;
     --silver-00:#30393F; --silver-50:#252D32; --silver-200:#45535D;
@@ -281,7 +319,7 @@ input,select,textarea{font:inherit}
     --raise-hi:inset 0 1px 0 rgba(255,255,255,.13);
     --shadow-1:0 1px 2px rgba(0,0,0,.26); --shadow-2:0 12px 32px rgba(0,0,0,.30);
   }
-  .sidebar::before{display:none}
+  :root:not([data-theme="light"]) .sidebar::before{display:none}
 }
 .lg-bg{fill:var(--lg-bg)}
 .lg-c rect{fill:var(--lg-c)}
@@ -903,8 +941,8 @@ select.sel-fallback{max-width:100%;min-height:36px;color:var(--ink);background:v
 /* 36px 是「表单字段」那一档（.sel--field 也是 36px）。
    同一个表单里下拉 36、输入框 32 会被看成"两个控件类型"，不是同一行。 */
 .agent-dir-row{display:flex;gap:6px;align-items:center}
-.agent-dir-row input{flex:1}
-.agent-form .agent-ext-id,.agent-dir-row input{min-width:0;font:12px var(--font-mono);padding:0 10px;height:36px}
+.agent-form .agent-ext-id{min-width:0;font:12px var(--font-mono);padding:0 10px;height:36px}
+.agent-dir-row input{flex:1;min-width:0;font:12px var(--font-mono);padding:0 10px;height:36px}
 .agent-dir-row .mini-btn{flex:0 0 auto;height:36px;padding:0 12px;font-size:11.5px}
 /* 被合并的卡：头部一行灰字，说清"为什么改不动"。只读闸门在后端，
    这行只是让人别白点 —— 灰字而不是报错色，它不是错误。 */
@@ -1735,7 +1773,7 @@ body.col-resizing .drawer{transition:none}
 .cfg-label{display:none}
 .cfg-role-more,.cfg-stats-fold{margin-top:12px}
 .cfg-role-more > summary,.cfg-stats-fold > summary{margin-bottom:8px}
-@media (width < 640px){
+@media (max-width:639px){
   .role-default-head{display:none}
   .role-default-row{
     grid-template-columns:96px minmax(0,1fr) minmax(0,1.6fr);align-items:end;margin-bottom:8px;
@@ -2312,6 +2350,14 @@ body.solo #collapseBtn{display:none}
 .stats-tbl tr > *{padding:6px 8px;text-align:left;border-bottom:1px solid var(--hair);white-space:nowrap}
 .stats-tbl th{background:var(--table-head);color:var(--text-2);font-weight:650}
 .stats-tbl td small{color:var(--text-3)}
+.flt-search{
+  width:150px;min-width:110px;height:28px;padding:0 9px;
+  border:1px solid var(--ctl-edge);border-radius:var(--radius-sm);
+  background:var(--ctl-inset);color:var(--text-1);font-size:12px;
+  box-shadow:var(--ctl-inset-shadow);
+}
+.flt-search:focus{outline:none;border-color:var(--focus);box-shadow:var(--ctl-inset-shadow),var(--ctl-focus-ring)}
+.flt-search.on{border-color:var(--orange-soft-edge)}
 </style>
 </head>
 <body>
@@ -2473,6 +2519,7 @@ body.solo #collapseBtn{display:none}
             <span class="filters-ico" aria-hidden="true">
               <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4"/></svg>
             </span>
+            <input type="search" id="fltSearch" class="flt-search" placeholder="搜索任务…" aria-label="搜索任务">
             <select id="project" class="sel-native"><option value="">全部项目</option></select>
             <select id="priority" class="sel-native">
               <option value="">全部优先级</option>
@@ -2566,12 +2613,20 @@ body.solo #collapseBtn{display:none}
           <select id="c-rework-rounds" class="sel-native" data-sel="field">
             <option value="0">0 · 关闭自动打回</option>
             <option value="1">1 轮</option>
-            <option value="2">2 轮</option>
-            <option value="3">3 轮（默认）</option>
+            <option value="2">2 轮（默认）</option>
+            <option value="3">3 轮</option>
             <option value="4">4 轮</option>
             <option value="5">5 轮</option>
           </select>
-          <div class="hint">方案审阅与开发/实现审阅的明确必改项会自动往返修复（默认最多 3 轮），仅达上限或需业务拍板时才打断人；0 = 每次都由人手动确认。</div>
+          <div class="hint">方案审阅与开发/实现审阅的明确必改项会自动往返修复（默认最多 2 轮），仅达上限或需业务拍板时才打断人；0 = 每次都由人手动确认。</div>
+        </div>
+        <div class="field">
+          <label for="c-theme">外观主题</label>
+          <select id="c-theme" class="sel-native" data-sel="field">
+            <option value="system">跟随系统（默认）</option>
+            <option value="light">浅色</option>
+            <option value="dark">深色</option>
+          </select>
         </div>
 
         <div class="cfg-card">
@@ -4528,11 +4583,11 @@ function syncFilterUI(){
   refreshGo();
   // 选中的筛选项高亮，未选中的低调。项目那格看 navProject ——
   // 项目筛选只有一个来源，filters.project 那一路已经删掉了
-  [['#project', navProject], ['#priority', filters.priority], ['#category', filters.category]]
+  [['#project', navProject], ['#priority', filters.priority], ['#category', filters.category], ['#fltSearch', filters.q]]
     .forEach(([sel, val]) => { const el = $(sel); if (el) el.classList.toggle('on', !!val); });
   selSync();
   const reset = $('#fltReset');
-  if (reset) reset.hidden = !(navProject || filters.priority || filters.category);
+  if (reset) reset.hidden = !(navProject || filters.priority || filters.category || filters.q);
   const crumb = $('#crumbView');
   // 面包屑跟着视图走：它回答「我现在在哪一层」，不是装饰
   const VIEW_CRUMB = { home:'工作台', clarify:'待澄清', archived:'归档' };
@@ -4614,6 +4669,13 @@ function matches(t){
   if (navView === 'board' && navFilter !== 'all' && t.status !== navFilter) return false;
   if (filters.priority && t.priority !== filters.priority) return false;
   if (filters.category && t.category !== filters.category) return false;
+  if (filters.q) {
+    const q = String(filters.q).trim().toLowerCase();
+    if (q) {
+      const hay = [t.id, t.title, t.project, t.assignee, t.brief, t.payload?.text].filter(Boolean).join('\n').toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+  }
   return true;
 }
 
@@ -6426,6 +6488,8 @@ async function openSettings(){
     $('#c-model').value = cfg.model || '';
     $('#c-classify').checked = cfg.classify !== false;
     $('#c-rework-rounds').value = String(cfg.auto_rework_rounds ?? 2);
+    const themeSel = $('#c-theme');
+    if (themeSel) themeSel.value = readThemePref();
     fillFeishuSettings(cfg.feishu);
   }
   renderRoleDefaults(cfg || {});
@@ -12243,6 +12307,22 @@ $('#c-role-save')?.addEventListener('click', async () => {
   } catch (e) { toast('保存失败：' + e.message); }
 });
 $('#settingsBtn').addEventListener('click', openSettings);
+const LS_THEME = 'ti.theme';
+function readThemePref() {
+  try {
+    const v = localStorage.getItem(LS_THEME);
+    return ['light', 'dark', 'system'].includes(v) ? v : 'system';
+  } catch { return 'system'; }
+}
+function applyTheme(mode) {
+  const next = ['light', 'dark', 'system'].includes(mode) ? mode : 'system';
+  if (next === 'system') delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = next;
+  try { localStorage.setItem(LS_THEME, next); } catch { /* ignore */ }
+}
+applyTheme(readThemePref());
+$('#c-theme')?.addEventListener('change', e => applyTheme(e.target.value));
+
 $('#cfgCancel').addEventListener('click', () => $('#cfg').close());
 
 $('#cfgForm').addEventListener('submit', async e => {
@@ -12287,11 +12367,13 @@ $('#project').addEventListener('change', e => {
 });
 $('#priority').addEventListener('change', e => { filters.priority = e.target.value; syncFilterUI(); render(); });
 $('#category').addEventListener('change', e => { filters.category = e.target.value; syncFilterUI(); render(); });
+$('#fltSearch')?.addEventListener('input', e => { filters.q = e.target.value.trim(); syncFilterUI(); render(); });
 $('#fltReset').addEventListener('click', () => {
-  filters = { project:'', priority:'', category:'' };
+  filters = { project:'', priority:'', category:'', q:'' };
   navProject = '';
   $('#priority').value = '';
   $('#category').value = '';
+  if ($('#fltSearch')) $('#fltSearch').value = '';
   syncFilterUI();
   render();
   renderSidebar();

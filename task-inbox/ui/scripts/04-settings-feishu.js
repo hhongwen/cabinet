@@ -645,6 +645,8 @@ async function openSettings(){
     $('#c-model').value = cfg.model || '';
     $('#c-classify').checked = cfg.classify !== false;
     $('#c-rework-rounds').value = String(cfg.auto_rework_rounds ?? 2);
+    const themeSel = $('#c-theme');
+    if (themeSel) themeSel.value = readThemePref();
     fillFeishuSettings(cfg.feishu);
   }
   renderRoleDefaults(cfg || {});

@@ -6,6 +6,13 @@ function matches(t){
   if (navView === 'board' && navFilter !== 'all' && t.status !== navFilter) return false;
   if (filters.priority && t.priority !== filters.priority) return false;
   if (filters.category && t.category !== filters.category) return false;
+  if (filters.q) {
+    const q = String(filters.q).trim().toLowerCase();
+    if (q) {
+      const hay = [t.id, t.title, t.project, t.assignee, t.brief, t.payload?.text].filter(Boolean).join('\n').toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+  }
   return true;
 }
 

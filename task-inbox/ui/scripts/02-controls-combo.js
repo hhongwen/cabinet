@@ -591,11 +591,11 @@ function syncFilterUI(){
   refreshGo();
   // 选中的筛选项高亮，未选中的低调。项目那格看 navProject ——
   // 项目筛选只有一个来源，filters.project 那一路已经删掉了
-  [['#project', navProject], ['#priority', filters.priority], ['#category', filters.category]]
+  [['#project', navProject], ['#priority', filters.priority], ['#category', filters.category], ['#fltSearch', filters.q]]
     .forEach(([sel, val]) => { const el = $(sel); if (el) el.classList.toggle('on', !!val); });
   selSync();
   const reset = $('#fltReset');
-  if (reset) reset.hidden = !(navProject || filters.priority || filters.category);
+  if (reset) reset.hidden = !(navProject || filters.priority || filters.category || filters.q);
   const crumb = $('#crumbView');
   // 面包屑跟着视图走：它回答「我现在在哪一层」，不是装饰
   const VIEW_CRUMB = { home:'工作台', clarify:'待澄清', archived:'归档' };

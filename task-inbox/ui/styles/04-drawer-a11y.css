@@ -210,7 +210,7 @@ body.col-resizing .drawer{transition:none}
 .cfg-label{display:none}
 .cfg-role-more,.cfg-stats-fold{margin-top:12px}
 .cfg-role-more > summary,.cfg-stats-fold > summary{margin-bottom:8px}
-@media (width < 640px){
+@media (max-width:639px){
   .role-default-head{display:none}
   .role-default-row{
     grid-template-columns:96px minmax(0,1fr) minmax(0,1.6fr);align-items:end;margin-bottom:8px;
@@ -787,3 +787,11 @@ body.solo #collapseBtn{display:none}
 .stats-tbl tr > *{padding:6px 8px;text-align:left;border-bottom:1px solid var(--hair);white-space:nowrap}
 .stats-tbl th{background:var(--table-head);color:var(--text-2);font-weight:650}
 .stats-tbl td small{color:var(--text-3)}
+.flt-search{
+  width:150px;min-width:110px;height:28px;padding:0 9px;
+  border:1px solid var(--ctl-edge);border-radius:var(--radius-sm);
+  background:var(--ctl-inset);color:var(--text-1);font-size:12px;
+  box-shadow:var(--ctl-inset-shadow);
+}
+.flt-search:focus{outline:none;border-color:var(--focus);box-shadow:var(--ctl-inset-shadow),var(--ctl-focus-ring)}
+.flt-search.on{border-color:var(--orange-soft-edge)}

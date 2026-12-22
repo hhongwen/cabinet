@@ -1102,6 +1102,22 @@ $('#c-role-save')?.addEventListener('click', async () => {
   } catch (e) { toast('保存失败：' + e.message); }
 });
 $('#settingsBtn').addEventListener('click', openSettings);
+const LS_THEME = 'ti.theme';
+function readThemePref() {
+  try {
+    const v = localStorage.getItem(LS_THEME);
+    return ['light', 'dark', 'system'].includes(v) ? v : 'system';
+  } catch { return 'system'; }
+}
+function applyTheme(mode) {
+  const next = ['light', 'dark', 'system'].includes(mode) ? mode : 'system';
+  if (next === 'system') delete document.documentElement.dataset.theme;
+  else document.documentElement.dataset.theme = next;
+  try { localStorage.setItem(LS_THEME, next); } catch { /* ignore */ }
+}
+applyTheme(readThemePref());
+$('#c-theme')?.addEventListener('change', e => applyTheme(e.target.value));
+
 $('#cfgCancel').addEventListener('click', () => $('#cfg').close());
 
 $('#cfgForm').addEventListener('submit', async e => {
@@ -1146,11 +1162,13 @@ $('#project').addEventListener('change', e => {
 });
 $('#priority').addEventListener('change', e => { filters.priority = e.target.value; syncFilterUI(); render(); });
 $('#category').addEventListener('change', e => { filters.category = e.target.value; syncFilterUI(); render(); });
+$('#fltSearch')?.addEventListener('input', e => { filters.q = e.target.value.trim(); syncFilterUI(); render(); });
 $('#fltReset').addEventListener('click', () => {
-  filters = { project:'', priority:'', category:'' };
+  filters = { project:'', priority:'', category:'', q:'' };
   navProject = '';
   $('#priority').value = '';
   $('#category').value = '';
+  if ($('#fltSearch')) $('#fltSearch').value = '';
   syncFilterUI();
   render();
   renderSidebar();

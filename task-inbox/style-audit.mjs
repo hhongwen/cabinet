@@ -441,7 +441,7 @@ const INPUT_POOL = ['.dock textarea', '.dr-foot textarea', '.dr-fields select', 
   // 它同样是变量声明层，不该算写死颜色。只在主块之后截一段就会把它判成违规。
   // 注意用 rules 而不是 topRules：深色模式那条 :root 嵌在 @media 里，
   // topRules 会按「不带 @ 的顶层规则」把它过滤掉。
-  const rootRules = rules.filter((r) => r.sel.trim() === ':root');
+  const rootRules = rules.filter((r) => /^:root(?:\[data-theme=|:not\()/.test(r.sel.trim()) || r.sel.trim() === ':root');
   const rootSpans = rootRules.map((r) => [r.start, r.start + r.body.length]);
   const inRoot = (i) => rootSpans.some(([a, b]) => i >= a && i <= b);
   // 注释里提到的历史色值（"原来 #cbd2d4 上只有 2.4:1"）不是样式，

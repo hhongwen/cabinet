@@ -177,3 +177,43 @@ test('归档视图取回任务', async ({ page, request }) => {
   const list = await allTasks(request);
   expect(list.find((x) => x.id === task.id).archived_at).toBeNull();
 });
+
+test('看板与表格全局关键词搜索及清空', async ({ page, request }) => {
+  const project = await newProject(request, title('p-search'));
+  const t1 = await addTask(request, project, { title: title('返利汇总报表') });
+  const t2 = await addTask(request, project, { title: title('权限审计告警') });
+
+  await page.goto('/#board');
+  const search = page.locator('#fltSearch');
+  await search.fill('返利汇总');
+  await expect(page.locator(`.card[data-id="${t1.id}"]`)).toBeVisible();
+  await expect(page.locator(`.card[data-id="${t2.id}"]`)).toHaveCount(0);
+  await expect(page.locator('#fltReset')).toBeVisible();
+
+  await page.locator('[data-view="table"]').click();
+  await expect(page.locator('#board')).toContainText('返利汇总报表');
+  await expect(page.locator('#board')).not.toContainText('权限审计告警');
+
+  await page.locator('#fltReset').click();
+  await expect(search).toHaveValue('');
+  await expect(page.locator('#board')).toContainText('权限审计告警');
+});
+
+test('设置弹窗手动切换浅/深/跟随系统主题并持久化', async ({ page }) => {
+  await page.goto('/#board');
+  await page.locator('#settingsBtn').click();
+  await expect(page.locator('#cfg')).toBeVisible();
+
+  await page.locator('#c-theme').selectOption('dark');
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+
+  await page.reload();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+
+  await page.locator('#settingsBtn').click();
+  await page.locator('#c-theme').selectOption('light');
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+
+  await page.locator('#c-theme').selectOption('system');
+  await expect(page.locator('html')).not.toHaveAttribute('data-theme', /.+/);
+});

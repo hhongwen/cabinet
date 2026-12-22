@@ -168,6 +168,7 @@
             <span class="filters-ico" aria-hidden="true">
               <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4"/></svg>
             </span>
+            <input type="search" id="fltSearch" class="flt-search" placeholder="搜索任务…" aria-label="搜索任务">
             <select id="project" class="sel-native"><option value="">全部项目</option></select>
             <select id="priority" class="sel-native">
               <option value="">全部优先级</option>
@@ -261,12 +262,20 @@
           <select id="c-rework-rounds" class="sel-native" data-sel="field">
             <option value="0">0 · 关闭自动打回</option>
             <option value="1">1 轮</option>
-            <option value="2">2 轮</option>
-            <option value="3">3 轮（默认）</option>
+            <option value="2">2 轮（默认）</option>
+            <option value="3">3 轮</option>
             <option value="4">4 轮</option>
             <option value="5">5 轮</option>
           </select>
-          <div class="hint">方案审阅与开发/实现审阅的明确必改项会自动往返修复（默认最多 3 轮），仅达上限或需业务拍板时才打断人；0 = 每次都由人手动确认。</div>
+          <div class="hint">方案审阅与开发/实现审阅的明确必改项会自动往返修复（默认最多 2 轮），仅达上限或需业务拍板时才打断人；0 = 每次都由人手动确认。</div>
+        </div>
+        <div class="field">
+          <label for="c-theme">外观主题</label>
+          <select id="c-theme" class="sel-native" data-sel="field">
+            <option value="system">跟随系统（默认）</option>
+            <option value="light">浅色</option>
+            <option value="dark">深色</option>
+          </select>
         </div>
 
         <div class="cfg-card">
