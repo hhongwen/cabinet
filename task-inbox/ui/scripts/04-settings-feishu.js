@@ -653,6 +653,41 @@ async function openSettings(){
   $('#cfgSave').disabled = !settingsLoaded;
   dialogError($('#cfgForm'), loadError);
   showCfgTab(cfgTabs[0]);
+  const statsFold = $('#cfgModelStatsFold');
+  if (statsFold) {
+    statsFold.open = false;
+    $('#cfgModelStats').textContent = '展开后加载各模型耗时、返工率与审阅发现率…';
+  }
   dialog.showModal();
 }
+
+$('#cfgModelStatsFold')?.addEventListener('toggle', async (e) => {
+  if (!e.target.open) return;
+  const host = $('#cfgModelStats');
+  if (!host) return;
+  host.textContent = '正在加载统计…';
+  try {
+    const r = await api('GET', '/api/stats/models?days=30');
+    const rows = r.by_model || [];
+    if (!rows.length) {
+      host.textContent = '近 30 天暂无模型执行或审阅记录。';
+      return;
+    }
+    const fmtPct = v => v == null ? '—' : Math.round(v * 100) + '%';
+    const fmtMs = v => v == null ? '—' : (v < 1000 ? v + 'ms' : v < 60000 ? (v / 1000).toFixed(1) + 's' : (v / 60000).toFixed(1) + 'm');
+    const fmtTok = v => v == null ? '—' : Number(v).toLocaleString('zh-CN');
+    host.innerHTML = '<div class="stats-wrap"><table class="stats-tbl"><thead><tr>'
+      + '<th>模型 · 槽位</th><th>轮次/成功</th><th>均耗时</th><th>返工率</th><th>发现率</th><th>Token / 费用</th>'
+      + '</tr></thead><tbody>'
+      + rows.map(row => '<tr><td>' + esc(row.model) + ' <small>(' + esc(row.slot) + ')</small></td>'
+        + '<td>' + esc(row.turn_count) + ' / ' + fmtPct(row.success_rate) + '</td>'
+        + '<td>' + fmtMs(row.avg_duration_ms) + '</td>'
+        + '<td>' + fmtPct(row.rework_rate) + '</td>'
+        + '<td>' + (row.review_count ? fmtPct(row.finding_rate) + ' (' + row.review_with_findings + '/' + row.review_count + ')' : '—') + '</td>'
+        + '<td>' + fmtTok(row.total_tokens) + (row.cost != null ? ' · ' + esc(row.cost) : '') + '</td></tr>').join('')
+      + '</tbody></table></div>';
+  } catch (err) {
+    host.textContent = '加载模型统计失败：' + (err?.message || err);
+  }
+});
 

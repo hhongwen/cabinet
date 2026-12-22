@@ -208,8 +208,8 @@ body.col-resizing .drawer{transition:none}
 .role-default-row input[data-role-skill]{padding:0 8px}
 .role-default-row .sel-btn{width:100%}
 .cfg-label{display:none}
-.cfg-role-more{margin-top:12px}
-.cfg-role-more > summary{margin-bottom:8px}
+.cfg-role-more,.cfg-stats-fold{margin-top:12px}
+.cfg-role-more > summary,.cfg-stats-fold > summary{margin-bottom:8px}
 @media (width < 640px){
   .role-default-head{display:none}
   .role-default-row{
@@ -782,3 +782,8 @@ body.solo #collapseBtn{display:none}
   border-radius:var(--radius-md);background:var(--silver-00)}
 .dr-recent h4{margin:0;font-size:12px;font-weight:700;color:var(--text-2)}
 .dr-manage{padding-top:10px;border-top:1px solid var(--hair)}
+.stats-wrap{overflow-x:auto;margin-top:6px}
+.stats-tbl{width:100%;border-collapse:collapse;font-size:11.5px;background:var(--table-bg);border:1px solid var(--hair);border-radius:var(--radius-sm)}
+.stats-tbl tr > *{padding:6px 8px;text-align:left;border-bottom:1px solid var(--hair);white-space:nowrap}
+.stats-tbl th{background:var(--table-head);color:var(--text-2);font-weight:650}
+.stats-tbl td small{color:var(--text-3)}

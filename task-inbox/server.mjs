@@ -33,6 +33,7 @@ const {
 const { sourceVersionHash } = await loadLocal('readonly-workspace.mjs');
 const { createTurnSummarizer } = await loadLocal('summary.mjs');
 const { listModels } = await loadLocal('models.mjs');
+const { modelStats, recommendCollaborationScale } = await loadLocal('model-stats.mjs');
 const { runProjectTest } = await loadLocal('project-tests.mjs');
 const { gitWorkspaceSummary } = await loadLocal('workspace-version.mjs');
 const { createAutopilot } = await loadLocal('autopilot.mjs');
@@ -1122,6 +1123,13 @@ export function createHandler(core, opts = {}) {
       if (p === '/api/models' && req.method === 'GET') {
         return json(res, 200, await listModels({
           refresh: url.searchParams.get('refresh') === '1'
+        }));
+      }
+      // CAB-EXP-009：跨任务模型效能与成本统计（耗时、返工率、审阅发现率、Token/费用）
+      if (p === '/api/stats/models' && req.method === 'GET') {
+        return json(res, 200, modelStats(core.conn(), {
+          days: url.searchParams.get('days') || 30,
+          projectId: url.searchParams.get('project_id') || ''
         }));
       }
 
