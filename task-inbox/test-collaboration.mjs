@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 // test-collaboration.mjs —— 1B-2 协议、角色材料与协作动态
 import fs from 'node:fs';
 import os from 'node:os';
@@ -328,6 +329,20 @@ import {parseVerificationOutput} from './verification.mjs';
   const afterFiltered = planInputs({ verification: loadedV, rules: confirmed.context.structured.plan_rules });
   eq('确认单条查证决策后自动过滤原查证题', afterFiltered.verification.findings.questions.length, 0);
   core2.close(); fs.rmSync(tmp2, { recursive: true, force: true });
+}
+
+{
+  const {reviewDiffExcerpt} = await import('./diff-material.mjs');
+  const patch = (name, text) => 'diff --git a/' + name + ' b/' + name + '\n--- a/' + name
+    + '\n+++ b/' + name + '\n@@ -1 +1 @@\n-old\n+' + text + '\n';
+  const full = patch('first.js', 'DB_PASSWORD=secret-value\n+' + 'x'.repeat(30000))
+    + patch('last.js', 'tail');
+  const preview = reviewDiffExcerpt(full);
+  assert.ok(preview.length <= 24000);
+  assert.match(preview, /last\.js.*\+1/);
+  assert.doesNotMatch(preview, /secret-value/);
+  assert.equal(reviewDiffExcerpt('small'), 'small');
+  assert.match(reviewDiffExcerpt(Array.from({length:400},(_,i)=>patch('src/'+i+'.js','x')).join('')), /另有 .* 个文件未列出/);
 }
 
 console.log('\n结果: ' + pass + ' 通过, ' + fail + ' 失败');

@@ -1,3 +1,4 @@
+import { diffFiles } from './diff-material.mjs';
 import { deliveryRecovery, timeBudgetExceeded } from './delivery-recovery.mjs';
 import { routeReview } from './plan-rules.mjs';
 import { planInputs } from './plan-material.mjs';
@@ -201,39 +202,6 @@ function acceptanceItems(body) {
     if (items.length === 30) break;
   }
   return items.length ? items : ['交付符合当前需求共识'];
-}
-
-function gitPath(label) {
-  let value = label.replace(/\t$/, '');
-  if (value.startsWith('"') && value.endsWith('"')) {
-    const escapes = { a: 7, b: 8, t: 9, n: 10, v: 11, f: 12, r: 13, '"': 34, '\\': 92 };
-    value = value.slice(1, -1).replace(/\\([0-7]{3}|[abtnvfr"\\])/g, (_, code) =>
-      String.fromCharCode(escapes[code] ?? Number.parseInt(code, 8)));
-    value = Buffer.from(value, 'latin1').toString('utf8');
-  }
-  return value.replace(/^[ab]\//, '');
-}
-
-function diffFiles(body) {
-  const files = new Map();
-  for (const section of body.split(/(?=^diff --git |^### (?:工作区|暂存区)内容$)/m)) {
-    if (!section.startsWith('diff --git ')) continue;
-    const firstHunk = section.search(/^@@/m);
-    const header = firstHunk === -1 ? section : section.slice(0, firstHunk);
-    const target = header.match(/^\+\+\+ ([^\n]+)/m)?.[1];
-    const source = header.match(/^--- ([^\n]+)/m)?.[1];
-    const firstLine = header.split('\n')[0];
-    const label = (target && target !== '/dev/null' ? target : source)
-      || firstLine.match(/ ("b\/.*")$/)?.[1] || firstLine.split(' b/').at(-1);
-    const file = gitPath(label);
-    const lines = firstHunk === -1 ? [] : section.slice(firstHunk).split('\n');
-    const entry = files.get(file) || { file, additions: 0, deletions: 0, diff: '' };
-    entry.additions += lines.filter(line => line.startsWith('+')).length;
-    entry.deletions += lines.filter(line => line.startsWith('-')).length;
-    entry.diff += section;
-    files.set(file, entry);
-  }
-  return [...files.values()];
 }
 
 export function createAutopilot({ core, runner, verifyQueue, currentVerification, reviewMaterial }) {

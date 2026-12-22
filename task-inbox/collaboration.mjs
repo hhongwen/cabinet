@@ -326,6 +326,9 @@ export function buildMaterialPreview(input = {}) {
   if (input.workspaceSummary) {
     lines.push('\n## 工作区累计变更（相对 HEAD）', String(input.workspaceSummary).trim());
   }
+  if (artifacts.some(a => a.kind === 'diff')) {
+    lines.push('完整差异保存在 Cabinet 的本地证据中。不得在业务仓库生成 full.diff 等审阅材料，也不要要求开发者这样做。仅在授权的只读范围内核对源码，证据不足时注明未核实。');
+  }
   if (artifacts.length) {
     lines.push('\n## 证据');
     for (const a of artifacts) {

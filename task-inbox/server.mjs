@@ -7,6 +7,7 @@
 //
 // 端口被占时不报错，直接退出（说明已经有一个在跑了）。
 
+import { reviewDiffExcerpt } from './diff-material.mjs';
 import http from 'node:http';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -622,8 +623,9 @@ function materialForTask(core, task, role, sourceTurnId = null, diffId = null) {
         if (a.kind !== 'diff' && a.kind !== 'log') return a;
         try {
           const text = fs.readFileSync(core.artifactPath(a.id), 'utf8');
+          if (a.kind === 'diff') return { ...a, excerpt: reviewDiffExcerpt(text) };
           const excerpt = text.length > 24000
-            ? text.slice(0, 24000) + '\n[Diff 超长已截断，完整内容请直接读取工作区文件]'
+            ? text.slice(0, 24000) + '\n[日志过长，已截断]'
             : text;
           return { ...a, excerpt };
         } catch { return a; }
