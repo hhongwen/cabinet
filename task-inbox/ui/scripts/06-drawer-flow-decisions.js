@@ -54,14 +54,31 @@ function drStageBar(t){
 function drFlowQuestions(t){
   const questions = new Map();
   for (const gap of t.dev_gaps || []) {
-    questions.set(gap, t.gap_options?.find(q => q.gap === gap)?.options || []);
+    const entry = t.gap_options?.find(q => q.gap === gap);
+    questions.set(gap, {
+      question: gap,
+      options: entry?.options || [],
+      recommended: entry?.recommended || '',
+      reason: entry?.reason || '',
+      impact: ''
+    });
   }
   if (t.verification_current && !t.verification?.user_decision && !t.delivery) {
-    for (const { question, options } of t.verification?.findings?.questions || []) {
-      if (question && (options?.length || !questions.has(question))) questions.set(question, options || []);
+    for (const q of t.verification?.findings?.questions || []) {
+      const question = q?.question;
+      const options = q?.options || [];
+      if (question && (options.length || !questions.has(question))) {
+        questions.set(question, {
+          question,
+          options,
+          recommended: q?.recommended || '',
+          reason: q?.reason || '',
+          impact: q?.impact || ''
+        });
+      }
     }
   }
-  return [...questions].slice(0, 20);
+  return [...questions.values()].slice(0, 20);
 }
 
 function drFlowModel(role){
@@ -81,15 +98,26 @@ function drFlowModel(role){
 function drClarifyBlock(t){
   if (t.merged_into || t.archived_at || t.status === 'done' || t.runtime_state !== 'active') return '';
   const projectReady = projectForTask(t)?.dirs?.length && !projectForTask(t).archived_at;
-  const groups = drFlowQuestions(t).map(([question, options], index) => {
+  const items = drFlowQuestions(t);
+  const hasAnyRec = items.some(it => it.recommended && it.options.includes(it.recommended));
+  const groups = items.map(({ question, options, recommended, reason, impact }, index) => {
     const draft = drFlowAnswers.get(question);
     const choices = [...new Set(options.length ? options : ['按常规默认处理'])];
-    const chip = (label, custom = false) => '<label class="flow-option"><input type="radio" name="flow-'
-      + index + '" value="' + esc(custom ? '' : label) + '"'
-      + (draft?.custom === custom && (custom || draft.value === label) ? ' checked' : '') + '>'
-      + esc(label) + '</label>';
-    return '<fieldset class="flow-questions" data-flow-question="' + esc(question) + '"><legend>'
-      + esc(question) + '</legend><div class="flow-options">' + choices.map(label => chip(label)).join('')
+    const chip = (label, custom = false) => {
+      const isRec = !custom && !!recommended && recommended === label;
+      return '<label class="flow-option' + (isRec ? ' is-rec' : '') + '"><input type="radio" name="flow-'
+        + index + '" value="' + esc(custom ? '' : label) + '"'
+        + (draft?.custom === custom && (custom || draft.value === label) ? ' checked' : '') + '>'
+        + esc(label) + (isRec ? '<span class="flow-rec-tag">推荐</span>' : '') + '</label>';
+    };
+    const metaParts = [];
+    if (reason) metaParts.push('推荐理由：' + reason);
+    if (impact && impact !== reason) metaParts.push('影响：' + impact);
+    return '<fieldset class="flow-questions" data-flow-question="' + esc(question) + '"'
+      + (recommended ? ' data-flow-rec="' + esc(recommended) + '"' : '')
+      + '><legend>' + esc(question) + '</legend>'
+      + (metaParts.length ? '<div class="flow-rec-hint">' + esc(metaParts.join(' · ')) + '</div>' : '')
+      + '<div class="flow-options">' + choices.map(label => chip(label)).join('')
       + chip('自定义…', true) + '</div><input class="flow-input flow-custom" aria-label="'
       + esc('自定义回答 ' + question) + '" value="' + esc(draft?.custom ? draft.value : '') + '"'
       + (draft?.custom ? '' : ' hidden') + '></fieldset>';
@@ -116,7 +144,9 @@ function drClarifyBlock(t){
     + '<div class="flow-options">' + drFlowModel('dev') + drFlowModel('plan') + '</div></details>'
     : '<div class="rel-act">' + (t.dev_ready === false
       ? '<button type="button" class="mini-btn" data-consensus-build="1">整理需求共识</button>' : '') + '</div>';
-  return '<section class="dr-clarify-wrap"><h3>' + (groups ? '快捷澄清' : '下一步操作') + '</h3>'
+  return '<section class="dr-clarify-wrap"><div class="dr-clarify-head"><h3>' + (groups ? '快捷澄清' : '下一步操作') + '</h3>'
+    + (hasAnyRec ? '<button type="button" class="mini-btn" data-flow-apply-rec="1">填入推荐项</button>' : '')
+    + '</div>'
     + '<div class="dr-clarify">' + groups + actions
     + '<details' + (drFlowAi || drFlowNote ? ' open' : '') + '><summary>补充说明 / AI 改卡</summary>'
     + '<div class="dr-clarify"><input class="flow-input" id="drFlowNote" aria-label="补充说明" value="'

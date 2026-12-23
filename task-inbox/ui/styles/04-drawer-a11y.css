@@ -286,7 +286,7 @@ body.col-resizing .drawer{transition:none}
 }
 .dm .atts a:hover{border-color:var(--danger-edge)}
 .dm.me .atts a{color:var(--on-dark);background:var(--on-dark-bg);border-color:var(--on-dark-edge)}
-#drDelete{color:var(--text-3);font-size:11px;padding:3px 8px}
+#drDelete{color:var(--text-3)}
 #drDelete:hover{color:var(--danger-text);border-color:var(--danger-edge);background:var(--banner-bad-bg)}
 .dr-meta{margin-top:7px}
 .dr-fields{
@@ -437,6 +437,14 @@ body.col-resizing .drawer{transition:none}
 .dr-clarify-wrap > summary{cursor:pointer;font-size:12.5px;color:var(--text-2)}
 .dr-clarify-wrap[open] > summary{margin-bottom:2px}
 .dr-clarify{display:grid;gap:8px}
+.dr-clarify-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.dr-clarify-head h3{margin:0}
+.flow-rec-hint{margin:0 0 6px;font-size:11.5px;line-height:1.55;color:var(--text-3)}
+.flow-option.is-rec{border-color:var(--orange-soft-edge)}
+.flow-rec-tag{
+  display:inline-flex;align-items:center;padding:0 6px;border-radius:999px;
+  font-size:11.5px;font-weight:600;color:var(--accent-text);background:var(--orange-soft);
+}
 .flow-questions{border:0;margin:0;padding:0;min-width:0}
 .flow-questions legend{padding:0;margin-bottom:5px;font-size:12.5px;color:var(--text-1)}
 .flow-options,.flow-actions{display:flex;gap:6px;flex-wrap:wrap;align-items:center}

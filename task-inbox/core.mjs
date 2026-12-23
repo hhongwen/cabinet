@@ -263,11 +263,16 @@ export function createCore(dataDir) {
   function normalizeGapOptions(value, gaps) {
     if (!Array.isArray(value)) return [];
     return gaps.flatMap(gap => {
-      const options = value.find(item => item?.gap === gap)?.options;
+      const entry = value.find(item => item?.gap === gap);
+      const options = entry?.options;
       if (!Array.isArray(options)) return [];
       const labels = [...new Set(options.filter(x => typeof x === 'string').map(x => x.trim().slice(0, 120))
         .filter(Boolean))].slice(0, 3);
-      return labels.length ? [{ gap, options: labels }] : [];
+      if (!labels.length) return [];
+      const rawRec = typeof entry?.recommended === 'string' ? entry.recommended.trim().slice(0, 120) : '';
+      const recommended = labels.includes(rawRec) ? rawRec : '';
+      const reason = typeof entry?.reason === 'string' ? entry.reason.trim().slice(0, 300) : '';
+      return [{ gap, options: labels, ...(recommended ? { recommended } : {}), ...(reason ? { reason } : {}) }];
     });
   }
 

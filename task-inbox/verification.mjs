@@ -132,13 +132,13 @@ export function buildVerificationPrompt(task, project) {
     '要回答的问题：',
     '1. 这件事在现有实现里对应哪里？给出相对路径和行号；查不到就写查不到。',
     '2. 现有机制已经解决了什么、还缺什么？不要把建议写成事实。',
-    '3. 哪些问题必须由用户做业务取舍？给出选项和对时效/体验的影响。',
+    '3. 哪些问题必须由用户做业务取舍？给出选项、推荐选项、推荐理由和对时效/体验的影响。',
     '4. 哪些结论依赖部署配置、运行数据或仓库外信息？单列为「运行环境未核实」。',
     '',
     '只输出一个 JSON 对象，不要 markdown 代码块，不要额外解释。格式：',
     '{"facts":[{"claim":"...","path":"src/a.py","line":12,"quote":"..."}],',
     '"suggestions":[{"text":"...","basis":"基于哪条事实或哪个文件"}],',
-    '"questions":[{"question":"...","options":["A：..."],"impact":"..."}],',
+    '"questions":[{"question":"...","options":["A：..."],"recommended":"A：...","reason":"一句话推荐理由","impact":"..."}],',
     '"unverified":["..."]}',
     '',
     '约束：',
@@ -193,12 +193,29 @@ export function parseVerificationOutput(text) {
     basis: asString(s && s.basis, 800)
   })).filter((s) => s.text).slice(0, 4);
 
+  const resolveRecommended = (rawRec, opts) => {
+    const rec = asString(rawRec, 500);
+    if (!rec || !opts.length) return '';
+    if (opts.includes(rec)) return rec;
+    const prefix = rec.match(/^([A-Za-z0-9]+)(?:[:：.\s]|$)/)?.[1]?.toUpperCase();
+    if (prefix) {
+      const hit = opts.find((o) => new RegExp('^' + prefix + '(?:[:：.\\s]|$)', 'i').test(o));
+      if (hit) return hit;
+    }
+    return '';
+  };
+
   const questions = (Array.isArray(parsed.questions) ? parsed.questions : []).map((q) => {
     const question = asString(q && q.question, 1200);
+    const options = (Array.isArray(q && q.options) ? q.options : []).map((x) => asString(x, 500)).filter(Boolean).slice(0, 6);
+    const recommended = resolveRecommended(q && (q.recommended ?? q.recommend), options);
+    const reason = asString(q && (q.reason ?? q.recommend_reason), 400);
     return {
       id: verificationQuestionId({ id: q && q.id, question }),
       question,
-      options: (Array.isArray(q && q.options) ? q.options : []).map((x) => asString(x, 500)).filter(Boolean).slice(0, 6),
+      options,
+      ...(recommended ? { recommended } : {}),
+      ...(reason ? { reason } : {}),
       impact: asString(q && q.impact, 800)
     };
   }).filter((q) => q.question).slice(0, 4);

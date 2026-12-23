@@ -67,8 +67,8 @@ ${PRIORITY_RUBRIC}
 一条 P3 的小改动只要说清楚了，也是 true。
 
 输出 JSON，字段：
-{"kind":"...","priority":"p0-p4","title":"...","category":"...","project":"项目名或null","reason":"一句话说明为什么是这个优先级","dev_ready":false,"dev_gaps":["还缺什么"],"gap_options":[{"gap":"还缺什么","options":["选项一","选项二"]}]}
-对每个缺口给出 2 到 3 个有区别的简短常见选项，gap 必须原样引用 dev_gaps 里的句子。已经可以开工时，两个数组都留空。
+{"kind":"...","priority":"p0-p4","title":"...","category":"...","project":"项目名或null","reason":"一句话说明为什么是这个优先级","dev_ready":false,"dev_gaps":["还缺什么"],"gap_options":[{"gap":"还缺什么","options":["选项一","选项二"],"recommended":"选项一","reason":"一句话推荐理由"}]}
+对每个缺口给出 2 到 3 个有区别的简短常见选项，并在有倾向时标出 recommended 与一句 reason；gap 必须原样引用 dev_gaps 里的句子。已经可以开工时，两个数组都留空。
 
 不要输出任何解释、不要说"好的"、不要 markdown 代码块。`;
 

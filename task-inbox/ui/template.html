@@ -540,10 +540,13 @@
         <div class="dr-lock" id="drLock"></div>
       </div>
       <div class="dr-ctl">
+        <button type="button" class="icon-btn" id="drDelete" title="删除任务" aria-label="删除任务">
+          <svg aria-hidden="true" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M4 7h16M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M7 7l1 12a2 2 0 0 0 2 2h4a2 2 0 0 0 2-2l1-12M10 11v5M14 11v5"/></svg>
+        </button>
         <details id="drMore" class="dr-more">
           <summary class="icon-btn" aria-label="更多操作">···</summary>
           <div class="dr-more-menu"><div class="dr-more-options">
-            <button type="button" class="mini-btn" data-dr-go="materials">关系与管理</button>
+            <button type="button" class="mini-btn" data-dr-go="materials" data-dr-section="manage">关系与管理</button>
             <button type="button" class="mini-btn" data-dr-go="materials" data-dr-section="auto-review">自动送审设置</button>
             <button type="button" class="mini-btn" id="drAutopilotToggle" hidden></button>
             <button type="button" class="mini-btn" data-dr-go="materials" data-dr-section="verify-auto">自动查证覆盖</button>
@@ -566,7 +569,6 @@
         <div class="dr-sections" id="drSections"></div>
         <div class="dec-act dr-manage" id="drManage" hidden>
           <button type="button" class="mini-btn" id="drUnmerge" hidden>撤销合并</button>
-          <button type="button" class="mini-btn" id="drDelete">删除任务</button>
         </div>
       </div>
       <div class="dr-agents" id="drAgents" hidden>

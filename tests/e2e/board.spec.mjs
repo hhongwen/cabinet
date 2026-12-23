@@ -217,3 +217,30 @@ test('设置弹窗手动切换浅/深/跟随系统主题并持久化', async ({ 
   await page.locator('#c-theme').selectOption('system');
   await expect(page.locator('html')).not.toHaveAttribute('data-theme', /.+/);
 });
+
+test('右上角可直接删除任务', async ({ page, request }) => {
+  const project = await newProject(request, title('p-delete'));
+  const task = await addTask(request, project, { title: title('待删除任务') });
+  await page.goto('/#board');
+  await page.locator(`.card[data-id="${task.id}"]`).click();
+  const del = page.getByRole('button', { name: '删除任务', exact: true });
+  await expect(del).toBeVisible();
+  await expect(del).toBeInViewport();
+  await del.click();
+  const dlg = page.getByRole('dialog', { name: `删除「${task.title}」？` });
+  await expect(dlg).toBeVisible();
+  await dlg.getByRole('button', { name: '删除任务' }).click();
+  await expect(page.locator(`.card[data-id="${task.id}"]`)).toHaveCount(0);
+  const list = await allTasks(request);
+  expect(list.find((x) => x.id === task.id)).toBeUndefined();
+});
+
+test('关系与管理直达抽屉底部关系区', async ({ page, request }) => {
+  const project = await newProject(request, title('p-manage-jump'));
+  const task = await addTask(request, project, { title: title('管理入口') });
+  await page.goto('/#board');
+  await page.locator(`.card[data-id="${task.id}"]`).click();
+  await page.getByLabel('更多操作').click();
+  await page.getByRole('button', { name: '关系与管理' }).click();
+  await expect(page.locator('.sect[data-k="rel"]')).toBeInViewport();
+});

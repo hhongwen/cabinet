@@ -386,7 +386,8 @@ function drSyncTabs() {
   const agents = drTab === 'agents';
   $('#drDetail').hidden = agents;
   $('#drOverview').hidden = drTab !== 'req';
-  $('#drManage').hidden = drTab !== 'materials' || !drTask;
+  $('#drManage').hidden = drTab !== 'materials' || !drTask
+    || !drTask.has_merge || !!drTask.merged_into;
   $('#drAgents').hidden = !agents;
   $('#drFoot').hidden = !(agents || (drTab === 'req' && drFlowAi)) || !!drTask?.merged_into;
   $('#drBack').hidden = drTab !== 'action';
@@ -409,6 +410,21 @@ function drShow(view, section = '', record = ''){
   }
   if (rerender && drTask) drRenderDetail(drTask);
   else drSyncTabs();
+  if (section === 'manage') {
+    const manage = $('#drManage');
+    if (manage && !manage.hidden) {
+      manage.scrollIntoView({ block:'nearest' });
+      const focusEl = $('#drUnmerge');
+      if (focusEl && !focusEl.hidden) focusEl.focus({ preventScroll:true });
+      return;
+    }
+    const rel = $('#drSections .sect[data-k="rel"]');
+    if (rel && !rel.hidden) {
+      rel.scrollIntoView({ block:'nearest' });
+      rel.querySelector('.sect-toggle')?.focus({ preventScroll:true });
+      return;
+    }
+  }
   if (section) {
     const node = $('#drSections .sect[data-k="' + CSS.escape(section) + '"]');
     const toggle = node?.querySelector('.sect-toggle');

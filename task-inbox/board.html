@@ -1849,7 +1849,7 @@ body.col-resizing .drawer{transition:none}
 }
 .dm .atts a:hover{border-color:var(--danger-edge)}
 .dm.me .atts a{color:var(--on-dark);background:var(--on-dark-bg);border-color:var(--on-dark-edge)}
-#drDelete{color:var(--text-3);font-size:11px;padding:3px 8px}
+#drDelete{color:var(--text-3)}
 #drDelete:hover{color:var(--danger-text);border-color:var(--danger-edge);background:var(--banner-bad-bg)}
 .dr-meta{margin-top:7px}
 .dr-fields{
@@ -2000,6 +2000,14 @@ body.col-resizing .drawer{transition:none}
 .dr-clarify-wrap > summary{cursor:pointer;font-size:12.5px;color:var(--text-2)}
 .dr-clarify-wrap[open] > summary{margin-bottom:2px}
 .dr-clarify{display:grid;gap:8px}
+.dr-clarify-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.dr-clarify-head h3{margin:0}
+.flow-rec-hint{margin:0 0 6px;font-size:11.5px;line-height:1.55;color:var(--text-3)}
+.flow-option.is-rec{border-color:var(--orange-soft-edge)}
+.flow-rec-tag{
+  display:inline-flex;align-items:center;padding:0 6px;border-radius:999px;
+  font-size:11.5px;font-weight:600;color:var(--accent-text);background:var(--orange-soft);
+}
 .flow-questions{border:0;margin:0;padding:0;min-width:0}
 .flow-questions legend{padding:0;margin-bottom:5px;font-size:12.5px;color:var(--text-1)}
 .flow-options,.flow-actions{display:flex;gap:6px;flex-wrap:wrap;align-items:center}
@@ -2891,10 +2899,13 @@ body.solo #collapseBtn{display:none}
         <div class="dr-lock" id="drLock"></div>
       </div>
       <div class="dr-ctl">
+        <button type="button" class="icon-btn" id="drDelete" title="删除任务" aria-label="删除任务">
+          <svg aria-hidden="true" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M4 7h16M9 7V5a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2M7 7l1 12a2 2 0 0 0 2 2h4a2 2 0 0 0 2-2l1-12M10 11v5M14 11v5"/></svg>
+        </button>
         <details id="drMore" class="dr-more">
           <summary class="icon-btn" aria-label="更多操作">···</summary>
           <div class="dr-more-menu"><div class="dr-more-options">
-            <button type="button" class="mini-btn" data-dr-go="materials">关系与管理</button>
+            <button type="button" class="mini-btn" data-dr-go="materials" data-dr-section="manage">关系与管理</button>
             <button type="button" class="mini-btn" data-dr-go="materials" data-dr-section="auto-review">自动送审设置</button>
             <button type="button" class="mini-btn" id="drAutopilotToggle" hidden></button>
             <button type="button" class="mini-btn" data-dr-go="materials" data-dr-section="verify-auto">自动查证覆盖</button>
@@ -2917,7 +2928,6 @@ body.solo #collapseBtn{display:none}
         <div class="dr-sections" id="drSections"></div>
         <div class="dec-act dr-manage" id="drManage" hidden>
           <button type="button" class="mini-btn" id="drUnmerge" hidden>撤销合并</button>
-          <button type="button" class="mini-btn" id="drDelete">删除任务</button>
         </div>
       </div>
       <div class="dr-agents" id="drAgents" hidden>
@@ -7618,14 +7628,31 @@ function drStageBar(t){
 function drFlowQuestions(t){
   const questions = new Map();
   for (const gap of t.dev_gaps || []) {
-    questions.set(gap, t.gap_options?.find(q => q.gap === gap)?.options || []);
+    const entry = t.gap_options?.find(q => q.gap === gap);
+    questions.set(gap, {
+      question: gap,
+      options: entry?.options || [],
+      recommended: entry?.recommended || '',
+      reason: entry?.reason || '',
+      impact: ''
+    });
   }
   if (t.verification_current && !t.verification?.user_decision && !t.delivery) {
-    for (const { question, options } of t.verification?.findings?.questions || []) {
-      if (question && (options?.length || !questions.has(question))) questions.set(question, options || []);
+    for (const q of t.verification?.findings?.questions || []) {
+      const question = q?.question;
+      const options = q?.options || [];
+      if (question && (options.length || !questions.has(question))) {
+        questions.set(question, {
+          question,
+          options,
+          recommended: q?.recommended || '',
+          reason: q?.reason || '',
+          impact: q?.impact || ''
+        });
+      }
     }
   }
-  return [...questions].slice(0, 20);
+  return [...questions.values()].slice(0, 20);
 }
 
 function drFlowModel(role){
@@ -7645,15 +7672,26 @@ function drFlowModel(role){
 function drClarifyBlock(t){
   if (t.merged_into || t.archived_at || t.status === 'done' || t.runtime_state !== 'active') return '';
   const projectReady = projectForTask(t)?.dirs?.length && !projectForTask(t).archived_at;
-  const groups = drFlowQuestions(t).map(([question, options], index) => {
+  const items = drFlowQuestions(t);
+  const hasAnyRec = items.some(it => it.recommended && it.options.includes(it.recommended));
+  const groups = items.map(({ question, options, recommended, reason, impact }, index) => {
     const draft = drFlowAnswers.get(question);
     const choices = [...new Set(options.length ? options : ['按常规默认处理'])];
-    const chip = (label, custom = false) => '<label class="flow-option"><input type="radio" name="flow-'
-      + index + '" value="' + esc(custom ? '' : label) + '"'
-      + (draft?.custom === custom && (custom || draft.value === label) ? ' checked' : '') + '>'
-      + esc(label) + '</label>';
-    return '<fieldset class="flow-questions" data-flow-question="' + esc(question) + '"><legend>'
-      + esc(question) + '</legend><div class="flow-options">' + choices.map(label => chip(label)).join('')
+    const chip = (label, custom = false) => {
+      const isRec = !custom && !!recommended && recommended === label;
+      return '<label class="flow-option' + (isRec ? ' is-rec' : '') + '"><input type="radio" name="flow-'
+        + index + '" value="' + esc(custom ? '' : label) + '"'
+        + (draft?.custom === custom && (custom || draft.value === label) ? ' checked' : '') + '>'
+        + esc(label) + (isRec ? '<span class="flow-rec-tag">推荐</span>' : '') + '</label>';
+    };
+    const metaParts = [];
+    if (reason) metaParts.push('推荐理由：' + reason);
+    if (impact && impact !== reason) metaParts.push('影响：' + impact);
+    return '<fieldset class="flow-questions" data-flow-question="' + esc(question) + '"'
+      + (recommended ? ' data-flow-rec="' + esc(recommended) + '"' : '')
+      + '><legend>' + esc(question) + '</legend>'
+      + (metaParts.length ? '<div class="flow-rec-hint">' + esc(metaParts.join(' · ')) + '</div>' : '')
+      + '<div class="flow-options">' + choices.map(label => chip(label)).join('')
       + chip('自定义…', true) + '</div><input class="flow-input flow-custom" aria-label="'
       + esc('自定义回答 ' + question) + '" value="' + esc(draft?.custom ? draft.value : '') + '"'
       + (draft?.custom ? '' : ' hidden') + '></fieldset>';
@@ -7680,7 +7718,9 @@ function drClarifyBlock(t){
     + '<div class="flow-options">' + drFlowModel('dev') + drFlowModel('plan') + '</div></details>'
     : '<div class="rel-act">' + (t.dev_ready === false
       ? '<button type="button" class="mini-btn" data-consensus-build="1">整理需求共识</button>' : '') + '</div>';
-  return '<section class="dr-clarify-wrap"><h3>' + (groups ? '快捷澄清' : '下一步操作') + '</h3>'
+  return '<section class="dr-clarify-wrap"><div class="dr-clarify-head"><h3>' + (groups ? '快捷澄清' : '下一步操作') + '</h3>'
+    + (hasAnyRec ? '<button type="button" class="mini-btn" data-flow-apply-rec="1">填入推荐项</button>' : '')
+    + '</div>'
     + '<div class="dr-clarify">' + groups + actions
     + '<details' + (drFlowAi || drFlowNote ? ' open' : '') + '><summary>补充说明 / AI 改卡</summary>'
     + '<div class="dr-clarify"><input class="flow-input" id="drFlowNote" aria-label="补充说明" value="'
@@ -9931,7 +9971,8 @@ function drSyncTabs() {
   const agents = drTab === 'agents';
   $('#drDetail').hidden = agents;
   $('#drOverview').hidden = drTab !== 'req';
-  $('#drManage').hidden = drTab !== 'materials' || !drTask;
+  $('#drManage').hidden = drTab !== 'materials' || !drTask
+    || !drTask.has_merge || !!drTask.merged_into;
   $('#drAgents').hidden = !agents;
   $('#drFoot').hidden = !(agents || (drTab === 'req' && drFlowAi)) || !!drTask?.merged_into;
   $('#drBack').hidden = drTab !== 'action';
@@ -9954,6 +9995,21 @@ function drShow(view, section = '', record = ''){
   }
   if (rerender && drTask) drRenderDetail(drTask);
   else drSyncTabs();
+  if (section === 'manage') {
+    const manage = $('#drManage');
+    if (manage && !manage.hidden) {
+      manage.scrollIntoView({ block:'nearest' });
+      const focusEl = $('#drUnmerge');
+      if (focusEl && !focusEl.hidden) focusEl.focus({ preventScroll:true });
+      return;
+    }
+    const rel = $('#drSections .sect[data-k="rel"]');
+    if (rel && !rel.hidden) {
+      rel.scrollIntoView({ block:'nearest' });
+      rel.querySelector('.sect-toggle')?.focus({ preventScroll:true });
+      return;
+    }
+  }
   if (section) {
     const node = $('#drSections .sect[data-k="' + CSS.escape(section) + '"]');
     const toggle = node?.querySelector('.sect-toggle');
@@ -11587,6 +11643,18 @@ $('#drawer').addEventListener('click', async e => {
     drDocOpen(btn.dataset.docOpen === 'raw' ? 'raw' : 'brief');
   } else if (btn.dataset.drGo) {
     drShow(btn.dataset.drGo, btn.dataset.drSection, btn.dataset.drRecord);
+  } else if (btn.hasAttribute('data-flow-apply-rec')) {
+    let filled = 0;
+    for (const group of $('#drOverview').querySelectorAll('[data-flow-question][data-flow-rec]')) {
+      const q = group.dataset.flowQuestion;
+      const rec = group.dataset.flowRec;
+      if (q && rec) {
+        drFlowAnswers.set(q, { custom: false, value: rec });
+        filled++;
+      }
+    }
+    if (filled && drTask) drRenderOverview(drTask);
+    if (filled) toast('已填入 ' + filled + ' 项推荐选项，请核对后继续');
   } else if (btn.hasAttribute('data-flow-composer')) {
     drFlowAi = !drFlowAi;
     btn.setAttribute('aria-expanded', String(drFlowAi));
@@ -11738,9 +11806,11 @@ document.addEventListener('click', e => {
   const more = $('#drMore');
   if (more.open && !more.contains(e.target)) more.open = false;
 });
-$('#drDelete')?.addEventListener('click', async () => {
+$('#drDelete')?.addEventListener('click', drDeleteCurrentTask);
+async function drDeleteCurrentTask() {
   const taskId = drTaskId;
   if (!taskId) return;
+  $('#drMore').open = false;
   const t = drTask;
   const label = t ? '「' + t.title + '」' : '这条任务';
   if (!await askConfirm('删除' + label + '？', '对话和附件会一起删除，操作无法撤销。', '删除任务')) return;
@@ -11751,7 +11821,7 @@ $('#drDelete')?.addEventListener('click', async () => {
     await refresh();
     toast(n ? '已删除，同时清掉 ' + n + ' 个附件' : '已删除');
   } catch (e) { toast('删不掉：' + e.message); }
-});
+}
 $('#drSend')?.addEventListener('click', drFootSend);
 $('#drTabs')?.addEventListener('click', e => {
   const btn = e.target.closest('[data-dr-tab]');

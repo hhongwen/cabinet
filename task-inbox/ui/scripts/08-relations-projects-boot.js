@@ -382,6 +382,18 @@ $('#drawer').addEventListener('click', async e => {
     drDocOpen(btn.dataset.docOpen === 'raw' ? 'raw' : 'brief');
   } else if (btn.dataset.drGo) {
     drShow(btn.dataset.drGo, btn.dataset.drSection, btn.dataset.drRecord);
+  } else if (btn.hasAttribute('data-flow-apply-rec')) {
+    let filled = 0;
+    for (const group of $('#drOverview').querySelectorAll('[data-flow-question][data-flow-rec]')) {
+      const q = group.dataset.flowQuestion;
+      const rec = group.dataset.flowRec;
+      if (q && rec) {
+        drFlowAnswers.set(q, { custom: false, value: rec });
+        filled++;
+      }
+    }
+    if (filled && drTask) drRenderOverview(drTask);
+    if (filled) toast('已填入 ' + filled + ' 项推荐选项，请核对后继续');
   } else if (btn.hasAttribute('data-flow-composer')) {
     drFlowAi = !drFlowAi;
     btn.setAttribute('aria-expanded', String(drFlowAi));
@@ -533,9 +545,11 @@ document.addEventListener('click', e => {
   const more = $('#drMore');
   if (more.open && !more.contains(e.target)) more.open = false;
 });
-$('#drDelete')?.addEventListener('click', async () => {
+$('#drDelete')?.addEventListener('click', drDeleteCurrentTask);
+async function drDeleteCurrentTask() {
   const taskId = drTaskId;
   if (!taskId) return;
+  $('#drMore').open = false;
   const t = drTask;
   const label = t ? '「' + t.title + '」' : '这条任务';
   if (!await askConfirm('删除' + label + '？', '对话和附件会一起删除，操作无法撤销。', '删除任务')) return;
@@ -546,7 +560,7 @@ $('#drDelete')?.addEventListener('click', async () => {
     await refresh();
     toast(n ? '已删除，同时清掉 ' + n + ' 个附件' : '已删除');
   } catch (e) { toast('删不掉：' + e.message); }
-});
+}
 $('#drSend')?.addEventListener('click', drFootSend);
 $('#drTabs')?.addEventListener('click', e => {
   const btn = e.target.closest('[data-dr-tab]');
