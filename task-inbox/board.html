@@ -8574,16 +8574,16 @@ async function drFlowAction(btn){
       const preview=await api('POST',base+'/preview-recovered-commits',{deliveryId:btn.dataset.sheetId,repositories});
       const host=$('#drRecoveryPreview');
       if (!host || drTaskId!==id) return;
-      host.innerHTML='<div class="dr-confirm-box"><div class="dr-outcome-k">明确核对所有仓库提交及改动归属</div>'
+      host.innerHTML='<div class="dr-confirm-box"><div class="dr-outcome-k">明确核对全部涉及仓库及提交归属（非 Git 父目录无法自动证明完整范围）</div>'
         +preview.repositories.map(r=>'<p><code>'+esc(r.workspace)+'</code><br>'+esc(r.base+' → '+r.head)
           +'<br>'+esc(r.files.join('、'))+'<br>'+esc(r.test_command || r.test_error)
           +(r.unrelated_dirty.length?'<br>不纳入：'+esc(r.unrelated_dirty.join('、')):'')+'</p>').join('')
         +'<details><summary>查看完整脱敏 Diff</summary><pre class="flow-log">'+esc(preview.patch)+'</pre></details>'
-        +'<button type="button" class="mini-btn primary" id="drRegisterRecovery">确认上述提交均属于本任务并补录</button></div>';
+        +'<button type="button" class="mini-btn primary" id="drRegisterRecovery">确认全部涉及仓库已列出且属于本任务，补录提交</button></div>';
       $('#drRegisterRecovery').addEventListener('click',async e=>{
         e.currentTarget.disabled=true;
         try {
-          await api('POST',base+'/register-recovered-commits',{deliveryId:btn.dataset.sheetId,repositories,token:preview.token,acknowledged:true});
+          await api('POST',base+'/register-recovered-commits',{deliveryId:btn.dataset.sheetId,repositories,token:preview.token,acknowledged:true,allRepositoriesConfirmed:true});
           await refresh();
           if (drTaskId===id) await drLoad();
         } catch(err) { toast(err.message); if ($('#drRegisterRecovery')) $('#drRegisterRecovery').disabled=false; }

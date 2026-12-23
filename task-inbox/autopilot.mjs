@@ -1715,7 +1715,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
   }
 
   function registerRecoveredCommits(id,input) {
-    if (input.acknowledged !== true) throw new Error('请先核对每个仓库的提交范围和改动归属');
+    if (input.acknowledged !== true || input.allRepositoriesConfirmed !== true) throw new Error('请确认全部涉及仓库均已列出，并核对每个提交范围和改动归属');
     const {source,selection,token} = recoveryPreview(id,input);
     if (input.token !== token) throw new Error('已核对的提交或配置已变化，请重新预览');
     // Updating a recovery manifest must include all prior repositories. A new

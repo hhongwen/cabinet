@@ -88,9 +88,10 @@ try {
   assert.match(selected.patch,/repo-1\/source.txt/);
   assert.match(selected.patch,/repo-2\/source.txt/);
   const register=async(token=selected.token,acknowledged=true,repositories=entries,expected=200)=>call('POST',base+'/register-recovered-commits',
-    {deliveryId:sheet.id,repositories,token,acknowledged},expected);
+    {deliveryId:sheet.id,repositories,token,acknowledged,allRepositoriesConfirmed:true},expected);
   await register('invalid',true,entries,400);
   await register(selected.token,false,entries,400);
+  await call('POST',base+'/register-recovered-commits',{deliveryId:sheet.id,repositories:entries,token:selected.token,acknowledged:true},400);
   const registered=await register();
   sheet=await wait(d=>d.diff_id===registered.diff_id);
   assert.equal(sheet.recovered.repos.length,2);assert.ok(!sheet.recovered.testsOk);assert.ok(!sheet.recovered.reviewOk);

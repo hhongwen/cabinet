@@ -41,7 +41,7 @@ test('非 Git 父目录开发后补录两个已有提交、明确核对并继续
     await ov.locator('#drRecoveryRepos').fill([a,b].map(r=>r.workspace+' | '+r.base+' | '+r.head).join('\n'));
     await ov.getByRole('button',{name:'核对提交范围'}).click();
     await expect(ov.locator('#drRecoveryPreview')).toContainText('notes-unrelated.txt');
-    await ov.getByRole('button',{name:'确认上述提交均属于本任务并补录'}).click();
+    await ov.getByRole('button',{name:'确认全部涉及仓库已列出且属于本任务，补录提交'}).click();
     await expect(ov.getByRole('button',{name:'逐仓库隔离测试并审阅'})).toBeVisible();
     await ov.getByRole('button',{name:'逐仓库隔离测试并审阅'}).click();
     await expect(ov.getByRole('button',{name:'确认验收完成'})).toBeVisible({timeout:25000});
