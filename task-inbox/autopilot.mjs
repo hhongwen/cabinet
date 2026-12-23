@@ -1671,6 +1671,15 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     return runDeliveryPipeline(task, session, turn);
   }
 
+  // A substantive rejected implementation review is a rework gate, not a
+  // technical retry. Keep historical blocked deliveries actionable too.
+  function recoveredReviewRejected(sheet) {
+    const review = sheet?.review;
+    return !!(sheet?.recovered && review && !review.parse_failed
+      && review.verdict === 'changes_requested'
+      && (review.must_fix?.length || review.need_decision?.length));
+  }
+
   function recoverySource(id, input, { preview = false } = {}) {
     const task = checkTask(id);
     if (task.status !== 'doing' || jobs.has(id) || core.listSessions(id).some(s => core.openTurn(s.id))) {
@@ -1722,6 +1731,12 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     // development turn cannot make one of the previously selected repos vanish.
     const previous = core.listArtifacts(id,{kind:'diff',limit:200}).find(a=>a.meta?.recovered_commits);
     ensureRecoveryExtension(previous?.meta.recovered_commits,selection.repos);
+    if (previous && core.listArtifacts(id,{kind:'delivery',limit:200}).some(a=>
+      a.meta?.diff_id === previous.id && recoveredReviewRejected(a.meta))
+      && previous.meta.recovered_commits.every(old=>
+        selection.repos.find(r=>r.workspace === old.workspace)?.head === old.head)) {
+      throw new Error('原提交审阅未通过，须先退回开发并补录新的修复提交；不能重复送审旧提交');
+    }
     const diff = writeRecoveryArtifact(core,source.task,source.turn,source.project,selection,
       hash(source.task,source.project),source.context.version);
     record(id,source.turn,{state:'blocked',context_version:source.context.version,dev_session_id:source.session.id,
@@ -1733,6 +1748,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
   function runRecoveredDelivery(id,input) {
     const source = recoverySource(id,input);
     const {task,project,context,diff,session,turn} = source;
+    if (recoveredReviewRejected(source.sheet)) throw new Error('原提交审阅未通过，请按审阅意见退回原开发会话');
     if (!diff?.meta?.recovered_commits || input.diffId !== diff.id ||
       core.listArtifacts(id,{kind:'diff',limit:1})[0]?.id !== diff.id) throw new Error('请绑定当前补录交付版本');
     const validate = () => {
@@ -1922,7 +1938,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
       || projectFor(t)?.dirs?.find(d => d.primary)?.path
       || projectFor(t)?.dirs?.[0]?.path || '';
     const priorRecovery = core.listArtifacts(id,{kind:'diff',limit:200}).find(a=>a.meta?.recovered_commits);
-    return { ...latest, recovery_required:priorRecovery?.meta.recovered_commits || null, recovery: diffArt?.meta?.recovered_commits && latest.state !== 'ready' ? 'recovered' : deliveryRecovery(latest, diffArt),
+    return { ...latest, recovered_rework_required:recoveredReviewRejected(latest), recovery_required:priorRecovery?.meta.recovered_commits || null, recovery: diffArt?.meta?.recovered_commits && latest.state !== 'ready' ? 'recovered' : deliveryRecovery(latest, diffArt),
       recovered: diffArt?.meta?.recovered_commits ? recoveryReadiness(core,t,projectFor(t),diffArt) : null,
       summary: turn?.summary || excerpt(turn?.result_text, 2400),
       guide: extractDeliveryGuide(rawReport),
@@ -1969,7 +1985,13 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     const review = (sheet.review?.items || []).filter(item => items.has(item.id));
     const test = input.includeTestFailure && sheet.state === 'test_failed'
       ? ['测试失败：' + (sheet.test?.command || sheet.test_command || ''), sheet.test_log || sheet.message].join('\n') : '';
-    const text = [test, ...review.map(item => [item.file, item.summary].filter(Boolean).join('：')), excerpt(input.note, 3000)]
+    const recovered = sheet.diff_id ? core.getArtifact(sheet.diff_id)?.meta?.recovered_commits : null;
+    const scope = recovered?.length && (review.length || String(input.note || '').trim())
+      ? '本次补录涉及以下 Git 仓库（审阅中的 repo-N 指这些实际路径；保留原有未归属改动）：\n'
+        + recovered.map(r=>r.name+' = '+r.workspace+'；起始 '+r.base+'；已审阅 '+r.head).join('\n')
+        + '\n修复完成后分别提交受影响仓库，汇报全部仓库最终提交范围（未修改仓库仍保留原范围），再补录隔离测试与审阅。'
+      : '';
+    const text = [scope, test, ...review.map(item => [item.file, item.summary].filter(Boolean).join('：')), excerpt(input.note, 3000)]
       .filter(Boolean).join('\n\n');
     if (!text) {
       throw new Error(['ready', 'blocked'].includes(sheet.state)

@@ -29,12 +29,18 @@ function repo(name,parentDir=parent) {
 const a=repo('backend'),b=repo('web'),outside=repo('outside',root);
 a.write('notes.txt','unrelated local dirty docs');
 const entries=[a,b].map(({workspace,base,head})=>({workspace,base,head}));
-let reviews=0, devs=0, incompleteReview=false;
+let reviews=0, devs=0, incompleteReview=false, rejectReview=false, reworkText="";
 const fake=(kind)=>({
   kind,available:async()=>true,
   ensureSession:async({session})=>({externalSessionId:session.external_session_id || kind+'-'+session.id,created:true}),
   async runTurn({session,text}) {
-    if (session.role==='dev') { devs++;return {exitCode:0,resultText:'已完成两个独立 Git 仓库提交',finalReason:'stop'}; }
+    if (session.role==='dev') { devs++;
+      if (text.includes('修复已确认的交付问题')) {
+        reworkText=text;
+        b.write('extra.txt','follow-up fix');b.git('add','extra.txt');
+        b.git('-c','user.name=Test','-c','user.email=a@example.invalid','commit','-qm','follow up');
+      }
+      return {exitCode:0,resultText:'已完成两个独立 Git 仓库提交',finalReason:'stop'}; }
     assert.equal(kind,'codex');assert.equal(session.read_only,true);
     assert.match(text,/repo-1/);assert.match(text,/repo-2/);
     for (const name of ['repo-1','repo-2']) {
@@ -42,7 +48,7 @@ const fake=(kind)=>({
       assert.equal(fs.readFileSync(path.join(session.working_directory,name,'notes.txt'),'utf8'),'committed notes');
     }
     const summary = (incompleteReview ? ['repo-1'] : ['repo-1','repo-2']).map(name=>name+':'+execFileSync('git',['-C',path.join(session.working_directory,name),'rev-parse','HEAD'],{encoding:'utf8'}).trim()+' 核对通过').join('；');
-    reviews++;return {exitCode:0,resultText:JSON.stringify({verdict:'pass',items:[],summary}),finalReason:'completed'};
+    reviews++;return {exitCode:0,resultText:JSON.stringify({verdict:rejectReview?'changes_requested':'pass',items:rejectReview?[{severity:'blocker',file:'repo-2/source.txt',summary:'修复边界'}]:[],summary}),finalReason:'completed'};
   }
 });
 const rt=await openRuntime({dataDir:path.join(root,'data'),port:46529,log:()=>{},startOptions:{
@@ -124,15 +130,26 @@ try {
   await call('PATCH','/api/projects/'+project.id,{test_targets:testTargets([[a,'node check.mjs pass'],[b,'node check.mjs fail']])});
   await call('POST',base+'/sign-off',{acknowledgedDeliveryId:sheet.id},400);
   await call('PATCH','/api/projects/'+project.id,{test_targets:testTargets([[a,'node check.mjs pass'],[b,'node check.mjs pass']])});
-  // A later real commit invalidates the previous approved manifest; continuing
-  // the same dev session requires all previously recovered repository ranges.
-  b.write('extra.txt','follow-up fix');
-  b.git('add','extra.txt');b.git('-c','user.name=Test','-c','user.email=a@example.invalid','commit','-qm','follow up');
-  const nextHead=b.git('rev-parse','HEAD');
+  // Recovered rejection is not a retry and must hand off the selected findings
+  // to the original developer; sign-off and same-commit re-registration stay closed.
+  rejectReview=true;
+  await run();assert.equal(sheet.state,'blocked');assert.ok(sheet.recovered_rework_required);
+  assert.ok(sheet.recovered.testsOk&&!sheet.recovered.reviewOk);assert.equal(reviews,3);
+  await call('POST',base+'/run-recovered-delivery',{deliveryId:sheet.id,diffId:sheet.diff_id},400);
+  const stale=await preview();
+  await register(stale.token,true,entries,400);
   await call('POST',base+'/sign-off',{acknowledgedDeliveryId:sheet.id},400);
+  await call('POST',base+'/rework',{deliveryId:'stale',diffId:sheet.diff_id,reviewItems:['r1']},400);
+  await call('POST',base+'/rework',{deliveryId:sheet.id,diffId:'stale',reviewItems:['r1']},400);
   const oldSheet=sheet.id;
-  await call('POST','/api/sessions/'+dev.id+'/turns',{text:'继续原开发回合修复'},202);
+  await call('POST',base+'/rework',{deliveryId:sheet.id,diffId:sheet.diff_id,reviewItems:[sheet.review.items[0].id],note:'补充隔离验证'},202);
   sheet=await wait(d=>d.id!==oldSheet&&d.state==='blocked');
+  assert.equal(devs,2);assert.equal(sheet.dev_session_id,dev.id);
+  assert.match(reworkText,/repo-2.*web/);assert.match(reworkText,/修复边界/);assert.match(reworkText,/补充隔离验证/);
+  const nextHead=b.git('rev-parse','HEAD');
+  assert.notEqual(nextHead,b.head);
+  const unchanged=await call('POST',base+'/preview-recovered-commits',{deliveryId:sheet.id,repositories:entries},400);
+  rejectReview=false;
   const shortened=[entries[0],{...entries[1],base:b.head,head:nextHead}];
   const cropped=await preview(shortened);
   await register(cropped.token,true,shortened,400);
@@ -141,7 +158,7 @@ try {
   const next=await register(fresh.token,true,extended);
   sheet=await wait(d=>d.diff_id===next.diff_id);
   await run();assert.equal(sheet.state,'ready',JSON.stringify(sheet));
-  assert.ok(sheet.recovered.testsOk&&sheet.recovered.reviewOk);assert.equal(reviews,3);
+  assert.ok(sheet.recovered.testsOk&&sheet.recovered.reviewOk);assert.equal(reviews,4);
   const finalId=sheet.id;
   for(const item of sheet.acceptance) await call('POST','/api/reviews/'+sheet.review_id+'/acceptance',{
     itemId:item.id,deliveryId:sheet.id,mode:'manual'

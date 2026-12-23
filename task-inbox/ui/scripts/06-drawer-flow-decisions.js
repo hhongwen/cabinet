@@ -479,6 +479,18 @@ function drDeliveryNext(sheet, { t, signed, active, testFailed, reviewItems, fin
       + (sheet.dev_session_id ? drViewButton('查看开发会话', 'agents', '', sheet.dev_session_id) : '')
       + '</div></section>';
   }
+  if (sheet.recovered_rework_required && active && canResolveFindings) {
+    return '<section class="dr-next dr-priority alert" aria-label="补录交付待返工">'
+      + '<div class="dr-priority-label">下一步 · 审阅退回</div><h4>按审阅意见退回原开发会话</h4>'
+      + '<p>旧提交已经审阅退回，再次测试和送审不会修复代码。请勾选需修复的意见并补充要求；修复后重新补录全部仓库的新提交范围。</p>'
+      + drRecoveredEvidence(sheet)
+      + (sheet.review?.summary ? '<div class="dr-confirm-box"><div class="dr-outcome-k">审阅官结论</div><div class="doc-md">' + mdToHtml(sheet.review.summary) + '</div></div>' : '')
+      + (findingsHtml ? '<div class="dr-confirm-box"><div class="dr-outcome-k">具体问题清单（勾选要退回修复的项）</div>' + findingsHtml + '</div>' : '')
+      + '<textarea class="dec-note" id="drReworkNote" rows="3" maxlength="3000" aria-label="补充处理意见或原因" placeholder="补充修复范围，说明哪些环境验证需另行处理"></textarea>'
+      + '<div class="dr-cta"><button type="button" class="mini-btn primary" data-flow-action="fix-review"'+reworkVersion+'>将选中项退回原开发会话</button>'
+      + (sheet.dev_session_id ? drViewButton('查看开发会话','agents','',sheet.dev_session_id) : '')
+      + '</div></section>';
+  }
   if (sheet.state === 'changes_requested' && active && canResolveFindings) {
     const blockers = reviewItems.filter(item => item.severity === 'blocker').length;
     const optionals = reviewItems.length - blockers;
@@ -644,7 +656,7 @@ function drFlowDelivery(t){
   const completed = t.status === 'done';
   const signed = completed && drReviews.cases.some(r => r.id === sheet.review_id && r.status === 'closed' && r.decision === 'approved');
   const active = !completed && !t.archived_at && !t.merged_into && t.runtime_state === 'active';
-  const canResolveFindings = sheet.state === 'changes_requested' && active;
+  const canResolveFindings = (sheet.state === 'changes_requested' || sheet.recovered_rework_required) && active;
   const acceptanceBelow = (['ready','changes_requested'].includes(sheet.state) && active) ? '' : drAcceptanceBlock(sheet, { signed });
   const findings = (review?.items || []).map(item => {
     const isBlocker = item.severity === 'blocker';
@@ -700,7 +712,7 @@ function drFlowDelivery(t){
   const readyNote = readyBits.length ? readyBits.join('，') + '。请逐项核对后签收，发现问题可点「不符合」退回开发，无需逐行读代码。'
     : '请逐项核对后签收，发现问题可点「不符合」退回开发。';
   const stateLabel = signed ? '已签字' : completed ? '任务已完成' : ({
-    ready: '待签字', changes_requested: '有审阅意见', test_failed: '测试未通过', blocked: '待核对'
+    ready: '待签字', changes_requested: '有审阅意见', test_failed: '测试未通过', blocked: sheet.recovered_rework_required ? '审阅退回 · 待返工' : '待核对'
   }[sheet.state] || sheet.state || '');
   const stateTone = signed ? 'is-ok' : sheet.state === 'ready' ? 'is-warn'
     : ['test_failed', 'blocked'].includes(sheet.state) ? 'is-bad' : 'is-warn';

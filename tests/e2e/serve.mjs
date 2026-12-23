@@ -75,7 +75,8 @@ const fakeCodex = {
         if (fs.readFileSync(path.join(cwd,'source.txt'),'utf8')!=='updated') throw new Error('提交快照内容不一致');
         return name+':'+execFileSync('git',['-C',cwd,'rev-parse','HEAD'],{encoding:'utf8'}).trim()+' 核对通过';
       }).join('；');
-      resultText=JSON.stringify({verdict:'pass',items:[],summary});
+      const reject=text.includes('补录返工测试');
+      resultText=JSON.stringify({verdict:reject?'changes_requested':'pass',items:reject?[{severity:'blocker',file:'repo-1/source.txt',summary:'修复测试边界'}]:[],summary});
     }
     if (session.slot === 'design_review' && text.includes('五项汇总口径')) {
       const decided = text.includes('## 方案审阅决定');
