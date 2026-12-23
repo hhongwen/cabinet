@@ -154,7 +154,7 @@ export function openSqlite(file) {
 // ---------- schema ----------
 
 // 版本号存在 meta 里。加字段时：把 SCHEMA_VERSION +1，在 MIGRATIONS 里补一条。
-export const SCHEMA_VERSION = 35;
+export const SCHEMA_VERSION = 36;
 
 const FEISHU_SCHEMA = `
 CREATE TABLE IF NOT EXISTS feishu_bindings (
@@ -242,7 +242,8 @@ CREATE TABLE IF NOT EXISTS projects (
   verify_model        TEXT,                     -- NULL = 项目默认/系统默认
   verify_dirs         TEXT NOT NULL DEFAULT '[]',-- 允许查证的目录（项目源目录的子集）
   verify_authorized_at TEXT,                   -- 最近一次开启/更新的时间
-  test_command        TEXT NOT NULL DEFAULT ''
+  test_command        TEXT NOT NULL DEFAULT '',
+  test_targets        TEXT NOT NULL DEFAULT '[]'
 );
 
 CREATE TABLE IF NOT EXISTS tasks (
@@ -1226,6 +1227,12 @@ CREATE INDEX IF NOT EXISTS idx_review_cases_task ON review_cases(task_id, create
   34: db => {
     if (!db.all('PRAGMA table_info(agent_sessions)').some(col => col.name === 'timeout_ms')) {
       db.exec('ALTER TABLE agent_sessions ADD COLUMN timeout_ms INTEGER');
+    }
+  },
+  // v35 → v36：按 Git 工作区配置本地测试，与查证授权独立。
+  35: db => {
+    if (!db.all('PRAGMA table_info(projects)').some(col => col.name === 'test_targets')) {
+      db.exec("ALTER TABLE projects ADD COLUMN test_targets TEXT NOT NULL DEFAULT '[]'");
     }
   }
 };

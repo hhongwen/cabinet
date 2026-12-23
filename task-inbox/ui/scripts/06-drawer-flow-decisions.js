@@ -1867,10 +1867,12 @@ function reviewTestButton(primary = false){
   const project = (store.projects || []).find(p =>
     drTask?.project_id ? p.id === drTask.project_id : p.name === drTask?.project);
   const diff = drEvidence.artifacts.find(a => a.kind === 'diff' && a.check_state === 'checked');
-  const canRun = project?.test_command && diff?.meta?.after_worktree;
+  const targets = project?.test_targets || [];
+  const command = targets.length ? targets.find(t => t.workspace === diff?.meta?.workspace)?.command : project?.test_command;
+  const canRun = command && diff?.meta?.after_worktree;
   const primaryClass = primary ? ' primary' : '';
   return (canRun ? '<button type="button" class="mini-btn' + primaryClass
-    + '" data-run-tests="' + esc(diff.id) + '" title="' + esc(project.test_command) + '">运行项目测试</button>' : '')
+    + '" data-run-tests="' + esc(diff.id) + '" title="' + esc(command) + '">运行项目测试</button>' : (targets.length && diff?.meta?.after_worktree ? '<span class="ver-status">未配置该仓库测试命令</span>' : ''))
     + '<button type="button" class="mini-btn' + (canRun ? '' : primaryClass)
     + '" data-test-evidence>登记测试结果</button>';
 }

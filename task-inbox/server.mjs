@@ -1283,7 +1283,7 @@ export function createHandler(core, opts = {}) {
       if (p === '/api/projects' && req.method === 'POST') {
         const b = await readBody(req);
         return json(res, 200, core.addProject(b.name, {
-          aliases: b.aliases, dirs: b.dirs, test_command: b.test_command,
+          aliases: b.aliases, dirs: b.dirs, test_command: b.test_command, test_targets: b.test_targets,
           default_agent: b.default_agent, default_model: b.default_model,
           verify_enabled: b.verify_enabled, verify_model: b.verify_model,
           verify_dirs: b.verify_dirs

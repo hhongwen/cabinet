@@ -6,6 +6,7 @@ import path from 'node:path';
 import { createAgentRunner } from './agent.mjs';
 import { createCore } from './core.mjs';
 import { runProjectTest } from './project-tests.mjs';
+import { resolveProjectTest } from './project-test-config.mjs';
 import { decideReview, reviewReadiness, setReviewAcceptance, startReview } from './review.mjs';
 import { requirementHash } from './verification.mjs';
 
@@ -99,6 +100,39 @@ try {
   delete process.env.TI_TEST_PROBE;
   assert.equal((await run()).meta.exitCode, 0);
   assert.equal(decideReview(core, review.id, { decision: 'approve' }).status, 'closed');
+  // 配置在父目录，测试按实际 Git 根目录隔离且选择对应命令。
+  const second = path.join(root, 'repo2');
+  fs.mkdirSync(second);
+  execFileSync('git', ['-C', second, 'init', '-q']);
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'ti-outside-'));
+  try {
+    execFileSync('git', ['-C', outside, 'init', '-q']);
+    const p = core.updateProject(project.id, {
+      dirs: [{ path: root, primary: true }],
+      verify_enabled: true, verify_dirs: [root],
+      test_targets: [{ workspace: repo, command }, { workspace: second, command: 'node -e "console.log(2)"' }]
+    });
+    assert.equal(resolveProjectTest(p, fs.realpathSync(repo)).command, command);
+    assert.equal(resolveProjectTest(p, fs.realpathSync(second)).command, 'node -e "console.log(2)"');
+    assert.throws(() => resolveProjectTest(p, fs.realpathSync(outside)), /未配置该仓库/);
+    assert.throws(() => core.updateProject(p.id, { test_targets: [{ workspace: outside, command }] }), /不在该项目/);
+    const alias = path.join(root, 'alias');
+    fs.symlinkSync(outside, alias);
+    assert.throws(() => core.updateProject(p.id, { test_targets: [{ workspace: alias, command }] }), /测试仓库配置无效/);
+    const subdir = path.join(repo, 'subdir');
+    fs.mkdirSync(subdir);
+    assert.throws(() => core.updateProject(p.id, { test_targets: [{ workspace: subdir, command }] }), /Git 根目录/);
+    const changed = core.updateProject(p.id, { test_targets: [{ workspace: repo, command: 'node -e "console.log(3)"' }] });
+    assert.deepEqual(changed.dirs, p.dirs);
+    assert.deepEqual(changed.verify_dirs, p.verify_dirs);
+    assert.equal(changed.verify_authorized_at, p.verify_authorized_at);
+    assert.throws(() => resolveProjectTest(changed, fs.realpathSync(second)), /未配置该仓库/);
+    // 排队后命令修改必须拒绝，不执行旧命令。
+    await assert.rejects(runProjectTest({
+      core, task, project: p, diffId: diff.id,
+      runner: { withWorkspaceTest: async (_root, fn) => fn(new AbortController().signal) }
+    }), /测试配置已变化/);
+  } finally { fs.rmSync(outside, { recursive: true, force: true }); }
   console.log('✓ 本地项目测试、证据来源、版本校验、失败覆盖与超时已验证');
 } finally {
   await runner.close();

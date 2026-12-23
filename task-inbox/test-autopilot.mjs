@@ -199,7 +199,7 @@ async function confirmItems(sheet, mode='manual', fields={}) {
   }
 }
 
-async function fixture(name, { test, verify = false, ...task } = {}) {
+async function fixture(name, { test, verify = false, mapped = false, ...task } = {}) {
   const cwd = path.join(root, name);
   fs.mkdirSync(cwd);
   fs.writeFileSync(path.join(cwd, sourceFile), 'baseline\n');
@@ -209,7 +209,7 @@ async function fixture(name, { test, verify = false, ...task } = {}) {
   git('add', '-A');
   git('-c', 'user.name=Cabinet', '-c', 'user.email=cabinet@example.test', 'commit', '-qm', 'baseline');
   const project = await call('POST', '/api/projects', { name, dirs: [{ path: cwd, primary: true }],
-    ...(test ? { test_command: 'node check.mjs' } : {}),
+    ...(test ? (mapped ? { test_targets: [{ workspace: cwd, command: 'node check.mjs' }] } : { test_command: 'node check.mjs' }) : {}),
     ...(verify ? { verify_enabled: true, verify_dirs: [cwd] } : {}) });
   const created = await call('POST', '/api/tasks', { classify: false, project_id: project.id,
     title: name, text: '## 验收标准\n- 确认真实变更', ...task });
@@ -240,7 +240,7 @@ try {
   assert.ok(ensureDecisionOptions(['只有一个选项']).length >= 2);
 
   await call('POST', '/api/settings', { role_defaults: { review: { agent: 'opencode' } } });
-  const passing = await fixture('test-and-review', { test: 'console.log("Cabinet 测试通过");\n' });
+  const passing = await fixture('test-and-review', { mapped: true, test: 'console.log("Cabinet 测试通过");\n' });
   // 项目配置中的本地 OpenCode 配置不得被带到隔离审阅快照。
   fs.writeFileSync(path.join(passing.cwd, 'opencode.json'), '{"permission":"allow"}\n');
   await call('POST', passing.route + '/dispatch', { answers: [{ question: '使用哪个模式', answer: '简化' }], note: '控制进度' });

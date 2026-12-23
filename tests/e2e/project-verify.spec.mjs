@@ -1,6 +1,10 @@
 // 1B-0：项目查证授权必须显式勾选，保存后能读回；老项目默认关闭。
 import { test, expect } from '@playwright/test';
 import process from 'node:process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 
 const RUN = Date.now().toString(36).slice(-5);
 const title = (s) => `E2E-${RUN}-${s}`;
@@ -104,4 +108,35 @@ test('侧栏新建项目：添加目录展开查证模型，取消回到入口',
   await expect(page.locator('#projDlg')).toBeHidden();
   await expect(page.locator('#cfg')).toBeHidden();
   await expect(addProject).toBeFocused();
+});
+
+test('项目设置：按仓库配置测试，不扩大既有查证授权', async ({ page, request }) => {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cabinet-repo-tests-')));
+  try {
+    const a = path.join(root, 'a'), b = path.join(root, 'b');
+    for (const repo of [a, b]) { fs.mkdirSync(repo); execFileSync('git', ['-C', repo, 'init', '-q']); }
+    const created = await request.post('/api/projects', { data: {
+      name: title('repo-tests'), dirs: [{ path: root, primary: true }, { path: a }],
+      verify_enabled: true, verify_dirs: [a], test_command: 'legacy'
+    }});
+    expect(created.ok()).toBeTruthy();
+    const project = await created.json();
+    await page.goto('/');
+    await page.click('#settingsBtn');
+    await page.getByRole('tab', { name: '项目管理' }).click();
+    const row = page.locator('#projList .proj-row[data-pid="' + project.id + '"]');
+    await row.click();
+    const input = page.locator('#p-test-targets');
+    const value = a + ' | node a.mjs\n' + b + ' | node b.mjs';
+    await input.fill(value);
+    await page.locator('#projForm button[type="submit"]').click();
+    await expect(page.locator('#projDlg')).not.toBeVisible();
+    const saved = (await (await request.get('/api/projects')).json()).projects.find(p => p.id === project.id);
+    expect(saved.test_targets).toEqual([{ workspace:a, command:'node a.mjs' }, { workspace:b, command:'node b.mjs' }]);
+    expect(saved.test_command).toBe('legacy');
+    expect(saved.verify_dirs).toEqual([a]);
+    expect(saved.verify_authorized_at).toBe(project.verify_authorized_at);
+    await row.click();
+    await expect(input).toHaveValue(value);
+  } finally { fs.rmSync(root, { recursive:true, force:true }); }
 });

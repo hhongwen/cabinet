@@ -17,6 +17,7 @@ import crypto from 'node:crypto';
 import { openSqlite, applySchema, migrateFromJson } from './storage.mjs';
 import { bundleReferences } from './backup.mjs';
 import { resolveAttachment } from './attachment-paths.mjs';
+import { normalizeTestCommand, normalizeTestTargets } from './project-test-config.mjs';
 import {
   DEFAULT_FEISHU_SETTINGS, FEISHU_DM_DEFAULT, FEISHU_OPEN_GROUP_CODEX_ERROR,
   validateFeishuStyleRule, isOpenFeishuProject, normalizeFeishuSettings,
@@ -365,6 +366,7 @@ export function createCore(dataDir) {
       verify_dirs: parseJson(r.verify_dirs, []),
       verify_authorized_at: r.verify_authorized_at ?? null,
       test_command: r.test_command || '',
+      test_targets: parseJson(r.test_targets, []),
       // NULL = 未归档。归档项目不出现在侧栏和下拉里，但历史任务仍能显示项目名
       archived_at: r.archived_at ?? null,
       // 前端不该把「默认」这个字符串写死两遍，语义从接口里给
@@ -944,6 +946,7 @@ export function createCore(dataDir) {
       verify_dirs: [],
       verify_authorized_at: null,
       test_command: normalizeTestCommand(opts.test_command),
+      test_targets: normalizeTestTargets(opts.test_targets ?? [], Array.isArray(opts.dirs) ? opts.dirs.map(normalizeDir).filter(x => x.path) : []),
       // 新项目排到最后，不能插到「默认」前面 —— 那个位置是收件筐的
       sort_order: nextSortOrder(),
       created_at: nowIso(),
@@ -951,11 +954,11 @@ export function createCore(dataDir) {
     };
     d.run(
       `INSERT INTO projects (id, name, aliases, dirs, sort_order, created_at, updated_at,
-         verify_enabled, verify_model, verify_dirs, verify_authorized_at, test_command)
-       VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+         verify_enabled, verify_model, verify_dirs, verify_authorized_at, test_command, test_targets)
+       VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
       [proj.id, proj.name, JSON.stringify(proj.aliases), JSON.stringify(proj.dirs),
         proj.sort_order, proj.created_at, proj.updated_at,
-        0, null, '[]', null, proj.test_command]
+        0, null, '[]', null, proj.test_command, JSON.stringify(proj.test_targets)]
     );
     // 新建时允许一次保存默认 Agent/模型和查证授权：前端「添加源目录默认勾选
     // 只读查证」后不需要再补一次 PATCH。没传的字段保持默认（查证仍关闭）。
@@ -972,12 +975,6 @@ export function createCore(dataDir) {
   function nextSortOrder() {
     const r = conn().get('SELECT MAX(sort_order) AS m FROM projects');
     return Number(r?.m || 0) + 1;
-  }
-
-  function normalizeTestCommand(value) {
-    const command = String(value || '').trim();
-    if (command.length > 2000 || /[\x00\r\n]/.test(command)) throw new Error('测试命令只能是一行，最多 2000 字符');
-    return command;
   }
 
   function updateProject(id, fields = {}) {
@@ -1011,6 +1008,9 @@ export function createCore(dataDir) {
       next.default_model = m || null;
     }
     if (fields.test_command !== undefined) next.test_command = normalizeTestCommand(fields.test_command);
+    if (fields.test_targets !== undefined || fields.dirs !== undefined) {
+      next.test_targets = normalizeTestTargets(fields.test_targets !== undefined ? fields.test_targets : next.test_targets, next.dirs);
+    }
 
     // 1B-0：查证授权只能显式开启；目录范围必须是项目源目录的子集。
     const authBefore = JSON.stringify({
@@ -1074,13 +1074,13 @@ export function createCore(dataDir) {
         `UPDATE projects
             SET name = ?, aliases = ?, dirs = ?, default_agent = ?, default_model = ?,
                 archived_at = ?, verify_enabled = ?, verify_model = ?, verify_dirs = ?,
-                verify_authorized_at = ?, test_command = ?, updated_at = ?
+                verify_authorized_at = ?, test_command = ?, test_targets = ?, updated_at = ?
           WHERE id = ?`,
         [next.name, JSON.stringify(next.aliases), JSON.stringify(next.dirs),
           next.default_agent ?? null, next.default_model ?? null, next.archived_at ?? null,
           next.verify_enabled ? 1 : 0, next.verify_model ?? null,
           JSON.stringify(next.verify_dirs || []), next.verify_authorized_at ?? null,
-          next.test_command, next.updated_at, id]
+          next.test_command, JSON.stringify(next.test_targets), next.updated_at, id]
       );
       // 任务上的冗余项目名跟着改，保持「外部直接读」的那个便利
       if (next.name !== cur.name) {

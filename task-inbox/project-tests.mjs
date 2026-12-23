@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-import { gitWorkspaceRoot, openWorkspaceSnapshots } from './workspace-version.mjs';
+import { openWorkspaceSnapshots } from './workspace-version.mjs';
+import { resolveProjectTest } from './project-test-config.mjs';
 
 const TIMEOUT = 5 * 60 * 1000;
 const LOG_LIMIT = 95_000;
@@ -64,18 +65,8 @@ function runCommand(command, cwd, signal, timeoutMs) {
   });
 }
 
-function projectTestDirectory(project, workspace) {
-  const dirs = [...project.dirs].sort((a, b) => Number(b.primary) - Number(a.primary));
-  for (const { path } of dirs) {
-    try {
-      if (gitWorkspaceRoot(path) === workspace) return fs.realpathSync(path);
-    } catch { /* 项目可同时登记其他目录 */ }
-  }
-  throw new Error('变更所属工作区不在该项目配置的目录内');
-}
-
 export async function runProjectTest({ core, runner, task, project, diffId, requirementHash, timeoutMs = TIMEOUT, signal: outerSignal }) {
-  if (!project?.test_command || project.archived_at) throw new Error('请先在项目设置中配置本地测试命令');
+  if (!project || project.archived_at) throw new Error('请先在项目设置中配置本地测试命令');
   if (['paused', 'taken_over'].includes(task.runtime_state) || task.archived_at || task.merged_into) {
     throw new Error('当前任务无法执行测试');
   }
@@ -90,15 +81,24 @@ export async function runProjectTest({ core, runner, task, project, diffId, requ
     throw new Error('需求或共识已更新，请先登记当前版本的变更');
   }
   const workspace = diff.meta.workspace;
-  const cwd = projectTestDirectory(project, workspace);
+  const config = resolveProjectTest(project, workspace);
+  if (!config) throw new Error('请先在项目设置中配置本地测试命令');
+  const { command, cwd } = config;
   return runner.withWorkspaceTest(workspace, async signal => {
+    const latest = core.listArtifacts(task.id, { kind: 'diff', limit: 200 })
+      .find(artifact => artifact.check_state === 'checked');
+    if (latest?.id !== diff.id || latest.sha256 !== diff.sha256
+      || diff.meta.context_version !== (core.getTaskContext(task.id)?.version || 0)) {
+      throw new Error('需求、共识或本轮变更已更新，请先登记当前版本的变更');
+    }
     const before = readWorkspaceVersion(workspace);
     if (!matchesDiffVersion(before, diff)) throw new Error('工作区已变化，请先登记当前版本的变更');
     const currentProject = core.getProject(project.id);
-    if (currentProject?.test_command !== project.test_command || projectTestDirectory(currentProject, workspace) !== cwd) {
+    const currentConfig = resolveProjectTest(currentProject, workspace);
+    if (currentConfig?.command !== command || currentConfig?.cwd !== cwd) {
       throw new Error('测试配置已变化');
     }
-    const result = await runCommand(project.test_command, cwd, outerSignal ? AbortSignal.any([signal, outerSignal]) : signal, timeoutMs);
+    const result = await runCommand(command, cwd, outerSignal ? AbortSignal.any([signal, outerSignal]) : signal, timeoutMs);
     let note = '';
     if (result.status === 'finished') {
       try {
@@ -113,7 +113,7 @@ export async function runProjectTest({ core, runner, task, project, diffId, requ
     if (result.status === 'interrupted') note = '测试已停止';
     if (result.status === 'spawn_failed') note = '测试进程启动失败';
     return core.recordTestEvidence({
-      taskId: task.id, command: project.test_command, diffArtifactId: diff.id,
+      taskId: task.id, command, diffArtifactId: diff.id,
       log: note ? note + '\n' + result.log : result.log,
       exitCode: result.exitCode, note, requirementHash,
       execution: { ...before, cwd, workspace, project_id: project.id, status: result.status }

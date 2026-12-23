@@ -563,8 +563,16 @@ console.log('\n=== 6c5d. 有效开发结果自动送固定审阅 ===');
   execFileSync('git', ['-C', repo, 'add', '-A']);
   execFileSync('git', ['-C', repo, 'commit', '-qm', 'baseline']);
 
+  const second = path.join(tmp, 'auto-review-repo-b');
+  fs.mkdirSync(second);
+  fs.writeFileSync(path.join(second, 'base.txt'), 'base\n');
+  fs.writeFileSync(path.join(second, 'other-test.mjs'), 'console.log("second-project-test");\n');
+  execFileSync('git', ['-C', second, 'init', '-q', '-b', 'feat/test']);
+  execFileSync('git', ['-C', second, 'add', '-A']);
+  execFileSync('git', ['-C', second, '-c', 'user.email=auto@example.com', '-c', 'user.name=Auto', 'commit', '-qm', 'baseline']);
   const configured = await call('POST', '/api/projects', {
-    name: 'HTTP 送审与项目测试', dirs: [{ path: repo, primary: true }], test_command: 'node project-test.mjs'
+    name: 'HTTP 送审与项目测试', dirs: [{ path: path.dirname(repo), primary: true }], test_command: 'node unconfigured-command.mjs',
+    test_targets: [{ workspace: repo, command: 'node project-test.mjs' }, { workspace: second, command: 'node other-test.mjs' }]
   });
   const t = core.add({ title: '自动送审任务', project_id: configured.data.id });
   core.saveTaskContext(t.id, { body: '目标：开发结果自动送审', expectedVersion: 0 });
@@ -598,6 +606,21 @@ console.log('\n=== 6c5d. 有效开发结果自动送固定审阅 ===');
   eq('执行结果登记为 Cabinet 证据', tested.data.artifact?.meta.test_origin, 'cabinet');
   eq('执行日志确实来自子进程', fs.readFileSync(core.artifactPath(tested.data.artifact.id), 'utf8').trim(),
     'configured-project-test');
+  const secondTask = core.add({ title: '第二仓库任务', project_id: configured.data.id });
+  core.saveTaskContext(secondTask.id, { body: '目标：第二仓库', expectedVersion: 0 });
+  const secondDev = core.createSession({ taskId: secondTask.id, role: 'dev', agent: 'opencode', workingDirectory: second });
+  await call('POST', '/api/sessions/' + encodeURIComponent(secondDev.id) + '/turns', { text: 'AUTO_DIFF 第二仓库真实改动' });
+  await new Promise(res => setTimeout(res, 400));
+  const [secondDiff] = core.listArtifacts(secondTask.id, { kind: 'diff' });
+  const secondTest = await call('POST', '/api/tasks/' + secondTask.id + '/run-tests', { diffArtifactId: secondDiff.id });
+  eq('第二仓库执行对应命令', secondTest.data.artifact?.meta.command, 'node other-test.mjs');
+  eq('第二仓库实际日志对应', fs.readFileSync(core.artifactPath(secondTest.data.artifact.id), 'utf8').trim(), 'second-project-test');
+  await call('PATCH', '/api/projects/' + configured.data.id, {
+    test_targets: [{ workspace: repo, command: 'node project-test.mjs' }]
+  });
+  const missing = await call('POST', '/api/tasks/' + secondTask.id + '/run-tests', { diffArtifactId: secondDiff.id });
+  eq('缺少第二仓库配置时不回退', missing.status, 400);
+  ok('明确指出仓库未配置', /未配置该仓库/.test(missing.data.error));
   fs.appendFileSync(path.join(repo, 'base.txt'), 'changed after testing\n', 'utf8');
   const staleTest = await call('POST', '/api/tasks/' + t.id + '/run-tests', { diffArtifactId: diff.id });
   eq('当前工作区与 Diff 不同则拒绝测试', staleTest.status, 400);

@@ -12,6 +12,7 @@ import {
   buildMaterialPreview, parseReviewResult, REVIEW_OUTPUT, REVIEW_SCHEMA, ROLE_PROMPTS
 } from './collaboration.mjs';
 import { matchesDiffVersion, readWorkspaceVersion, runProjectTest } from './project-tests.mjs';
+import { hasTestTargets, resolveProjectTest, selectedTestCommand } from './project-test-config.mjs';
 import { matchingCommit, gitWorktreeStatus } from './workspace-version.mjs';
 import { deliveryChecklist, signOffDelivery, startReview } from './review.mjs';
 import { skillText } from './skills.mjs';
@@ -560,7 +561,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
               dev_session_id: latestDevTurn.session_id,
               diff_id: diff.id,
               test_id: null,
-              test_command: projectFor(task)?.test_command || '',
+              test_command: selectedTestCommand(projectFor(task), diff.meta.workspace),
               review: null,
               review_id: null,
               review_turn_id: null,
@@ -1466,7 +1467,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
           let current = checkJob(id, job, { chain: true });
           const project = projectFor(current);
           if (!project) throw new Error('找不到任务项目');
-          info.test_command = project.test_command || '';
+          info.test_command = '';
           ensureContext();
           const diff = resolveDeliveryDiff(current, project, currentDevTurn);
           activeDiff = diff;
@@ -1486,7 +1487,9 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
           }
 
           checkBudget();
-          if (project.test_command) {
+          const testConfig = resolveProjectTest(project, diff.meta.workspace);
+          info.test_command = testConfig?.command || '';
+          if (testConfig) {
             setJobLive(id, job, 'testing', '自动运行项目测试 · 第 ' + (round + 1) + ' 轮');
             info.state = 'test_failed';
             const test = await runProjectTest({
@@ -1603,11 +1606,12 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
           }
           const finalTask = core.getTask(id);
           ensureContext();
+          const finalTestConfig = resolveProjectTest(project, finalDiff?.meta?.workspace);
           const original = core.latestReviewPolicy(id);
           const policy = original && !original.revoked_at ? original : core.createReviewPolicy({
             taskId: id, acceptanceItems: acceptanceItems(core.getTaskContext(id)?.body || finalTask.brief),
-            maxRounds: 1, requireDiff: true, requireTest: !!project?.test_command,
-            requireCabinetTest: !!project?.test_command
+            maxRounds: 1, requireDiff: true, requireTest: !!finalTestConfig,
+            requireCabinetTest: !!finalTestConfig
           });
           const { review, evaluation } = startReview(core, id, { policyId: policy.id, delivery: true });
           info.review_id = review.id;
@@ -1703,7 +1707,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
       throw new Error('找不到对应的开发回合');
     }
     const done = runDeliveryPipeline(task, session, turn, { confirmedDiffId: diff.id });
-    setLive(id, project.test_command ? 'testing' : 'reviewing', recovery === 'attribute' ? '已确认改动归属，正在继续交付验收' : '正在恢复验收，不会自动修改代码');
+    setLive(id, (project.test_command || hasTestTargets(project)) ? 'testing' : 'reviewing', recovery === 'attribute' ? '已确认改动归属，正在继续交付验收' : '正在恢复验收，不会自动修改代码');
     return { queued: true, done };
   }
 
@@ -1831,7 +1835,9 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     if (ackId !== sheet.id) {
       throw new Error('交付单已变化，请重新核对');
     }
-    const command = projectFor(task)?.test_command;
+    const project = projectFor(task);
+    const workspace = core.getArtifact(sheet.diff_id)?.meta?.workspace;
+    const command = hasTestTargets(project) ? resolveProjectTest(project, workspace)?.command : project?.test_command;
     if (command && core.getArtifact(sheet.test_id)?.meta?.command !== command) {
       throw new Error('项目测试命令已更新，请重新核对交付');
     }

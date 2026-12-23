@@ -956,6 +956,7 @@ function openProjectEditor(id){
   projModelCombo.setValue(p?.default_model || '');
   projModelCombo.refresh();
   $('#p-test-command').value = p?.test_command || '';
+  $('#p-test-targets').value = (p?.test_targets || []).map(t => t.workspace + ' | ' + t.command).join('\n');
   $('#p-verify').checked = !!p?.verify_enabled;
   projVerifyModelCombo.setValue(p?.verify_model || '');
   projVerifyModelCombo.refresh();
@@ -1034,9 +1035,24 @@ $('#projForm')?.addEventListener('submit', async e => {
   const defaultAgent = $('#p-agent').value || null;
   const defaultModel = (projModelCombo ? projModelCombo.value() : '') || null;
   const testCommand = $('#p-test-command').value.trim();
+  const testTargets = [];
+  for (const line of $('#p-test-targets').value.split(/\r?\n/).filter(x => x.trim())) {
+    const at = line.indexOf('|');
+    if (at <= 0 || !line.slice(at + 1).trim()) {
+      dialogError(e.currentTarget, '仓库测试配置格式：Git 根目录绝对路径 | 测试命令'); return;
+    }
+    testTargets.push({ workspace: line.slice(0, at).trim(), command: line.slice(at + 1).trim() });
+  }
   const verifyEnabled = $('#p-verify').checked;
   const verifyModel = (projVerifyModelCombo ? projVerifyModelCombo.value() : '') || null;
-  const verifyDirs = verifyEnabled ? dirs.map(d => d.path) : [];
+  const original = editor.id && ((store.projects || []).find(p => p.id === editor.id) || archivedProjects.find(p => p.id === editor.id));
+  // 编辑测试配置时不能把原有部分查证授权扩展到全部源目录。
+  const verifyDirs = verifyEnabled ? (original?.verify_enabled
+    ? (original.verify_dirs || []).filter(p => dirs.some(d => d.path === p))
+    : dirs.map(d => d.path)) : [];
+  if (verifyEnabled && !verifyDirs.length) {
+    dialogError(e.currentTarget, '查证授权目录为空，请关闭查证或恢复原授权目录'); return;
+  }
   const verifyPatch = {
     verify_enabled: verifyEnabled,
     verify_model: verifyModel,
@@ -1046,13 +1062,13 @@ $('#projForm')?.addEventListener('submit', async e => {
   try {
     if (editor.id) {
       await api('PATCH', '/api/projects/' + encodeURIComponent(editor.id), {
-        name, aliases, dirs, default_agent: defaultAgent, default_model: defaultModel, test_command: testCommand,
+        name, aliases, dirs, default_agent: defaultAgent, default_model: defaultModel, test_command: testCommand, test_targets: testTargets,
         ...verifyPatch
       });
     } else {
       // 新建接口现在支持一次保存默认 Agent/模型与查证授权。
       await api('POST', '/api/projects', {
-        name, aliases, dirs, test_command: testCommand,
+        name, aliases, dirs, test_command: testCommand, test_targets: testTargets,
         default_agent: defaultAgent, default_model: defaultModel,
         ...verifyPatch
       });

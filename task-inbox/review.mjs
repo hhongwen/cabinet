@@ -8,6 +8,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { requirementHash } from './verification.mjs';
 import { matchesDiffVersion, readWorkspaceVersion } from './project-tests.mjs';
+import { hasTestTargets, selectedTestCommand } from './project-test-config.mjs';
 
 export const REVIEW_STATUSES = ['waiting_decision', 'running', 'closed', 'blocked', 'paused', 'cancelled'];
 
@@ -61,15 +62,17 @@ export function evaluateReview({ task, policy, context, artifacts = [], rounds =
     const covered = row ? satisfied(row.status) : confirmation?.mode === 'manual' || !!evidence;
     checks.push(check('acceptance:' + item.id, covered, covered ? '' : '待验收：' + item.id + ' ' + item.text + (row?.reason ? '（' + row.reason + '）' : '')));
   }
-  const requireCabinetTest = policy?.require_cabinet_test === true;
-  const command = project?.test_command || '';
+  const mapped = hasTestTargets(project);
+  const requireCabinetTest = mapped || policy?.require_cabinet_test === true;
+  const command = selectedTestCommand(project, latestDiff?.meta?.workspace);
   const recordedTests = currentArtifacts.filter(a =>
     ['test', 'log'].includes(a.kind) && String(a.meta?.command || '').trim());
   const boundTests = latestDiff ? recordedTests.filter(a =>
     a.meta.diff_id === latestDiff.id && a.meta.diff_sha256 === latestDiff.sha256) : [];
   const currentTests = boundTests.filter(a => {
     if (a.meta.test_origin !== 'cabinet') return !requireCabinetTest;
-    return !!command && a.meta.command === command && a.meta.execution?.project_id === project.id;
+    return !!command && a.meta.command === command && a.meta.execution?.project_id === project.id
+      && (!mapped || (a.meta.execution?.workspace === latestDiff?.meta?.workspace && a.meta.execution?.cwd === latestDiff?.meta?.workspace));
   });
   const latestByCommand = new Map();
   for (const test of currentTests) {
@@ -97,6 +100,7 @@ export function evaluateReview({ task, policy, context, artifacts = [], rounds =
     else if (boundTests.length) testReason = '当前 Diff 的 Cabinet 测试与项目现有配置不一致。请重跑项目测试或登记实际测试结果。';
     else if (latestDiff && recordedTests.length) testReason = '已有测试未绑定最新 Diff。请对最新改动重跑测试。';
   }
+  if (mapped && !command) testReason = '未配置该仓库测试命令，或测试仓库路径已失效。请在项目设置中核对。';
   checks.push(check('evidence:test', !requireTest || tests.length > 0, testReason));
   if (reqHash && context && context.requirement_hash
     && context.requirement_hash !== reqHash) {
