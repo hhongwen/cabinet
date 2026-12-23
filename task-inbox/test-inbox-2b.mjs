@@ -42,6 +42,7 @@ console.log('\n=== 1. 全局待决定与去重 ===');
   ok('保留来源 ID', dup.source_ids.includes(a.id) && dup.source_ids.includes(b.id));
   eq('下一步可读', dup.next_action, '选择选项并确认');
   eq('任务标题带入', dup.task_title, '2B 待决定任务');
+  eq('去重保留后端短任务号', dup.task_no, task.no);
   eq('优先级带入', dup.priority, 'p1');
 }
 
@@ -81,6 +82,7 @@ console.log('\n=== 4. 审理上报与用量记录 ===');
   eq('上报标记', r.reported, true);
   eq('上报备注', r.report_note, '已上报');
   eq('用量记录', r.usage.input_tokens, 10);
+  eq('待审理任务号匹配任务', core.listOpenReviewCases().find(x => x.id === c.id)?.task_no, task.no);
 }
 
 core.close();

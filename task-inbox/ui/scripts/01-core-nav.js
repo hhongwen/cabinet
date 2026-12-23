@@ -360,7 +360,7 @@ function renderDecisionInbox(force = false){
   const reviewRows = shownReviews.map(r =>
     '<button type="button" class="mini-btn dec-inbox-row" data-task="' + esc(r.task_id)
     + '" data-record="' + esc(r.id) + '" data-section="review">'
-    + '<span class="dec-inbox-q">审理待确认：' + esc(r.task_title || r.task_id) + '</span>'
+    + '<span class="dec-inbox-q">审理待确认：' + esc([r.task_no, r.task_title || r.task_id].filter(Boolean).join(' · ')) + '</span>'
     + '<span class="dec-inbox-meta">' + esc(r.project || '') + ' · ' + esc(REVIEW_LABEL[r.status] || r.status)
     + (r.acceptance ? ' · 验收：' + esc(r.acceptance) : '')
     + '</span></button>');
@@ -368,7 +368,7 @@ function renderDecisionInbox(force = false){
     '<button type="button" class="mini-btn dec-inbox-row" data-task="' + esc(d.task_id)
     + '" data-record="' + esc(d.id) + '" data-section="decisions">'
     + '<span class="dec-inbox-q">' + esc(d.question) + '</span>'
-    + '<span class="dec-inbox-meta">' + esc(d.task_title || '') + ' · ' + esc(d.project || '')
+    + '<span class="dec-inbox-meta">' + esc([d.task_no,d.task_title,d.project].filter(Boolean).join(' · '))
     + ' · ' + esc(DECISION_LABEL[d.status] || d.status) + ' · ' + esc(d.next_action || '') + ' · ' + esc(ago(d.created_at)) + '</span>'
     + (d.duplicate_count > 1 ? '<span class="dec-inbox-meta">合并 ' + d.duplicate_count + ' 条重复决策</span>' : '')
     + '</button>');

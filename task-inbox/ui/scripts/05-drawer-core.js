@@ -154,6 +154,8 @@ function drOpen(id, { section, record, opener } = {}){
   const drInput = $('#drInput');
   drInput.value = drChatDrafts.get(id) || '';
   $('#drTitle').textContent = '正在加载任务…';
+  $('#drNo').textContent = '';
+  $('#drNo').hidden = true;
   $('#drFields').textContent = '';
   $('#drLock').textContent = '';
   drSetOverview('');

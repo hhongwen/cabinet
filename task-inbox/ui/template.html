@@ -168,7 +168,7 @@
             <span class="filters-ico" aria-hidden="true">
               <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4"/></svg>
             </span>
-            <input type="search" id="fltSearch" class="flt-search" placeholder="搜索任务…" aria-label="搜索任务">
+            <input type="search" id="fltSearch" class="flt-search" placeholder="搜索编号 / 关键词…" aria-label="搜索任务">
             <select id="project" class="sel-native"><option value="">全部项目</option></select>
             <select id="priority" class="sel-native">
               <option value="">全部优先级</option>
@@ -534,6 +534,7 @@
   <div class="dr-pane">
     <div class="dr-head">
       <div class="ttl">
+        <span class="task-no" id="drNo" hidden></span>
         <b id="drTitle" title="点一下改标题"></b>
         <div class="dr-meta" id="drMeta"><div class="dr-fields" id="drFields"></div></div>
         <!-- 被合并的卡在这里说明「为什么改不动」。空的时候不占位 -->

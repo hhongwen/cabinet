@@ -274,3 +274,64 @@ test('快捷澄清可填入有效推荐项但不自动提交', async ({ page, re
   await expect(mode.locator('input[value="常规模式"]')).toBeChecked();
   expect((await allTasks(request)).find(t => t.id === task.id).dev_ready).toBe(false);
 });
+
+test('短任务号统一显示在看板、抽屉、待决定、工作台和表格，支持搜索', async ({ page, request }) => {
+  const project = await newProject(request, title('p-task-no'));
+  const task = await addTask(request, project, { title: title('核对编号'), priority:'p0' });
+  const other = await addTask(request, project, { title: title('其他编号') });
+  expect(task.no).toMatch(/^T-\d{3,}$/);
+  expect(other.no).not.toBe(task.no);
+  const ctx = await request.post('/api/tasks/' + task.id + '/context', {
+    data: { body:'目标：核对短任务号', expectedVersion:0 }
+  });
+  expect(ctx.ok()).toBeTruthy();
+  const question = title('确认编号？');
+  const decision = await request.post('/api/tasks/' + task.id + '/decisions', {
+    data: { question, options: [{id:'a',label:'A'},{id:'b',label:'B'}] }
+  });
+  expect(decision.ok()).toBeTruthy();
+  const policy = await request.post('/api/tasks/' + task.id + '/review-policies', {
+    data: { acceptanceItems:['编号可见'], requireDiff:false, requireTest:false, autoClose:false }
+  });
+  expect(policy.ok()).toBeTruthy();
+  const review = await request.post('/api/tasks/' + task.id + '/review/start', { data:{} });
+  expect(review.ok()).toBeTruthy();
+  await page.goto('/');
+  await expect.soft(page.locator('#workspace [data-id="' + task.id + '"]')).toContainText(task.no);
+  await page.locator('#navDecisions').click();
+  const dlg = page.locator('#decDlg');
+  await expect(dlg).toBeVisible();
+  await expect.soft(dlg.locator('[data-task="' + task.id + '"][data-section="decisions"]')).toContainText(task.no);
+  await expect.soft(dlg.locator('[data-task="' + task.id + '"][data-section="review"]')).toContainText(task.no);
+  await page.keyboard.press('Escape');
+  await page.locator('#navMenu [data-filter="all"]').click();
+  const card = page.locator('.card[data-id="' + task.id + '"]');
+  await expect.soft(card).toContainText(task.no);
+  await card.click();
+  const number = page.locator('#drNo');
+  await expect(number).toBeVisible();
+  await expect(number).toHaveText(task.no);
+  // 编号与标题是两份独立字段；改标题不改变任务号。
+  await expect(page.locator('#drTitle')).toHaveText(task.title);
+  await page.locator('#drTitle').click();
+  await expect(number).toHaveText(task.no);
+  const renamed = title('核对编号-已改标题');
+  const editTitle = page.getByLabel('任务标题', {exact:true});
+  await editTitle.fill(renamed);
+  await editTitle.press('Enter');
+  await expect(page.locator('#drTitle')).toHaveText(renamed);
+  await expect(number).toHaveText(task.no);
+  await page.keyboard.press('Escape');
+  await page.locator('.card[data-id="' + other.id + '"]').click();
+  await expect.soft(page.locator('#drNo')).toHaveText(other.no);
+  await page.keyboard.press('Escape');
+  await page.locator('[data-view="table"]').click();
+  await expect(page.locator('tr[data-id="' + task.id + '"]')).toContainText(task.no);
+  const search = page.locator('#fltSearch');
+  await search.fill(task.no.toLowerCase());
+  await expect.soft(page.locator('tr[data-id="' + task.id + '"]')).toBeVisible();
+  await expect(page.locator('tr[data-id="' + other.id + '"]')).toHaveCount(0);
+  await page.locator('[data-view="board"]').click();
+  await expect.soft(card).toBeVisible();
+  await expect(page.locator('.card[data-id="' + other.id + '"]')).toHaveCount(0);
+});

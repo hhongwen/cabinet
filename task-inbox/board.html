@@ -1087,7 +1087,9 @@ select.sel-fallback{max-width:100%;min-height:36px;color:var(--ink);background:v
 }
 .card:active{cursor:grabbing;transform:none;box-shadow:inset 0 1px 3px rgba(120,136,142,.14)}
 .card:before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--bar,var(--p3))}
-.card .t{font-size:14px;line-height:1.5;word-break:break-word;color:var(--text-1)}
+.task-no{font:12px/1.75 var(--font-mono);color:var(--text-2);white-space:nowrap;flex-shrink:0}
+.card-heading{display:flex;align-items:flex-start;gap:6px}
+.card .t{min-width:0;font-size:14px;line-height:1.5;word-break:break-word;color:var(--text-1)}
 .card.done .t{color:var(--text-3);text-decoration:line-through;text-decoration-color:rgba(139,149,153,.6)}
 /* meta 行固定高度：有没有标签、标签几个，卡片高度都只由标题行数决定 */
 .meta{display:flex;align-items:center;gap:4px;margin-top:7px;flex-wrap:nowrap;overflow:hidden;height:18px}
@@ -2527,7 +2529,7 @@ body.solo #collapseBtn{display:none}
             <span class="filters-ico" aria-hidden="true">
               <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4"/></svg>
             </span>
-            <input type="search" id="fltSearch" class="flt-search" placeholder="搜索任务…" aria-label="搜索任务">
+            <input type="search" id="fltSearch" class="flt-search" placeholder="搜索编号 / 关键词…" aria-label="搜索任务">
             <select id="project" class="sel-native"><option value="">全部项目</option></select>
             <select id="priority" class="sel-native">
               <option value="">全部优先级</option>
@@ -2893,6 +2895,7 @@ body.solo #collapseBtn{display:none}
   <div class="dr-pane">
     <div class="dr-head">
       <div class="ttl">
+        <span class="task-no" id="drNo" hidden></span>
         <b id="drTitle" title="点一下改标题"></b>
         <div class="dr-meta" id="drMeta"><div class="dr-fields" id="drFields"></div></div>
         <!-- 被合并的卡在这里说明「为什么改不动」。空的时候不占位 -->
@@ -3338,7 +3341,7 @@ function renderDecisionInbox(force = false){
   const reviewRows = shownReviews.map(r =>
     '<button type="button" class="mini-btn dec-inbox-row" data-task="' + esc(r.task_id)
     + '" data-record="' + esc(r.id) + '" data-section="review">'
-    + '<span class="dec-inbox-q">审理待确认：' + esc(r.task_title || r.task_id) + '</span>'
+    + '<span class="dec-inbox-q">审理待确认：' + esc([r.task_no, r.task_title || r.task_id].filter(Boolean).join(' · ')) + '</span>'
     + '<span class="dec-inbox-meta">' + esc(r.project || '') + ' · ' + esc(REVIEW_LABEL[r.status] || r.status)
     + (r.acceptance ? ' · 验收：' + esc(r.acceptance) : '')
     + '</span></button>');
@@ -3346,7 +3349,7 @@ function renderDecisionInbox(force = false){
     '<button type="button" class="mini-btn dec-inbox-row" data-task="' + esc(d.task_id)
     + '" data-record="' + esc(d.id) + '" data-section="decisions">'
     + '<span class="dec-inbox-q">' + esc(d.question) + '</span>'
-    + '<span class="dec-inbox-meta">' + esc(d.task_title || '') + ' · ' + esc(d.project || '')
+    + '<span class="dec-inbox-meta">' + esc([d.task_no,d.task_title,d.project].filter(Boolean).join(' · '))
     + ' · ' + esc(DECISION_LABEL[d.status] || d.status) + ' · ' + esc(d.next_action || '') + ' · ' + esc(ago(d.created_at)) + '</span>'
     + (d.duplicate_count > 1 ? '<span class="dec-inbox-meta">合并 ' + d.duplicate_count + ' 条重复决策</span>' : '')
     + '</button>');
@@ -4682,7 +4685,7 @@ function matches(t){
   if (filters.q) {
     const q = String(filters.q).trim().toLowerCase();
     if (q) {
-      const hay = [t.id, t.title, t.project, t.assignee, t.brief, t.payload?.text].filter(Boolean).join('\n').toLowerCase();
+      const hay = [t.no, t.id, t.title, t.project, t.assignee, t.brief, t.payload?.text].filter(Boolean).join('\n').toLowerCase();
       if (!hay.includes(q)) return false;
     }
   }
@@ -4884,7 +4887,7 @@ function cardHTML(t){
   return `
     <div class="${klass}" draggable="${draggable}" data-id="${esc(t.id)}" tabindex="0"
          style="--bar:${PRI_COLOR[t.priority] || 'var(--p3)'}">
-      <div class="t">${esc(t.title)}</div>
+      <div class="card-heading">${t.no ? `<span class="task-no">${esc(t.no)}</span>` : ''}<div class="t">${esc(t.title)}</div></div>
       ${gap}${warnLine}
       <div class="meta">${meta.join('')}${projBadge}${cls}<span class="time">${ago(t.created_at)}</span></div>
       ${foldHead}${foldBody}
@@ -4961,7 +4964,7 @@ function workspaceGroup(key,title,rows,empty=''){
   const limit = workspaceLimits.get(key) || (key === 'attention' ? 6 : 4);
   const list = rows.slice(0,limit).map(({t,label,action,detail,section,record}) => {
     const project = isInbox(t.project) ? '未分配' : t.project;
-    const meta = [project,detail && t.title,label].filter(Boolean).join(' · ');
+    const meta = [t.no,project,detail && t.title,label].filter(Boolean).join(' · ');
     return '<button type="button" class="ws-row" data-id="' + esc(t.id)
       + '" data-section="' + esc(section) + '" data-record="' + esc(record) + '">'
       + '<span class="ws-copy"><strong>' + esc(detail || t.title) + '</strong><small>' + esc(meta) + '</small></span>'
@@ -6704,6 +6707,8 @@ function drOpen(id, { section, record, opener } = {}){
   const drInput = $('#drInput');
   drInput.value = drChatDrafts.get(id) || '';
   $('#drTitle').textContent = '正在加载任务…';
+  $('#drNo').textContent = '';
+  $('#drNo').hidden = true;
   $('#drFields').textContent = '';
   $('#drLock').textContent = '';
   drSetOverview('');
@@ -10881,6 +10886,9 @@ function drRenderHead(t){
   toggle.hidden = locked || !!t.archived_at || t.status === 'done';
   toggle.textContent = t.autopilot === false ? '开启自动接力' : '关闭自动接力';
   titleEl.textContent = t.title || '（无标题）';
+  const noEl = $('#drNo');
+  noEl.textContent = t.no || '';
+  noEl.hidden = !t.no;
   // 点标题进编辑态：只换 input，不用 contenteditable（那东西会把换行、
   // 粘贴富文本、IME 组合一堆行为一起放进来，收不住）
   // 被合并的卡不给这个入口 —— 后端也会拒，这里只是别让人白点一次。

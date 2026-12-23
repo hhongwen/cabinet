@@ -56,7 +56,9 @@
 }
 .card:active{cursor:grabbing;transform:none;box-shadow:inset 0 1px 3px rgba(120,136,142,.14)}
 .card:before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--bar,var(--p3))}
-.card .t{font-size:14px;line-height:1.5;word-break:break-word;color:var(--text-1)}
+.task-no{font:12px/1.75 var(--font-mono);color:var(--text-2);white-space:nowrap;flex-shrink:0}
+.card-heading{display:flex;align-items:flex-start;gap:6px}
+.card .t{min-width:0;font-size:14px;line-height:1.5;word-break:break-word;color:var(--text-1)}
 .card.done .t{color:var(--text-3);text-decoration:line-through;text-decoration-color:rgba(139,149,153,.6)}
 /* meta 行固定高度：有没有标签、标签几个，卡片高度都只由标题行数决定 */
 .meta{display:flex;align-items:center;gap:4px;margin-top:7px;flex-wrap:nowrap;overflow:hidden;height:18px}

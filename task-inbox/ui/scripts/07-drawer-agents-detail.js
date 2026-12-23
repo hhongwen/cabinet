@@ -1293,6 +1293,9 @@ function drRenderHead(t){
   toggle.hidden = locked || !!t.archived_at || t.status === 'done';
   toggle.textContent = t.autopilot === false ? '开启自动接力' : '关闭自动接力';
   titleEl.textContent = t.title || '（无标题）';
+  const noEl = $('#drNo');
+  noEl.textContent = t.no || '';
+  noEl.hidden = !t.no;
   // 点标题进编辑态：只换 input，不用 contenteditable（那东西会把换行、
   // 粘贴富文本、IME 组合一堆行为一起放进来，收不住）
   // 被合并的卡不给这个入口 —— 后端也会拒，这里只是别让人白点一次。

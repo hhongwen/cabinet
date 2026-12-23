@@ -2461,7 +2461,7 @@ export function createCore(dataDir) {
   } = sessionStore;
 
   decisionStore = createDecisionStore({
-    conn, nowIso, shortId, parseJson,
+    conn, nowIso, shortId, parseJson, seqLabel,
     getTask, requireTask, patch, openTurnsForTask, emitTaskActivity,
     getSession, getTurn, listArtifacts, getTaskContext, saveTaskContext,
     DECISION_STATUSES

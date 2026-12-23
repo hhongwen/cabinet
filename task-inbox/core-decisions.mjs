@@ -10,7 +10,7 @@ export const OPEN_DECISION_STATES = ['pending', 'needs_evidence', 'deferred'];
 export const OPEN_DECISION_SQL = '(' + OPEN_DECISION_STATES.map((s) => "'" + s + "'").join(',') + ')';
 
 export function createDecisionStore({
-  conn, nowIso, shortId, parseJson,
+  conn, nowIso, shortId, parseJson, seqLabel,
   getTask, requireTask, patch, openTurnsForTask, emitTaskActivity,
   getSession, getTurn, listArtifacts, getTaskContext, saveTaskContext,
   DECISION_STATUSES
@@ -744,7 +744,7 @@ export function createDecisionStore({
   function listOpenReviewCases(limit = 200, { all = false } = {}) {
     const n = Math.max(1, Math.min(500, Number(limit) || 200));
     return conn().all(
-      `SELECT r.*, t.title AS task_title, t.project, t.priority, t.runtime_state
+      `SELECT r.*, t.title AS task_title, t.seq_no AS task_seq_no, t.project, t.priority, t.runtime_state
          FROM review_cases r JOIN tasks t ON t.id = r.task_id
         WHERE r.status IN ('waiting_decision','blocked','paused')
           AND t.archived_at IS NULL AND t.merged_into IS NULL AND t.status <> 'done'
@@ -753,6 +753,7 @@ export function createDecisionStore({
     ).map((r) => ({
       ...rowToReviewCase(r),
       task_title: r.task_title || '',
+      task_no: seqLabel(r.task_seq_no),
       project: r.project || '',
       priority: r.priority || '',
       runtime_state: r.runtime_state || 'active'
@@ -812,7 +813,7 @@ export function createDecisionStore({
   function listOpenDecisions(limit = 200, { all = false } = {}) {
     const n = Math.max(1, Math.min(500, Number(limit) || 200));
     const rows = conn().all(
-      `SELECT d.*, t.title AS task_title, t.project, t.project_id, t.priority, t.status AS task_status,
+      `SELECT d.*, t.title AS task_title, t.seq_no AS task_seq_no, t.project, t.project_id, t.priority, t.status AS task_status,
               t.runtime_state, t.archived_at, t.merged_into
          FROM decisions d JOIN tasks t ON t.id = d.task_id
         WHERE d.status IN ${OPEN_DECISION_SQL}
@@ -823,7 +824,7 @@ export function createDecisionStore({
     );
     return rows.map((r) => ({
       ...rowToDecision(r),
-      task_title: r.task_title, project: r.project, project_id: r.project_id,
+      task_title: r.task_title, task_no: seqLabel(r.task_seq_no), project: r.project, project_id: r.project_id,
       priority: r.priority, task_status: r.task_status, runtime_state: r.runtime_state
     }));
   }

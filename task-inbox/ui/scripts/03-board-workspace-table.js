@@ -9,7 +9,7 @@ function matches(t){
   if (filters.q) {
     const q = String(filters.q).trim().toLowerCase();
     if (q) {
-      const hay = [t.id, t.title, t.project, t.assignee, t.brief, t.payload?.text].filter(Boolean).join('\n').toLowerCase();
+      const hay = [t.no, t.id, t.title, t.project, t.assignee, t.brief, t.payload?.text].filter(Boolean).join('\n').toLowerCase();
       if (!hay.includes(q)) return false;
     }
   }
@@ -211,7 +211,7 @@ function cardHTML(t){
   return `
     <div class="${klass}" draggable="${draggable}" data-id="${esc(t.id)}" tabindex="0"
          style="--bar:${PRI_COLOR[t.priority] || 'var(--p3)'}">
-      <div class="t">${esc(t.title)}</div>
+      <div class="card-heading">${t.no ? `<span class="task-no">${esc(t.no)}</span>` : ''}<div class="t">${esc(t.title)}</div></div>
       ${gap}${warnLine}
       <div class="meta">${meta.join('')}${projBadge}${cls}<span class="time">${ago(t.created_at)}</span></div>
       ${foldHead}${foldBody}
@@ -288,7 +288,7 @@ function workspaceGroup(key,title,rows,empty=''){
   const limit = workspaceLimits.get(key) || (key === 'attention' ? 6 : 4);
   const list = rows.slice(0,limit).map(({t,label,action,detail,section,record}) => {
     const project = isInbox(t.project) ? '未分配' : t.project;
-    const meta = [project,detail && t.title,label].filter(Boolean).join(' · ');
+    const meta = [t.no,project,detail && t.title,label].filter(Boolean).join(' · ');
     return '<button type="button" class="ws-row" data-id="' + esc(t.id)
       + '" data-section="' + esc(section) + '" data-record="' + esc(record) + '">'
       + '<span class="ws-copy"><strong>' + esc(detail || t.title) + '</strong><small>' + esc(meta) + '</small></span>'
