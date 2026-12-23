@@ -8,10 +8,12 @@
 // 不能确认的能力（导出、按 external messageID 核对）标 unknown，不假装支持。
 
 import fs from 'node:fs';
+import { createProcessTreeStopper } from './process-tree.mjs';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
 import { spawn, spawnSync } from 'node:child_process';
+import { reportedNumber, sumKnown, mergeUsageStep, knownUsage } from './usage-metrics.mjs';
 
 export function parseCodexEventLine(line) {
   const s = String(line || '').trim();
@@ -41,22 +43,19 @@ export function summarizeCodex(events, exitCode) {
   let resultText = '';
   let failed = false;
   let usage = null;
-  const count = value => Number.isFinite(value) ? Math.max(0, value) : 0;
   for (const e of events || []) {
     if (e.type === 'thread.started' && e.threadId) externalSessionId = e.threadId;
     if (e.type === 'turn.completed') {
       finalReason = 'completed';
       const { input_tokens, output_tokens, cached_input_tokens } = e.usage ?? {};
-      if ([input_tokens, output_tokens, cached_input_tokens].some(Number.isFinite)) {
-        usage ??= { input_tokens: 0, output_tokens: 0, reasoning_tokens: 0, cache_read_tokens: 0,
-          cache_write_tokens: 0, total_tokens: 0, cost: 0 };
-        const input = count(input_tokens);
-        const output = count(output_tokens);
-        usage.input_tokens += input;
-        usage.output_tokens += output;
-        usage.cache_read_tokens += Math.min(count(cached_input_tokens), input);
-        usage.total_tokens += input + output;
-      }
+      const input = reportedNumber(input_tokens);
+      const output = reportedNumber(output_tokens);
+      const read = reportedNumber(cached_input_tokens);
+      usage = mergeUsageStep(usage, {
+        input_tokens: input, output_tokens: output,
+        reasoning_tokens: null, cache_read_tokens: input !== null && read !== null ? Math.min(read, input) : read,
+        cache_write_tokens: null, total_tokens: sumKnown(input, output), cost: null
+      });
     }
     if (e.type === 'turn.failed' || e.type === 'error') { failed = true; finalReason = 'failed'; }
     if (e.type === 'item.completed' && e.item?.type === 'agent_message'
@@ -65,21 +64,7 @@ export function summarizeCodex(events, exitCode) {
   let status = 'unknown';
   if (failed || (exitCode !== null && exitCode !== 0)) status = 'failed';
   else if (finalReason === 'completed') status = 'completed';
-  return { externalSessionId, finalReason, resultText, status, usage };
-}
-
-function killTree(child) {
-  if (!child?.pid) return;
-  if (process.platform === 'win32' && child.pid) {
-    try { spawn('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }); } catch { /* gone */ }
-    return;
-  }
-  const kill = (signal) => {
-    try { process.kill(-child.pid, signal); } catch { /* process group gone */ }
-  };
-  kill('SIGTERM');
-  const timer = setTimeout(() => kill('SIGKILL'), 2000);
-  if (timer.unref) timer.unref();
+  return { externalSessionId, finalReason, resultText, status, usage: knownUsage(usage) };
 }
 
 export function createCodexAdapter(opts = {}) {
@@ -214,7 +199,10 @@ export function createCodexAdapter(opts = {}) {
       stdio: ['pipe', 'pipe', 'pipe']
     });
 
+    const stopTree = createProcessTreeStopper(child);
+    let stopped;
     let err = '';
+    child.stdin.on('error', e => { err += 'stdin: ' + e.message + '\n'; });
     const events = [];
     let buf = '';
     let exitTimer;
@@ -230,7 +218,7 @@ export function createCodexAdapter(opts = {}) {
           if (signal?.aborted || terminal.status !== 'completed' || !terminal.resultText || !terminal.externalSessionId) return;
           // 有模型终态和正文，但 CLI 可能卡在 MCP 等进程退出清理阶段。
           completedBeforeCleanup = true;
-          killTree(child);
+          stopped = stopTree();
           child.stdout.destroy();
           child.stderr.destroy();
         }, exitGraceMs);
@@ -248,7 +236,7 @@ export function createCodexAdapter(opts = {}) {
       if (typeof onEvent === 'function') for (const l of c.split('\n')) if (l.trim()) onEvent({ type: 'stderr', text: l });
     });
     let aborted = false;
-    const onAbort = () => { aborted = true; killTree(child); };
+    const onAbort = () => { aborted = true; stopped = stopTree(); };
     if (signal) {
       if (signal.aborted) onAbort();
       else signal.addEventListener('abort', onAbort, { once: true });
@@ -256,17 +244,20 @@ export function createCodexAdapter(opts = {}) {
     try { child.stdin.end(String(text || ''), 'utf8'); }
     catch { /* early exit; close handler reports */ }
 
-    const code = await new Promise((resolve, reject) => {
-      child.on('error', reject);
+    let childError;
+    const code = await new Promise(resolve => {
+      child.on('error', e => { childError = e; });
       child.on('close', (c) => { if (buf.trim()) flush(buf); resolve(c); });
     });
     clearTimeout(exitTimer);
     if (signal) signal.removeEventListener('abort', onAbort);
+    await stopped;
     let last = '';
     if (lastFile) {
       try { last = fs.readFileSync(lastFile, 'utf8').trim(); } catch { /* no output file */ }
       try { fs.unlinkSync(lastFile); } catch { /* temp */ }
     }
+    if (childError) throw childError;
     const sum = summarizeCodex(events, completedBeforeCleanup ? null : code);
     if (!sum.resultText && last) sum.resultText = last;
     return {

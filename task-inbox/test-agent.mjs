@@ -839,6 +839,32 @@ console.log('\n=== 22. 敏感信息落盘脱敏与任务活跃时间更新 ===')
   runner.close();
 }
 
+console.log('\n=== OpenCode 停止：子进程组及真实退出 ===');
+if (process.platform !== 'win32') {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ti-agent-tree-'));
+  try {
+    // 子进程故意忽略 SIGTERM，父进程会先退。若只杀父进程或没有
+    // 清理残余进程组，子进程随后会写入 orphan.txt。
+    const child = "const fs=require('node:fs');process.on('SIGTERM',()=>{});"
+      + "fs.writeFileSync('ready.txt','1');setTimeout(()=>fs.writeFileSync('orphan.txt','1'),1000);";
+    const script = "import fs from 'node:fs';import {spawn} from 'node:child_process';"
+      + "spawn(process.execPath,['-e'," + JSON.stringify(child) + "],{stdio:'ignore'});"
+      + "setInterval(()=>{if(fs.existsSync('ready.txt'))process.stdout.write(JSON.stringify({type:'step_start',part:{messageID:'ready'}})+'\\n')},20);";
+    const fake = path.join(dir, 'fake-tree.mjs');
+    fs.writeFileSync(fake, script);
+    const adapter = createOpenCodeAdapter({ command:process.execPath, args:[fake] });
+    const controller = new AbortController();
+    const result = await adapter.runTurn({
+      session:{ external_session_id:'ses_tree_test', working_directory:dir },
+      text:'fake process tree', signal:controller.signal,
+      onEvent: event => { if (event.type === 'step_start') controller.abort(); }
+    });
+    ok('OpenCode 停止等待真实退出', result.aborted && fs.existsSync(path.join(dir,'ready.txt')));
+    await delay(1100);
+    ok('忽略 SIGTERM 的子进程也停止', !fs.existsSync(path.join(dir,'orphan.txt')));
+  } finally { fs.rmSync(dir,{recursive:true,force:true}); }
+}
+
 console.log('\n────────────────────────');
 console.log(`通过 ${pass} / 共 ${pass + fail}` + (fail ? `  失败 ${fail}` : '  全绿'));
 process.exit(fail ? 1 : 0);

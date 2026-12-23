@@ -52,7 +52,7 @@ start "" /min node "%DST%\server.mjs"
 echo.
 echo Waiting for service...
 timeout /t 3 >nul
-curl -s --max-time 2 http://127.0.0.1:46001/api/ping >nul 2>&1
+curl -s --max-time 2 http://127.0.0.1:46001/healthz >nul 2>&1
 if errorlevel 1 (
   echo [!] service not up. Try: start.cmd   (or check node is on PATH)
 ) else (

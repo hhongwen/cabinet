@@ -346,10 +346,11 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
         materialHash, idempotencyKey: attemptKey
       });
       if (!core.claimHandoff(handoff.id)) throw new Error(claimMessage);
+      let finishedTurn;
       try {
         const started = startTurn(job, targetSession, body, options);
         core.updateHandoff(handoff.id, { turnId: started.turn.id });
-        const result = await started.done;
+        const result = finishedTurn = await started.done;
         core.updateHandoff(handoff.id, {
           status: result.status === 'completed' ? 'delivered' : 'failed',
           externalRef: result.external_ref,
@@ -365,6 +366,16 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
       } catch (err) {
         core.updateHandoff(handoff.id, { status: 'failed', error: message(err) });
         const category = classifyAutopilotFailure(err);
+        // 开发指令不是幂等操作。连接中断/超时不能证明 Agent 没写过文件，
+        // 重发会把上轮未核验的变更变成新的基线。保留失败回合及其证据，交给人核对。
+        // 只读规划、审阅仍使用有限技术重试。
+        if (role === 'dev' && (finishedTurn || category === 'technical')) {
+          const blocked = new Error('开发执行未完成，请人工核对上轮会话及工作区后再继续：' + message(err));
+          blocked.failureCategory = 'human';
+          blocked.failedDevTurnId = finishedTurn?.id || null;
+          blocked.requiresReconciliation = true;
+          throw blocked;
+        }
         if (!closed && !job.controller.signal.aborted && category === 'technical' && attempt < limit) {
           attempt++;
           const reason = message(err);
@@ -434,8 +445,13 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
       throw new Error('方案合成基于旧共识，请重新盲写或审阅');
     }
     const done = begin(id, async job => {
-      await (typeof input.classified === 'function' ? input.classified() : input.classified);
+      const classified = await (typeof input.classified === 'function' ? input.classified() : input.classified);
       let current = checkJob(id, job);
+      // undefined 表示当前无分类任务；null 是分类失败或返回结果已过期，
+      // 不允许把其后的开发交办当作用户确认。
+      if (classified === null || current.classify_state === 'failed') {
+        throw new Error('任务分类失败或已过期，请核对最新需求并重新分类后再交办');
+      }
       const verificationStatus = currentVerification(current);
       let verified = verificationStatus.valid;
       const inProgress = verificationStatus.verification;
@@ -1602,6 +1618,21 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
       } catch (err) {
         info.message = message(err);
         info.failure_category = err?.failureCategory || classifyAutopilotFailure(err);
+        if (err?.requiresReconciliation) {
+          // 失败开发回合的实际改动只能作为待核对证据，不能沿用旧验收记录。
+          const failedTurn = err.failedDevTurnId && core.getTurn(err.failedDevTurnId);
+          if (failedTurn) currentDevTurn = failedTurn;
+          const partial = failedTurn && core.listArtifacts(id, {
+            kind: 'diff', sourceId: failedTurn.id, limit: 1
+          })[0];
+          info.diff_id = partial?.id || null;
+          info.test_id = null;
+          info.review = null;
+          info.review_id = null;
+          info.review_turn_id = null;
+          info.block_reason = 'inspect';
+          info.state = 'blocked';
+        }
         if (info.block_reason || info.state !== 'test_failed') info.state = 'blocked';
       }
       info.rounds = round;
@@ -1721,13 +1752,27 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
 
   function rework(id, input = {}) {
     const task = checkTask(id);
+    if (jobs.has(id) || core.listSessions(id).some(s => core.openTurn(s.id))) {
+      throw new Error('请等待当前执行结束');
+    }
     const sheet = delivery(id, { task });
     if (!sheet || !['test_failed', 'changes_requested', 'ready', 'blocked'].includes(sheet.state)) {
       throw new Error('当前没有可退回的交付问题');
     }
+    // 验收退回与签字一样，必须绑定操作者实际看到的交付单和 Diff。
+    // 受阻交付可能没有 Diff；只有显式传 null 才表示核对过这一状态，省略字段不能通过。
+    if (!input || input.deliveryId !== sheet.id || !Object.hasOwn(input, 'diffId')
+      || input.diffId !== (sheet.diff_id ?? null)
+      || (sheet.diff_id && core.listArtifacts(id, { kind: 'diff', limit: 1 })[0]?.id !== sheet.diff_id)
+      || (['ready', 'changes_requested'].includes(sheet.state) && sheet.version_stale)) {
+      throw new Error('交付单改动版本已变化，请刷新后重新核对');
+    }
     if (sheet.context_version !== (core.getTaskContext(id)?.version || 0)) throw new Error('共识已变化，请重新交办开发');
     const session = core.getSession(sheet.dev_session_id);
     if (!session || session.task_id !== id || session.role !== 'dev') throw new Error('找不到原开发会话');
+    if (core.listTurns(session.id, 1)[0]?.id !== sheet.turn_id) {
+      throw new Error('交付单改动版本已变化，请刷新后重新核对');
+    }
     const items = new Set(Array.isArray(input.reviewItems) ? input.reviewItems : []);
     const review = (sheet.review?.items || []).filter(item => items.has(item.id));
     const test = input.includeTestFailure && sheet.state === 'test_failed'

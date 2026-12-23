@@ -11,6 +11,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { createBackend } from './backend.mjs';
+import { attachmentName, resolveAttachment } from './attachment-paths.mjs';
 
 const SYSTEM = `你在帮用户维护一条任务。用户会在下面这条任务的对话里说话，
 你要做两件事：
@@ -77,9 +78,9 @@ function readTextPreview(file, maxChars = 1200) {
 
 function describeFiles(files = [], resolve) {
   return files.map((f) => {
-    const raw = f?.path || f;
-    const local = resolve ? (resolve(raw) || raw) : raw;
-    const name = path.basename(String(raw));
+    const local = resolve(f);
+    const name = attachmentName(f);
+    if (!local) return '- ' + name + '（附件不可用）';
     let size = 0;
     try { size = fs.statSync(local).size; } catch { /* 文件不在了，只留名字 */ }
     const line = '- ' + name + '（' + (path.extname(name).toLowerCase() || '无扩展名') + '，' + humanSize(size) + '）';
@@ -97,18 +98,6 @@ export function createChat(opts = {}) {
   const backend = opts.backend || createBackend(opts);
   const imagesDir = opts.imagesDir || '';
   const filesDir = opts.filesDir || '';
-
-  // 附件里存的是「cwd 无关」的相对名字或绝对路径，两种都要能落到真实文件
-  function resolveLocal(nameOrPath, dir) {
-    const s = String(nameOrPath || '');
-    if (!s) return null;
-    if (s.startsWith('/') || /^[a-zA-Z]:[\\/]/.test(s)) return s;
-    if (dir) {
-      const guess = path.join(dir, path.basename(s));
-      if (fs.existsSync(guess)) return guess;
-    }
-    return fs.existsSync(s) ? path.resolve(s) : null;
-  }
 
   async function reply({ task, thread, userText, projects, images = [], files = [], verification = null }) {
     const lines = [];
@@ -152,14 +141,14 @@ export function createChat(opts = {}) {
     lines.push('用户刚说：' + (userText || '（没有文字，只有附件）'));
 
     if (files.length) {
-      lines.push('用户这次附带的文件：\n' + describeFiles(files, (n) => resolveLocal(n, filesDir)));
+      lines.push('用户这次附带的文件：\n' + describeFiles(files, (n) => resolveAttachment(n, filesDir)));
     }
 
     const imgPaths = [];
     for (const img of images.filter(Boolean).slice(0, 3)) {
-      const local = resolveLocal(img, imagesDir);
+      const local = resolveAttachment(img, imagesDir);
       if (local) imgPaths.push(local);
-      else lines.push('（一张图找不到：' + path.basename(String(img)) + '）');
+      else lines.push('（一张图找不到：' + attachmentName(img) + '）');
     }
 
     // 图片直接交给 backend：magpie 能看，CLI 通道会自己抛错。

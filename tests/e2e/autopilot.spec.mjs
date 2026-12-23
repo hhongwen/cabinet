@@ -109,7 +109,15 @@ test('待签字交付发现验收标准不符合时，可直接点不符合并�
   await topCard.locator('.dr-ac-block').getByRole('button', { name: '不符合' }).click();
   await expect(topCard.locator('#drReworkNote')).toHaveValue(/验收不符合：支持按经销商导出明细/);
   await topCard.locator('#drReworkNote').fill('验收不符合：支持按经销商导出明细 — 导出按钮点击后报错 500');
-  await topCard.getByRole('button', { name: '退回开发修复' }).click();
+  const reworkBtn = topCard.getByRole('button', { name: '退回开发修复' });
+  await expect(reworkBtn).toHaveAttribute('data-sheet-id', firstAck);
+  const firstDiff = (await (await request.get(route + '/delivery')).json()).delivery.diff_id;
+  await expect(reworkBtn).toHaveAttribute('data-flow-diff', firstDiff);
+  const reworkResponse = page.waitForResponse(r => r.url().endsWith('/rework') && r.request().method() === 'POST');
+  await reworkBtn.click();
+  const response = await reworkResponse;
+  expect(response.ok()).toBeTruthy();
+  expect(response.request().postDataJSON()).toMatchObject({ deliveryId: firstAck, diffId: firstDiff });
   await expect(async () => {
     const { delivery } = await (await request.get(route + '/delivery')).json();
     expect(delivery?.state).toBe('ready');

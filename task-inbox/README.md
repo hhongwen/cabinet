@@ -360,7 +360,7 @@ node cli.mjs backup [文件]            热备份成 .db（服务在跑也能备
 - **Agent 以 `--auto` 运行**，会在工作目录直接执行命令（自动批准权限）。这是非交互模式的必要前提，工作目录要自己选对。
 - **默认 30 分钟超时**，超时会中止并落 `failed`；`AGENT_TURN_TIMEOUT_MS` 可覆盖。
 - **删除会话会清历史**：会话、所有 Turn 和 `sessions/<turn>.jsonl` 一起删；运行中的会话先停止。
-- **同一数据目录只允许一个服务实例**（`server.lock`）。端口回退不会绕过这条 —— 两个实例共享 WAL 会让启动恢复互相抢 Turn。
+- **同一数据目录只允许一个服务实例**（`server.lock`）。端口回退不会绕过这条 —— 两个实例共享 WAL 会让启动恢复互相抢 Turn。 回收过期锁时由 `server.lock.reclaim` 串行保护；若回收过程异常崩溃遗留该文件，先确认没有 Cabinet Runtime 正在使用数据目录，再手工清理该回收门，不能盲删。
 
 ### 数据和证据
 
@@ -593,6 +593,8 @@ Alma 插件：插件在 Alma 进程里起同一个 HTTP 服务、开机就抢 46
 同一个数据目录只允许一个服务实例：启动时会在数据目录写 `server.lock`，
 第二个实例（哪怕落到 46002 回退端口）会直接拒绝启动。换数据目录用
 `TASK_INBOX_DATA`，不同目录可以并行。
+
+独立 Web 服务（`npm run server` / `node server.mjs`）与桌面模式均检查请求 Host/Origin；Web 首次访问会弹用户名密码框，用户名 `cabinet`，密码位于数据目录的 `web-auth.token`（默认 `~/.config/cabinet/web-auth.token`，Unix mode 0600；Windows 使用用户数据目录的访问权限）。不要共享密码文件；需要轮换时关闭 Runtime、移除密码文件后再启动。应用外脚本可以发送 `x-cabinet-token`，匿名健康检查仅允许 `GET /healthz`，不返回业务数据。仅监听本地回环地址，不支持公网直连。
 
 > **从没有 `server.lock` 的旧版本升级**：先 `stop` 旧服务再 `start`。
 > 旧进程不持有锁，新版锁检测不到它；直接启动可能落到 46002，变成两个实例共享同一个库。

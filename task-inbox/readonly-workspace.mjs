@@ -57,7 +57,8 @@ const SENSITIVE_BASENAMES = [
   /^\.pypirc$/i,
   /^\.netrc$/i,
   /^\.git-credentials$/i,
-  /^credentials(\..*)?$/i
+  /^credentials(\..*)?$/i,
+  /^web-auth\.token$/i
 ];
 
 const BINARY_SUFFIXES = new Set([

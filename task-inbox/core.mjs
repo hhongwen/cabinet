@@ -16,6 +16,7 @@ import crypto from 'node:crypto';
 
 import { openSqlite, applySchema, migrateFromJson } from './storage.mjs';
 import { bundleReferences } from './backup.mjs';
+import { resolveAttachment } from './attachment-paths.mjs';
 import {
   DEFAULT_FEISHU_SETTINGS, FEISHU_DM_DEFAULT, FEISHU_OPEN_GROUP_CODEX_ERROR,
   validateFeishuStyleRule, isOpenFeishuProject, normalizeFeishuSettings,
@@ -2198,12 +2199,8 @@ export function createCore(dataDir) {
   function attachmentNames(list, dir) {
     const out = [];
     for (const item of Array.isArray(list) ? list : []) {
-      const raw = typeof item === 'string' ? item : (item?.path || item?.url || item?.name || '');
-      if (!raw) continue;
-      const base = path.basename(String(raw));
-      // 只认这个目录里的文件，防止 payload 里塞了别的路径把人文件删了
-      if (!base || base === '.' || base === '..') continue;
-      if (fs.existsSync(path.join(dir, base))) out.push(base);
+      const file = resolveAttachment(item, dir);
+      if (file) out.push(path.basename(file));
     }
     return out;
   }
@@ -2879,6 +2876,12 @@ export function createCore(dataDir) {
 
   // ---------- 附件（继续放文件系统，不进库） ----------
 
+  // Uploads may not follow an attachment-directory symlink either.
+  function createAttachmentDirectory(dir) {
+    fs.mkdirSync(dir, { recursive: true });
+    if (!fs.lstatSync(dir).isDirectory()) throw new Error('附件目录不是普通目录');
+  }
+
   // 存一张 base64 图片，返回 { path, url }
   function saveImage(dataUrl) {
     const m = String(dataUrl || '').match(/^data:image\/([a-z]+);base64,(.+)$/i);
@@ -2886,9 +2889,9 @@ export function createCore(dataDir) {
     const ext = m[1].toLowerCase() === 'jpeg' ? 'jpg' : m[1].toLowerCase();
     const buf = Buffer.from(m[2], 'base64');
     if (buf.length > 12 * 1024 * 1024) throw new Error('图片太大（>12MB）');
-    fs.mkdirSync(imagesDir, { recursive: true });
-    const name = 'img_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6) + '.' + ext;
-    fs.writeFileSync(path.join(imagesDir, name), buf);
+    createAttachmentDirectory(imagesDir);
+    const name = 'img_' + Date.now().toString(36) + '_' + crypto.randomBytes(6).toString('hex') + '.' + ext;
+    fs.writeFileSync(path.join(imagesDir, name), buf, { flag: 'wx' });
     return { path: path.join(imagesDir, name), url: '/images/' + name, name };
   }
 
@@ -2898,7 +2901,7 @@ export function createCore(dataDir) {
     if (!m) throw new Error('需要 dataUrl');
     const buf = Buffer.from(m[1], 'base64');
     if (buf.length > 25 * 1024 * 1024) throw new Error('附件太大（>25MB）');
-    fs.mkdirSync(filesDir, { recursive: true });
+    createAttachmentDirectory(filesDir);
     const safe = String(filename || 'file')
       .replace(/[\\/:*?"<>|]/g, '_')
       .replace(/^[.]+/, '')
@@ -2916,11 +2919,11 @@ export function createCore(dataDir) {
   }
 
   function filePath(name) {
-    return path.join(filesDir, path.basename(name));
+    return resolveAttachment(name, filesDir);
   }
 
   function imagePath(name) {
-    return path.join(imagesDir, path.basename(name));
+    return resolveAttachment(name, imagesDir);
   }
 
   function close() {

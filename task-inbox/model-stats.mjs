@@ -1,3 +1,4 @@
+import { storedUsageNumber } from './usage-metrics.mjs';
 // CAB-EXP-009：角色槽位化模型效能统计（耗时、Token/费用、返工率、审阅发现率）与协作规模推荐。
 // 不硬编码具体模型名称；所有统计 strictly 来自已落库的 session_turns 与 artifacts。
 
@@ -15,11 +16,6 @@ function asObj(v) {
   return null;
 }
 
-function num(v) {
-  const n = Number(v);
-  return Number.isFinite(n) && n >= 0 ? n : null;
-}
-
 function roundRatio(numerator, denominator) {
   if (!denominator) return null;
   return Math.round((numerator / denominator) * 1000) / 1000;
@@ -35,6 +31,9 @@ function emptyBucket(key) {
     timed_count: 0,
     total_duration_ms: 0,
     measured_count: 0,
+    total_tokens_measured_count: 0,
+    input_tokens_measured_count: 0,
+    output_tokens_measured_count: 0,
     total_tokens: 0,
     input_tokens: 0,
     output_tokens: 0,
@@ -62,9 +61,13 @@ function finalizeBucket(b) {
     avg_duration_ms: b.timed_count ? Math.round(b.total_duration_ms / b.timed_count) : null,
     total_duration_ms: b.timed_count ? b.total_duration_ms : null,
     measured_count: b.measured_count,
-    total_tokens: b.measured_count ? b.total_tokens : null,
-    input_tokens: b.measured_count ? b.input_tokens : null,
-    output_tokens: b.measured_count ? b.output_tokens : null,
+    total_tokens_measured_count: b.total_tokens_measured_count,
+    input_tokens_measured_count: b.input_tokens_measured_count,
+    output_tokens_measured_count: b.output_tokens_measured_count,
+    token_partial_count: b.measured_count - b.total_tokens_measured_count,
+    total_tokens: b.total_tokens_measured_count ? b.total_tokens : null,
+    input_tokens: b.input_tokens_measured_count ? b.input_tokens : null,
+    output_tokens: b.output_tokens_measured_count ? b.output_tokens : null,
     cost_measured_count: b.cost_measured_count,
     cost: b.cost_measured_count ? Math.round(b.cost_total * 1e6) / 1e6 : null,
     review_count: b.review_count,
@@ -125,12 +128,15 @@ export function modelStats(db, { days = 30, projectId = '' } = {}) {
     const dur = Number.isFinite(startMs) && Number.isFinite(endMs) && endMs >= startMs ? endMs - startMs : null;
     const isRework = REWORK_REASONS.has(String(metrics.rework_reason || '').trim());
     const usage = asObj(metrics.usage);
-    const totalTok = num(usage?.total_tokens);
-    const inTok = num(usage?.input_tokens);
-    const outTok = num(usage?.output_tokens);
-    const hasTokens = totalTok !== null || inTok !== null || outTok !== null;
-    const rawCost = num(usage?.cost);
-    const hasCost = rawCost !== null && rawCost > 0;
+    const metric = key => storedUsageNumber(usage?.[key], metrics.usage_format);
+    const totalTok = metric('total_tokens');
+    const inTok = metric('input_tokens');
+    const outTok = metric('output_tokens');
+    // Adapter-normalized totals are authoritative; do not invent a total from incomplete
+    // input/output counts (providers can use different reasoning/cache accounting).
+    const hasTokens = [totalTok, inTok, outTok, metric('reasoning_tokens'),
+      metric('cache_read_tokens'), metric('cache_write_tokens')].some(v => v !== null);
+    const rawCost = agent.toLowerCase() === 'codex' ? null : metric('cost');
 
     const buckets = [
       summary,
@@ -146,13 +152,20 @@ export function modelStats(db, { days = 30, projectId = '' } = {}) {
         b.timed_count++;
         b.total_duration_ms += dur;
       }
-      if (hasTokens) {
-        b.measured_count++;
-        b.total_tokens += totalTok ?? ((inTok || 0) + (outTok || 0));
-        b.input_tokens += inTok || 0;
-        b.output_tokens += outTok || 0;
+      if (hasTokens) b.measured_count++;
+      if (totalTok !== null) {
+        b.total_tokens_measured_count++;
+        b.total_tokens += totalTok;
       }
-      if (hasCost) {
+      if (inTok !== null) {
+        b.input_tokens_measured_count++;
+        b.input_tokens += inTok;
+      }
+      if (outTok !== null) {
+        b.output_tokens_measured_count++;
+        b.output_tokens += outTok;
+      }
+      if (rawCost !== null) {
         b.cost_measured_count++;
         b.cost_total += rawCost;
       }

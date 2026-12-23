@@ -244,3 +244,33 @@ test('关系与管理直达抽屉底部关系区', async ({ page, request }) => 
   await page.getByRole('button', { name: '关系与管理' }).click();
   await expect(page.locator('.sect[data-k="rel"]')).toBeInViewport();
 });
+
+test('快捷澄清可填入有效推荐项但不自动提交', async ({ page, request }) => {
+  const project = await newProject(request, title('p-recommend'));
+  const task = await addTask(request, project, {
+    title: title('推荐澄清'), dev_ready: false,
+    dev_gaps: ['选择模式', '选择范围'],
+    gap_options: [
+      { gap: '选择模式', options: ['常规模式', '简化模式'], recommended: '简化模式', reason: '减少调整' },
+      { gap: '选择范围', options: ['局部', '全量'], recommended: '不存在' }
+    ]
+  });
+  expect(task.gap_options[0].recommended).toBe('简化模式');
+  expect(task.gap_options[1].recommended).toBeUndefined();
+  await page.goto('/#board');
+  await page.click('[data-view="clarify"]');
+  await page.locator(`.card[data-id="${task.id}"]`).click();
+  const drawer = page.locator('#drOverview');
+  const mode = drawer.locator('[data-flow-question="选择模式"]');
+  const range = drawer.locator('[data-flow-question="选择范围"]');
+  await expect(mode.locator('.flow-rec-tag')).toHaveText('推荐');
+  await expect(mode).toContainText('减少调整');
+  await expect(mode.locator('input[type="radio"]:checked')).toHaveCount(0);
+  await drawer.getByRole('button', { name: '填入推荐项' }).click();
+  await expect(mode.locator('input[value="简化模式"]')).toBeChecked();
+  await expect(range.locator('input[type="radio"]:checked')).toHaveCount(0);
+  await expect(mode.locator('input[value="常规模式"]')).not.toBeChecked();
+  await mode.locator('input[value="常规模式"]').check();
+  await expect(mode.locator('input[value="常规模式"]')).toBeChecked();
+  expect((await allTasks(request)).find(t => t.id === task.id).dev_ready).toBe(false);
+});

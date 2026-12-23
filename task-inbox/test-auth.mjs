@@ -12,6 +12,7 @@ import crypto from 'node:crypto';
 
 import { createCore } from './core.mjs';
 import { createHandler } from './server.mjs';
+import { openRuntime } from './runtime.mjs';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ti-auth-'));
 let pass = 0, fail = 0;
@@ -76,7 +77,35 @@ const page = await get('/');
 ok('页面本身可以匿名加载（否则窗口打不开）', page.status === 200);
 ok('页面带 CSP 头', /default-src/.test(String(page.headers['content-security-policy'] || '')), String(page.headers['content-security-policy'] || 'none'));
 
-server.close();
+await new Promise(resolve => server.close(resolve));
+core.close();
+// 独立 Web 真实 Runtime：没有凭据不能读/写；登录凭据文件不进入响应或 URL。
+const web = await openRuntime({ dataDir: tmp, port: 46200, webAuth: true,
+  log: false, startOptions: { ports: [46200], summarize: false } });
+try {
+  const password = fs.readFileSync(web.webAuthFile, 'utf8').trim();
+  ok('独立 Web 生成高熵本地密码', /^[a-f0-9]{64}$/.test(password));
+  if (process.platform !== 'win32') ok('Web 密码文件仅所有者读写', (fs.statSync(web.webAuthFile).mode & 0o777) === 0o600);
+  const page = await get('/');
+  ok('Web 页面要求 Basic 登录', page.status === 401 && /Basic/.test(page.headers['www-authenticate'] || ''));
+  ok('Web API 匿名访问被拒', (await get('/api/ping')).status === 401);
+  ok('公开健康检查不需要凭据', (await get('/healthz')).status === 200);
+  const authorization = 'Basic ' + Buffer.from('cabinet:' + password).toString('base64');
+  ok('Web 登录后可读取页面', (await get('/', { authorization })).status === 200);
+  ok('Web 登录后 API 可访问', (await get('/api/state', { authorization })).status === 200);
+  const before = web.core.count();
+  const request = async headers => fetch(web.url + '/api/tasks', {
+    method: 'POST', headers: { 'content-type': 'text/plain', ...headers },
+    body: JSON.stringify({ title: 'Web auth regression fixture', classify: false })
+  });
+  ok('匿名写入被拒', (await request({})).status === 401);
+  ok('跨站写入被拒（即使有凭据）', (await request({ authorization, origin: 'http://evil.invalid' })).status === 403);
+  ok('同站不同源写入被拒', (await request({ authorization, 'sec-fetch-site': 'same-site' })).status === 403);
+  ok('被拒绝的请求未创建任务', web.core.count() === before);
+  ok('正常认证写入成功', (await request({ authorization })).status === 200 && web.core.count() === before + 1);
+} finally {
+  await web.stop();
+}
 try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {}
 
 console.log(`\n${pass} 通过，${fail} 失败`);

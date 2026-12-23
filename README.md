@@ -81,7 +81,7 @@ cd task-inbox
 ./install.command
 ```
 
-装完点桌面快捷方式，或者直接开 http://127.0.0.1:46001/
+装完点桌面快捷方式，或者直接开 http://127.0.0.1:46001/。独立 Web 模式首次进入时使用用户名 `cabinet`，密码在本机数据目录的 `web-auth.token`（默认 `~/.config/cabinet/web-auth.token`，不要复制到聊天或提交到 Git）。该文件只允许本机账号访问；若需轮换，请关闭服务后移除密码文件再启动。Electron 客户端无需手输密码。不要把本地接口直接暴露到公网。
 
 **桌面客户端（Electron）**
 

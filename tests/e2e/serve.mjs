@@ -38,7 +38,7 @@ const fake = {
         onEvent({ type: 'step_finish', part: { reason: 'stop' } });
         resolve({ usage: text.includes('CAB-EXP-002') ? {
           input_tokens: 345, output_tokens: 56, reasoning_tokens: 12,
-          cache_read_tokens: 120, cache_write_tokens: 4, total_tokens: 413, cost: 0
+          cache_read_tokens: 120, cache_write_tokens: 4, total_tokens: 413, cost: null
         } : null, externalRef: 'msg_e2e_1', resultText: '假回复：' + text, exitCode: 0, finalReason: 'stop' });
       }, delay);
       signal?.addEventListener('abort', () => {

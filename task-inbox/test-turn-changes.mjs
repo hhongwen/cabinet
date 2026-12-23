@@ -146,7 +146,55 @@ try {
   fs.unlinkSync(indexLock);
   assert.equal(failedCapture.artifact, undefined);
   assert.match(failedCapture.turn.error, /采集失败/);
-  console.log('✓ 本轮变更、暂存、提交、并发和采集失败已验证');
+  // 超时只是发出停止请求；适配器清理延迟期间不能释放锁、结束回合，
+  // 并且要在真实清理完成后采集包含晚到改动的未核验 Diff。
+  let notifyAbort, finishCleanup;
+  const aborted = new Promise(resolve => { notifyAbort = resolve; });
+  const cleanup = new Promise(resolve => { finishCleanup = resolve; });
+  const timeoutSession = core.createSession({
+    taskId: task.id, agent: 'opencode', role: 'dev', workingDirectory: repo
+  });
+  const timeoutRunner = createAgentRunner({
+    core, timeoutMs: 60, adapters: [{
+      kind: 'opencode',
+      available: async () => true,
+      ensureSession: async () => ({ externalSessionId: 'timeout-test', created: true }),
+      async runTurn({ signal, onEvent }) {
+        write('partial.txt', 'before timeout');
+        onEvent({ type:'tool_use', part:{ tool:'write', state:{ status:'completed', input:{ path:'partial.txt' } } } });
+        await new Promise(resolve => signal.addEventListener('abort', resolve, {once:true}));
+        notifyAbort();
+        await cleanup;
+        write('cleanup-late.txt', 'during actual cleanup');
+        return { aborted:true, exitCode:null, resultText:'partial execution' };
+      }
+    }]
+  });
+  try {
+    const started = timeoutRunner.start({ sessionId:timeoutSession.id, text:'模拟部分改动后超时' });
+    await aborted;
+    assert.equal(core.getTurn(started.turn.id).status, 'running', '停止请求后仍保持运行态');
+    assert.throws(() => timeoutRunner.start({ sessionId:secondSession.id, text:'不得插队' }), /工作区.*执行/);
+    await assert.rejects(timeoutRunner.withWorkspaceTest(repo, () => {}), /工作区.*执行/);
+    let closed = false;
+    const closing = timeoutRunner.close().then(() => { closed = true; });
+    await Promise.resolve();
+    assert.equal(closed, false, '退出等待适配器真正收尾');
+    finishCleanup();
+    const timedOut = await started.done;
+    await closing;
+    assert.equal(timedOut.status, 'failed');
+    assert.match(timedOut.error, /超时.*未核验改动/);
+    const partial = findDiff(timedOut.id);
+    assert.equal(partial.check_state, 'unchecked');
+    assert.equal(partial.meta.incomplete_turn, true);
+    assert.match(fs.readFileSync(core.artifactPath(partial.id), 'utf8'), /during actual cleanup/);
+    assert.deepEqual(partial.meta.unattributed_paths, ['cleanup-late.txt']);
+  } finally {
+    finishCleanup();
+    await timeoutRunner.close();
+  }
+  console.log('✓ 本轮变更、暂存、提交、并发、采集失败及超时后晚到变更已验证');
 } finally {
   await runner.close();
   core.close();
