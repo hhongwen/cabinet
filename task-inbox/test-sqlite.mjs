@@ -1839,6 +1839,37 @@ console.log('\n=== 39. 派工槽位与推理档位迁移（v26 → v27） ===');
   after.close();
 }
 
+console.log('\n=== 40. 仓库级测试配置迁移（v35 → v36） ===');
+{
+  const dir = path.join(tmp, 'test-targets-migration');
+  const before = createCore(dir);
+  before.init();
+  const project = before.addProject('迁移前的单仓库命令', {
+    dirs: [{ path: tmp, primary: true }], test_command: 'npm test',
+    verify_enabled: true, verify_dirs: [tmp]
+  });
+  const task = before.add({ title: '保留任务', project_id: project.id });
+  before.conn().exec('ALTER TABLE projects DROP COLUMN test_targets');
+  before.conn().run("UPDATE meta SET value='35' WHERE key='schema_version'");
+  before.close();
+
+  const after = createCore(dir);
+  after.init();
+  const saved = after.getProject(project.id);
+  eq('v35 数据升级到当前版本', after.conn().get("SELECT value FROM meta WHERE key='schema_version'").value, String(SCHEMA_VERSION));
+  eq('单仓库旧命令保持不变', saved.test_command, project.test_command);
+  eq('旧项目默认无仓库映射', saved.test_targets, []);
+  eq('原项目目录完全保留', saved.dirs, project.dirs);
+  eq('原查证授权目录完全保留', saved.verify_dirs, project.verify_dirs);
+  eq('原查证授权时间完全保留', saved.verify_authorized_at, project.verify_authorized_at);
+  eq('原任务项目关联完全保留', after.getTask(task.id).project_id, project.id);
+  after.close();
+  const reopened = createCore(dir);
+  reopened.init();
+  eq('重开数据库不改变迁移结果', reopened.getProject(project.id), saved);
+  reopened.close();
+}
+
 // Windows 上 SQLite 文件被打开时 rmSync 会 EPERM。第 1 节建的 core
 // 一直用到最后一节，最后统一关掉再删临时目录。
 core.close();
