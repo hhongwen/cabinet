@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import { openWorkspaceSnapshots } from './workspace-version.mjs';
 import { resolveProjectTest } from './project-test-config.mjs';
+import { requirementHash as computeRequirementHash } from './verification.mjs';
 
 const TIMEOUT = 5 * 60 * 1000;
 const LOG_LIMIT = 95_000;
@@ -85,19 +86,32 @@ export async function runProjectTest({ core, runner, task, project, diffId, requ
   if (!config) throw new Error('请先在项目设置中配置本地测试命令');
   const { command, cwd } = config;
   return runner.withWorkspaceTest(workspace, async signal => {
-    const latest = core.listArtifacts(task.id, { kind: 'diff', limit: 200 })
-      .find(artifact => artifact.check_state === 'checked');
-    if (latest?.id !== diff.id || latest.sha256 !== diff.sha256
-      || diff.meta.context_version !== (core.getTaskContext(task.id)?.version || 0)) {
-      throw new Error('需求、共识或本轮变更已更新，请先登记当前版本的变更');
-    }
+    const validateCurrent = () => {
+      const currentTask = core.getTask(task.id);
+      if (!currentTask || ['paused', 'taken_over'].includes(currentTask.runtime_state)
+        || currentTask.archived_at || currentTask.merged_into) throw new Error('当前任务无法执行测试');
+      const currentProject = currentTask.project_id
+        ? core.getProject(currentTask.project_id) : core.findProject(currentTask.project);
+      if (currentProject?.id !== project.id || currentProject.archived_at) {
+        throw new Error('任务所属项目已变化');
+      }
+      const currentConfig = resolveProjectTest(currentProject, workspace);
+      if (currentConfig?.command !== command || currentConfig?.cwd !== cwd) throw new Error('测试配置已变化');
+      const latest = core.listArtifacts(task.id, { kind: 'diff', limit: 200 })
+        .find(artifact => artifact.check_state === 'checked');
+      const currentHash = computeRequirementHash(currentTask, currentProject, {
+        filesDir: core.filesDir, imagesDir: core.imagesDir
+      });
+      if (latest?.id !== diff.id || latest.sha256 !== diff.sha256
+        || diff.meta.context_version !== (core.getTaskContext(task.id)?.version || 0)
+        || (diff.meta.requirement_hash && diff.meta.requirement_hash !== currentHash)
+        || (requirementHash && currentHash !== requirementHash)) {
+        throw new Error('需求、共识或本轮变更已更新，请先登记当前版本的变更');
+      }
+    };
+    validateCurrent();
     const before = readWorkspaceVersion(workspace);
     if (!matchesDiffVersion(before, diff)) throw new Error('工作区已变化，请先登记当前版本的变更');
-    const currentProject = core.getProject(project.id);
-    const currentConfig = resolveProjectTest(currentProject, workspace);
-    if (currentConfig?.command !== command || currentConfig?.cwd !== cwd) {
-      throw new Error('测试配置已变化');
-    }
     const result = await runCommand(command, cwd, outerSignal ? AbortSignal.any([signal, outerSignal]) : signal, timeoutMs);
     let note = '';
     if (result.status === 'finished') {
@@ -106,6 +120,13 @@ export async function runProjectTest({ core, runner, task, project, diffId, requ
       } catch (e) {
         result.status = 'workspace_changed';
         note = e.message;
+      }
+    }
+    if (result.status === 'finished') {
+      try { validateCurrent(); }
+      catch (e) {
+        result.status = 'configuration_changed';
+        note = '测试期间任务或配置发生变化，结果不能用于验收。' + e.message;
       }
     }
     if (result.status === 'workspace_changed') note = '测试期间工作区发生变化，结果不能用于验收。' + note;

@@ -5,9 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { createAgentRunner } from './agent.mjs';
 import { createCore } from './core.mjs';
-import { runProjectTest } from './project-tests.mjs';
+import { readWorkspaceVersion, runProjectTest } from './project-tests.mjs';
 import { resolveProjectTest } from './project-test-config.mjs';
-import { decideReview, reviewReadiness, setReviewAcceptance, startReview } from './review.mjs';
+import { decideReview, evaluateReview, reviewReadiness, setReviewAcceptance, startReview } from './review.mjs';
 import { requirementHash } from './verification.mjs';
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ti-project-tests-'));
@@ -36,7 +36,8 @@ try {
     console.log(fs.readFileSync('source.txt', 'utf8').trim());
     if (process.env.TI_TEST_PROBE === 'modify') fs.appendFileSync('source.txt', 'concurrent');
     if (process.env.TI_TEST_PROBE === 'fail') process.exitCode = 7;
-    if (process.env.TI_TEST_PROBE === 'hang') setInterval(() => {}, 1000);`);
+    if (process.env.TI_TEST_PROBE === 'hang') setInterval(() => {}, 1000);
+    if (process.env.TI_TEST_PROBE === 'wait') setTimeout(() => {}, 300);`);
   git('add', '-A');
   git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-qm', 'initial');
   core.init();
@@ -100,6 +101,45 @@ try {
   delete process.env.TI_TEST_PROBE;
   assert.equal((await run()).meta.exitCode, 0);
   assert.equal(decideReview(core, review.id, { decision: 'approve' }).status, 'closed');
+  // 排队期间任务重新分配、暂停或需求变更，获得锁时不得执行旧命令。
+  const otherProject = core.addProject('另一个项目', { dirs: [{ path: repo }], test_command: command });
+  const savedTask = core.getTask(task.id);
+  const queued = mutate => runProjectTest({
+    core, task, project, diffId: diff.id,
+    runner: { withWorkspaceTest: async (_root, fn) => {
+      mutate();
+      return fn(new AbortController().signal);
+    }}
+  });
+  // 使用直接 SQL 模拟排队后已经提交的状态，保持原来 legacy 项目名关联。
+  await assert.rejects(queued(() => core.conn().run('UPDATE tasks SET project_id = ? WHERE id = ?', [otherProject.id, task.id])), /所属项目已变化/);
+  core.conn().run('UPDATE tasks SET project_id = NULL WHERE id = ?', [task.id]);
+  await assert.rejects(queued(() => core.conn().run("UPDATE tasks SET runtime_state = 'paused' WHERE id = ?", [task.id])), /无法执行测试/);
+  core.conn().run('UPDATE tasks SET runtime_state = ? WHERE id = ?', [savedTask.runtime_state, task.id]);
+  await assert.rejects(queued(() => core.conn().run('UPDATE tasks SET title = ? WHERE id = ?', ['修改需求', task.id])), /需求、共识/);
+  core.conn().run('UPDATE tasks SET title = ? WHERE id = ?', [savedTask.title, task.id]);
+  // 执行期间配置变化，已经执行的命令保留日志，但不允许用作验收证据。
+  process.env.TI_TEST_PROBE = 'wait';
+  const preexisting = core.getProject(project.id);
+  const obsolete = await runProjectTest({
+    core, task, project: preexisting, diffId: diff.id,
+    runner: { withWorkspaceTest: async (_root, fn) => {
+      const running = fn(new AbortController().signal);
+      setTimeout(() => core.updateProject(project.id, { test_command: 'node another.mjs' }), 50);
+      return running;
+    }}
+  });
+  assert.equal(obsolete.meta.execution.status, 'configuration_changed');
+  assert.equal(obsolete.meta.exitCode, 0);
+  core.updateProject(project.id, { test_command: command });
+  delete process.env.TI_TEST_PROBE;
+  const repeatedPolicy = core.createReviewPolicy({ taskId: task.id, acceptance: '再次验证', requireCabinetTest: true });
+  const repeated = evaluateReview({
+    task: core.getTask(task.id), policy: repeatedPolicy, project: core.getProject(project.id),
+    context: core.getTaskContext(task.id), artifacts: core.listArtifacts(task.id),
+    currentWorkspace: readWorkspaceVersion(diff.meta.workspace)
+  });
+  assert.equal(repeated.checks.find(c => c.name === 'evidence:test').ok, false, '配置切回也不能将执行中的过期结果用于验收');
   // 配置在父目录，测试按实际 Git 根目录隔离且选择对应命令。
   const second = path.join(root, 'repo2');
   fs.mkdirSync(second);
