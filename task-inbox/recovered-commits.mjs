@@ -5,7 +5,7 @@ import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { gitWorkspaceRoot } from './workspace-version.mjs';
+import { gitWorkspaceRoot, openWorkspaceSnapshots } from './workspace-version.mjs';
 import { resolveProjectTest } from './project-test-config.mjs';
 import { redactSecrets } from './redact.mjs';
 
@@ -19,9 +19,9 @@ const env = () => {
     && !['GIT_OPTIONAL_LOCKS','GIT_CONFIG_NOSYSTEM','GIT_CONFIG_GLOBAL','GIT_TERMINAL_PROMPT'].includes(key)) delete result[key];
   return result;
 };
-function git(cwd, args, maxBuffer = maxPatch) {
+function git(cwd, args, maxBuffer = maxPatch, extraEnv = {}) {
   return execFileSync('git', ['-C', cwd, '-c', 'core.hooksPath=' + (process.platform === 'win32' ? 'NUL' : '/dev/null'),
-    '-c', 'core.fsmonitor=false', ...args], { env: env(), encoding:'utf8', timeout:30000, maxBuffer,
+    '-c', 'core.fsmonitor=false', ...args], { env: {...env(),...extraEnv}, encoding:'utf8', timeout:30000, maxBuffer,
     stdio:['ignore','pipe','pipe'], windowsHide:true });
 }
 const paths = value => value.split('\0').filter(Boolean);
@@ -44,10 +44,10 @@ function commit(root, input) {
   if (!/^[0-9a-fA-F]{7,64}$/.test(raw)) throw new Error('请明确填写 Git 提交哈希，不能使用分支或表达式');
   return git(root, ['rev-parse','--verify',raw + '^{commit}']).trim();
 }
-function changedPaths(root, base, head) {
+export function changedPaths(root, base, head) {
   return paths(git(root, ['diff','--no-ext-diff','--no-textconv','--no-renames','--name-only','-z',base,head]));
 }
-function dirtyPaths(root) {
+export function dirtyPaths(root) {
   return [...new Set([
     ...paths(git(root,['diff','--no-ext-diff','--no-textconv','--no-renames','--name-only','-z','HEAD'])),
     ...paths(git(root,['ls-files','--others','--exclude-standard','-z']))
@@ -101,9 +101,11 @@ export function ensureRecoveryExtension(previous, repos) {
   for (const old of previous || []) {
     const next = repos.find(r=>r.workspace === old.workspace);
     if (!next) throw new Error('更新补录提交时必须保留此前所有仓库');
+    if(old.snapshot_artifact && !next.snapshot_artifact && !next.captured_source)
+      throw new Error('之前包含未提交的交付快照，请通过原开发回合自动延续，不可直接覆盖');
     try {
       git(next.workspace,['merge-base','--is-ancestor',next.base,old.base]);
-      git(next.workspace,['merge-base','--is-ancestor',old.head,next.head]);
+      git(next.workspace,['merge-base','--is-ancestor',old.source_version?.head||old.head,next.source_version?.head||next.head]);
     } catch { throw new Error('续办必须覆盖此前已确认提交范围，不能遗漏或改写历史：' + next.workspace); }
   }
 }
@@ -112,17 +114,22 @@ export function currentRecovery(core, task, project, diff) {
   if (!diff?.meta?.recovered_commits) throw new Error('不是补录提交证据');
   if (task.project_id ? task.project_id !== project?.id : task.project !== project?.name) throw new Error('任务所属项目已变化');
   if (project?.id !== diff.meta.project_id) throw new Error('任务所属项目已变化');
-  const current = inspectCommitRecovery(project,diff.meta.recovered_commits);
+  const manifest=diff.meta.recovered_commits;
+  const synthetic=manifest.some(r=>r.snapshot_artifact);
+  const current = synthetic ? {
+    repos:manifest.map((r,i)=>r.snapshot_artifact ? validateCapturedRepo(core,task,project,r) : inspectOne(project,r,i).repo),
+    patch_sha256:diff.meta.patch_sha256
+  } : inspectCommitRecovery(project,manifest);
   // Unrelated dirty details and current test commands are displayed live; commit
   // evidence is bound solely to selected immutable objects and exact patch.
-  const identity = r=>({name:r.name,workspace:r.workspace,base:r.base,head:r.head,tree:r.tree,files:r.files,patch_sha256:r.patch_sha256});
+  const identity = r=>({name:r.name,workspace:r.workspace,base:r.base,head:r.head,tree:r.tree,files:r.files,patch_sha256:r.patch_sha256,source_version:r.source_version,snapshot_artifact:r.snapshot_artifact});
   if (JSON.stringify(current.repos.map(identity)) !== JSON.stringify(diff.meta.recovered_commits.map(identity))
     || current.patch_sha256 !== diff.meta.patch_sha256
     || digest(fs.readFileSync(core.artifactPath(diff.id))) !== diff.sha256) throw new Error('补录提交证据已变化');
   return current;
 }
 
-export function writeRecoveryArtifact(core,task,turn,project,selection,requirementHash,contextVersion) {
+export function writeRecoveryArtifact(core,task,turn,project,selection,requirementHash,contextVersion,autoCapture = null) {
   const relative = 'artifacts/' + turn.id + '-recovered-' + crypto.randomUUID() + '.diff';
   fs.mkdirSync(path.join(core.dataDir,'artifacts'),{recursive:true});
   // Match the artifact hash to the displayed redacted patch, while retaining
@@ -130,21 +137,97 @@ export function writeRecoveryArtifact(core,task,turn,project,selection,requireme
   fs.writeFileSync(path.join(core.dataDir,relative),redactSecrets(selection.patch));
   return core.addArtifact({taskId:task.id,sourceKind:'turn',sourceId:turn.id,kind:'diff',
     path:relative,mediaType:'text/x-diff',checkState:'checked',
-    checkNote:'人工确认提交范围；Git 对象核验通过，测试与审阅仍待执行',
+    checkNote:autoCapture ? '自动采集：回合前后提交及写入事件匹配；Git 对象核验通过' : '人工确认提交范围；Git 对象核验通过，测试与审阅仍待执行',
     meta:{recovered_commits:selection.repos,manifest_sha256:selection.manifest_sha256,patch_sha256:selection.patch_sha256,
       project_id:project.id,requirement_hash:requirementHash,context_version:contextVersion,
-      worktree_changed:true,unattributed_paths:[]}});
+      worktree_changed:true,unattributed_paths:[], ...(autoCapture ? {auto_capture:autoCapture} : {})}});
 }
 
-export function prepareRecoverySnapshot(repo, parent) {
-  const destination = path.join(parent,repo.name);
+function checkoutRepo(workspace,head,destination) {
   fs.mkdirSync(destination);
   git(destination,['init','-q']);
-  git(destination,['-c','protocol.file.allow=always','fetch','--depth=1','--no-tags','--no-recurse-submodules','--',repo.workspace,repo.head],8 * 1024 * 1024);
-  git(destination,['checkout','--detach',repo.head]);
-  if (git(destination,['rev-parse','HEAD']).trim() !== repo.head ||
-    git(destination,['rev-parse','HEAD^{tree}']).trim() !== repo.tree ||
-    dirtyPaths(destination).length) throw new Error('隔离工作区未能精确匹配提交');
+  git(destination,['-c','protocol.file.allow=always','fetch','--depth=1','--no-tags','--no-recurse-submodules','--',workspace,head],8*1024*1024);
+  git(destination,['checkout','--detach',head]);
+}
+function materializePatch(destination,sourceHead,patch) {
+  git(destination,['apply','--index','--binary',patch]);
+  const tree=git(destination,['write-tree']).trim();
+  const head=git(destination,['-c','user.name=Cabinet','-c','user.email=snapshot@cabinet.invalid',
+    'commit-tree',tree,'-p',sourceHead,'-m','Cabinet immutable delivery snapshot'],maxPatch,
+    {GIT_AUTHOR_DATE:'2000-01-01T00:00:00Z',GIT_COMMITTER_DATE:'2000-01-01T00:00:00Z'}).trim();
+  git(destination,['checkout','--detach',head]);
+  return {tree,head};
+}
+function validateSnapshotArtifact(core,taskId,repo) {
+  const artifact=core?.getArtifact(repo.snapshot_artifact);
+  if(!artifact||artifact.task_id!==taskId||artifact.kind!=='delivery_snapshot'
+    ||artifact.sha256!==repo.snapshot_sha256)throw Error('未提交交付快照证据不存在或已变化');
+  const file=core.artifactPath(artifact.id);
+  if(digest(fs.readFileSync(file))!==artifact.sha256)throw Error('交付快照内容已变化');
+  return file;
+}
+function validateCapturedRepo(core,task,project,repo) {
+  const workspace=rootFor(project,repo.workspace);
+  const snapshots=openWorkspaceSnapshots(workspace);
+  try{
+    const source=snapshots.capture();
+    if(JSON.stringify(source)!==JSON.stringify(repo.source_version))throw Error('未提交交付的原工作区版本已变化：'+workspace);
+  }finally{snapshots.close();}
+  validateSnapshotArtifact(core,task.id,repo);
+  let testCommand='',testError='';
+  try{testCommand=resolveProjectTest(project,workspace)?.command||'';}catch(e){testError=e.message;}
+  if(!testCommand&&!testError)testError='该仓库未配置测试命令';
+  return {...repo,test_command:testCommand,test_error:testError};
+}
+export function captureUncommittedRepo(core,task,turn,project,entry,index,version,owned,patch) {
+  const workspace=rootFor(project,entry.workspace);
+  if(patch.length>maxPatch)throw Error('未提交交付补丁过大');
+  if(git(workspace,['rev-parse','HEAD']).trim()!==version.head)throw Error('采集期间 Git 版本已变化');
+  const before=git(workspace,['rev-parse','--verify',entry.base+'^{commit}']).trim();
+  git(workspace,['merge-base','--is-ancestor',before,version.head]);
+  const name='repo-'+(index+1);
+  const tmp=makeRecoveryDirectory();
+  const raw=path.join(tmp,'snapshot.patch');
+  fs.writeFileSync(raw,patch,{mode:0o600});
+  try {
+    const dest=path.join(tmp,name);
+    checkoutRepo(workspace,version.head,dest);
+    git(dest,['-c','protocol.file.allow=always','fetch','--depth=1','--no-tags','--no-recurse-submodules','--',workspace,before],8*1024*1024);
+    const {head,tree}=materializePatch(dest,version.head,raw);
+    if(git(dest,['ls-tree','-r',head]).split('\n').some(line=>/^(160000|120000) /.test(line)))throw Error('不支持包含符号链接或子模块的隔离快照');
+    const files=changedPaths(dest,before,head);
+    if(!files.length || files.some(f=>!owned.includes(f)))throw Error('自动快照包含未确认归属的路径');
+    const full=git(dest,['diff','--no-ext-diff','--no-textconv','--no-renames','--binary','--full-index',
+      '--src-prefix=a/'+name+'/','--dst-prefix=b/'+name+'/',before,head]);
+    const relative='artifacts/'+turn.id+'-'+crypto.randomUUID()+'.snapshot.patch';
+    fs.mkdirSync(path.join(core.dataDir,'artifacts'),{recursive:true});
+    fs.writeFileSync(path.join(core.dataDir,relative),patch,{mode:0o600});
+    const artifact=core.addArtifact({taskId:task.id,sourceKind:'turn',sourceId:turn.id,kind:'delivery_snapshot',
+      path:relative,mediaType:'application/octet-stream',checkState:'checked',checkNote:'隔离交付快照，原仓库未提交'});
+    const repo={name,workspace,base:before,head,tree,files,patch_sha256:digest(full),
+      snapshot_artifact:artifact.id,snapshot_sha256:artifact.sha256,source_version:version,owned_paths:owned,
+      unrelated_dirty:dirtyPaths(workspace).filter(f=>!owned.includes(f))};
+    return {repo:validateCapturedRepo(core,task,project,repo),patch:full};
+  }finally{fs.rmSync(tmp,{recursive:true,force:true});}
+}
+export function inspectAutomaticRecovery(core,task,turn,project,entries) {
+  const results=entries.map((e,index)=>{
+    if(e.snapshotPatch)return captureUncommittedRepo(core,task,turn,project,e,index,e.sourceVersion,e.owned,e.snapshotPatch);
+    const result=inspectOne(project,e,index);
+    if(e.captured_source)result.repo.captured_source=true;
+    return result;
+  });
+  const repos=results.map(r=>r.repo);const patch=results.map(r=>r.patch).join('\n');
+  if(Buffer.byteLength(patch)>maxPatch)throw Error('提交范围 Diff 过大');
+  return {repos,patch,manifest_sha256:digest(JSON.stringify(repos)),patch_sha256:digest(patch)};
+}
+export function prepareRecoverySnapshot(repo,parent,core,taskId) {
+  const destination=path.join(parent,repo.name);
+  checkoutRepo(repo.workspace,repo.source_version?.head||repo.head,destination);
+  if(repo.snapshot_artifact)materializePatch(destination,repo.source_version.head,validateSnapshotArtifact(core,taskId,repo));
+  if(git(destination,['rev-parse','HEAD']).trim()!==repo.head||
+    git(destination,['rev-parse','HEAD^{tree}']).trim()!==repo.tree||dirtyPaths(destination).length)
+    throw Error('隔离工作区未能精确匹配交付版本');
   return destination;
 }
 
@@ -181,7 +264,14 @@ export function recoveryReadiness(core,task,project,diff) {
     let reviewOk = !!(proof && proof.check_state === 'checked' && proof.meta.diff_sha256 === diff.sha256
       && proof.meta.verdict === 'pass' && proof.meta.covered_repositories === true && JSON.stringify(proof.meta.test_ids) === JSON.stringify(ids)
       && turn?.status === 'completed' && session?.task_id === task.id && session.role === 'review' && session.read_only);
-    try { if (reviewOk) reviewOk = digest(fs.readFileSync(core.artifactPath(proof.id))) === proof.sha256; }
+    try {
+      if (reviewOk) reviewOk = digest(fs.readFileSync(core.artifactPath(proof.id))) === proof.sha256;
+      if(reviewOk&&proof.meta.environment_evidence_id){
+        const e=core.getArtifact(proof.meta.environment_evidence_id);
+        reviewOk=!!(e&&e.task_id===task.id&&e.kind==='environment_evidence'&&e.meta.diff_id===diff.id
+          &&e.sha256===proof.meta.environment_evidence_sha256&&digest(fs.readFileSync(core.artifactPath(e.id)))===e.sha256);
+      }
+    }
     catch { reviewOk = false; }
     return {repos, tests, testsOk:tests.every(t=>t.ok), reviewOk, review_id:proof?.id || null};
   } catch(err) { return {repos:diff.meta.recovered_commits,tests:[],testsOk:false,reviewOk:false,error:err.message}; }

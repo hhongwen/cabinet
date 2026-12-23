@@ -480,14 +480,16 @@ function drDeliveryNext(sheet, { t, signed, active, testFailed, reviewItems, fin
       + '</div></section>';
   }
   if (sheet.recovered_rework_required && active && canResolveFindings) {
+    const envBlockers=reviewItems.filter(item=>item.severity==='blocker');
+    const environmentOnly = envBlockers.length > 0 && envBlockers.every(item=>/^\[环境\]/.test(item.summary)) && !sheet.review?.need_decision?.length;
     return '<section class="dr-next dr-priority alert" aria-label="补录交付待返工">'
-      + '<div class="dr-priority-label">下一步 · 审阅退回</div><h4>按审阅意见退回原开发会话</h4>'
-      + '<p>旧提交已经审阅退回，再次测试和送审不会修复代码。请勾选需修复的意见并补充要求；修复后重新补录全部仓库的新提交范围。</p>'
+      + '<div class="dr-priority-label">下一步 · '+(environmentOnly?'等待真实验证':'审阅退回')+'</div><h4>'+(environmentOnly?'真实环境验收尚未完成':'按审阅意见退回原开发会话')+'</h4>'
+      + '<p>代码问题由原开发会话修复，真实环境验证需另行进行。正常返工完成后自动采集交付版本，无需复制 Git 记录。</p>'
       + drRecoveredEvidence(sheet)
       + (sheet.review?.summary ? '<div class="dr-confirm-box"><div class="dr-outcome-k">审阅官结论</div><div class="doc-md">' + mdToHtml(sheet.review.summary) + '</div></div>' : '')
       + (findingsHtml ? '<div class="dr-confirm-box"><div class="dr-outcome-k">具体问题清单（勾选要退回修复的项）</div>' + findingsHtml + '</div>' : '')
-      + '<textarea class="dec-note" id="drReworkNote" rows="3" maxlength="3000" aria-label="补充处理意见或原因" placeholder="补充修复范围，说明哪些环境验证需另行处理"></textarea>'
-      + '<div class="dr-cta"><button type="button" class="mini-btn primary" data-flow-action="fix-review"'+reworkVersion+'>将选中项退回原开发会话</button>'
+      + (environmentOnly?'<label for="drEnvironmentEvidence">补充真实环境验收结果（环境、测试版本、时间、结果、可核对日志或记录）</label><textarea id="drEnvironmentEvidence" class="dec-note" rows="5" maxlength="12000" placeholder="仅填写已经真实执行的验收及证据，不需要重新填写 Git 哈希"></textarea>':'<textarea class="dec-note" id="drReworkNote" rows="3" maxlength="3000" aria-label="补充处理意见或原因" placeholder="补充修复范围，说明哪些环境验证需另行处理"></textarea>')
+      + '<div class="dr-cta">'+(environmentOnly?'<button type="button" class="mini-btn primary" data-flow-action="run-environment-review"'+reworkVersion+'>提交实测证据并继续审阅</button>':'<button type="button" class="mini-btn primary" data-flow-action="fix-review"'+reworkVersion+'>将选中项退回原开发会话</button>')
       + (sheet.dev_session_id ? drViewButton('查看开发会话','agents','',sheet.dev_session_id) : '')
       + '</div></section>';
   }
@@ -527,6 +529,7 @@ function drDeliveryNext(sheet, { t, signed, active, testFailed, reviewItems, fin
       return '<section class="dr-next dr-priority alert" aria-label="补录已有 Git 提交">'
         + '<div class="dr-priority-label">恢复交付 · 多仓库</div><h4>补录已有 Git 提交 → 核对 → 继续验收</h4>'
         + '<p>' + esc(sheet.recovered?.error || sheet.message || '从已完成的开发回合补录明确提交范围，不会修改原仓库。') + '</p>'
+        + ((sheet.recovery_issues||[]).length?'<ul class="ver-list">'+sheet.recovery_issues.map(issue=>'<li>'+esc(issue)+'</li>').join('')+'</ul>':'')
         + (repos.length ? '<ul class="ver-list">' + repos.map(r=>{
           const test=tests.find(t=>t.workspace===r.workspace);
           return '<li><code>'+esc(r.workspace)+'</code><br>'+esc(r.base.slice(0,10)+' → '+r.head.slice(0,10))
@@ -534,12 +537,12 @@ function drDeliveryNext(sheet, { t, signed, active, testFailed, reviewItems, fin
             +(r.unrelated_dirty?.length?' · '+r.unrelated_dirty.length+' 个其他本地改动（不纳入本次交付）':'')
             +(test?.test_id?' · <a target="_blank" href="/api/artifacts/'+esc(test.test_id)+'">测试日志</a>':'')+'</li>';
         }).join('')+'</ul>' : '')
-        + '<label for="drRecoveryRepos">每行：Git 根目录绝对路径 | 起始提交 | 结束提交</label>'
-        + '<textarea class="dec-note" id="drRecoveryRepos" rows="4" placeholder="/work/project/backend | 1234567 | 7654321">'+esc(value)+'</textarea>'
+        + '<details'+(repos.length?'':' open')+'><summary>高级：调整候选仓库与提交范围</summary><label for="drRecoveryRepos">每行：Git 根目录绝对路径 | 起始提交 | 结束提交</label>'
+        + '<textarea class="dec-note" id="drRecoveryRepos" rows="4" placeholder="/work/project/backend | 1234567 | 7654321">'+esc(value)+'</textarea></details>'
         + '<div class="dr-cta"><button type="button" class="mini-btn" data-flow-action="preview-recovery" data-sheet-id="'+esc(sheet.id)+'">核对提交范围</button>'
         + (sheet.recovered && repos.length && !sheet.recovered?.error ? '<button type="button" class="mini-btn primary" data-flow-action="run-recovery" data-sheet-id="'+esc(sheet.id)+'" data-flow-diff="'+esc(sheet.diff_id)+'">逐仓库隔离测试并审阅</button>' : '')
         + (sheet.dev_session_id ? drViewButton('查看开发会话','agents','',sheet.dev_session_id) : '')
-        + (!t.blocked ? '<button type="button" class="mini-btn" data-flow-dispatch="dev">继续开发（修复后重新补录）</button>' : '')
+        + (!t.blocked ? '<button type="button" class="mini-btn" data-flow-dispatch="dev">继续开发（核对归属并整理交付）</button>' : '')
         + '</div><div id="drRecoveryPreview"></div></section>';
     }
   }
@@ -634,14 +637,14 @@ function drCheckAcceptanceNote(input){
 
 function drRecoveredEvidence(sheet) {
   if (!sheet.recovered) return '';
-  return '<section class="dr-confirm-box"><div class="dr-outcome-k">逐仓库提交及测试证据</div><ul class="ver-list">'
+  return '<details class="dr-confirm-box"><summary class="dr-outcome-k">查看逐仓库提交及测试证据</summary><ul class="ver-list">'
     + sheet.recovered.repos.map(repo=>{
       const test=sheet.recovered.tests.find(t=>t.workspace===repo.workspace);
       return '<li><code>'+esc(repo.workspace)+'</code><br>'+esc(repo.base+' → '+repo.head)
         +'<br>'+esc(test?.ok?'隔离测试通过':test?.reason || '当前提交版本待核对')
         +(test?.test_id?' · <a target="_blank" rel="noopener" href="/api/artifacts/'+esc(test.test_id)+'">测试日志</a>':'')
         +(repo.unrelated_dirty?.length?' · 排除其他本地改动：'+esc(repo.unrelated_dirty.join('、')):'')+'</li>';
-    }).join('')+'</ul>'+ (sheet.recovered.reviewOk?'全部仓库实现审阅通过':'当前实现审阅依据待核对')+'</section>';
+    }).join('')+'</ul>'+ (sheet.recovered.reviewOk?'全部仓库实现审阅通过':'当前实现审阅依据待核对')+'</details>';
 }
 
 function drFlowDelivery(t){
@@ -660,10 +663,11 @@ function drFlowDelivery(t){
   const acceptanceBelow = (['ready','changes_requested'].includes(sheet.state) && active) ? '' : drAcceptanceBlock(sheet, { signed });
   const findings = (review?.items || []).map(item => {
     const isBlocker = item.severity === 'blocker';
-    const kind = isBlocker ? '必改' : '可选';
+    const isEnvironment = isBlocker && /^\[环境\]/.test(item.summary);
+    const kind = isEnvironment ? '真实环境待验证' : isBlocker ? '代码/待核对' : '可选';
     const text = esc([item.file, item.summary].filter(Boolean).join(' · '))
       + ' <small>(' + kind + ')</small>';
-    return canResolveFindings
+    return canResolveFindings && !isEnvironment
       ? '<label class="flow-check"><input type="checkbox" data-flow-issue="' + esc(item.id) + '"'
         + (isBlocker ? ' checked' : '') + '><span>' + text + '</span></label>'
       : '<div class="flow-check">' + text + '</div>';
@@ -712,7 +716,7 @@ function drFlowDelivery(t){
   const readyNote = readyBits.length ? readyBits.join('，') + '。请逐项核对后签收，发现问题可点「不符合」退回开发，无需逐行读代码。'
     : '请逐项核对后签收，发现问题可点「不符合」退回开发。';
   const stateLabel = signed ? '已签字' : completed ? '任务已完成' : ({
-    ready: '待签字', changes_requested: '有审阅意见', test_failed: '测试未通过', blocked: sheet.recovered_rework_required ? '审阅退回 · 待返工' : '待核对'
+    ready: '待签字', changes_requested: '有审阅意见', test_failed: '测试未通过', blocked: sheet.recovered_rework_required ? (sheet.environment_items?.length && sheet.environment_items.length===(sheet.review?.must_fix||[]).length ? '真实环境待验收' : '审阅退回 · 待返工') : '待核对'
   }[sheet.state] || sheet.state || '');
   const stateTone = signed ? 'is-ok' : sheet.state === 'ready' ? 'is-warn'
     : ['test_failed', 'blocked'].includes(sheet.state) ? 'is-bad' : 'is-warn';
@@ -1015,8 +1019,10 @@ async function drFlowAction(btn){
         } catch(err) { toast(err.message); if ($('#drRegisterRecovery')) $('#drRegisterRecovery').disabled=false; }
       });
       return;
-    } else if (action === 'run-recovery') {
-      await api('POST',base+'/run-recovered-delivery',{deliveryId:btn.dataset.sheetId,diffId:btn.dataset.flowDiff});
+    } else if (action === 'run-recovery' || action === 'run-environment-review') {
+      const environmentEvidence=action==='run-environment-review'?String($('#drEnvironmentEvidence')?.value||'').trim():null;
+      if(action==='run-environment-review'&&environmentEvidence.length<30)throw new Error('请补充完整的真实环境验收结果与证据');
+      await api('POST',base+'/run-recovered-delivery',{deliveryId:btn.dataset.sheetId,diffId:btn.dataset.flowDiff,...(environmentEvidence?{environmentEvidence}:{})});
     } else if (action === 'supplement') {
       await api('POST', base + '/confirm-delivery', {supplement:true, deliveryId:btn.dataset.sheetId,diffId:btn.dataset.flowDiff});
     } else if (action === 'confirm-delivery') {

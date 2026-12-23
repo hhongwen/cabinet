@@ -178,7 +178,12 @@ export function openWorkspaceSnapshots(root) {
     return { worktree, index, paths: [...paths].sort(), patch: Buffer.concat(patches) };
   }
 
-  return { capture, compare, close };
+  function worktreePatchFromHead(version, paths) {
+    if (!version.head || !paths.length) return Buffer.alloc(0);
+    return run('--literal-pathspecs','diff','--no-ext-diff','--no-textconv','--no-renames',
+      '--binary','--full-index',version.head,version.worktree,'--',...paths);
+  }
+  return { capture, compare, close, worktreePatchFromHead };
 }
 
 function pathWithExistingParent(file) {

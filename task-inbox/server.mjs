@@ -36,6 +36,7 @@ const { listModels } = await loadLocal('models.mjs');
 const { modelStats, recommendCollaborationScale } = await loadLocal('model-stats.mjs');
 const { runProjectTest } = await loadLocal('project-tests.mjs');
 const { gitWorkspaceSummary } = await loadLocal('workspace-version.mjs');
+const { suggestRepositoryTests } = await loadLocal('automatic-recovery.mjs');
 const { createAutopilot } = await loadLocal('autopilot.mjs');
 const { createFeishuBridge } = await loadLocal('feishu-bridge.mjs');
 const { startReview, decideReview, reviewReadiness, setReviewAcceptance } = await loadLocal('review.mjs');
@@ -1288,6 +1289,14 @@ export function createHandler(core, opts = {}) {
           verify_enabled: b.verify_enabled, verify_model: b.verify_model,
           verify_dirs: b.verify_dirs
         }));
+      }
+      {
+        const match=p.match(/^\/api\/projects\/([^/]+)\/test-suggestions$/);
+        if(match&&req.method==='GET'){
+          const project=core.getProject(decodeURIComponent(match[1]));
+          if(!project||project.archived_at)return json(res,404,{error:'项目不存在或已归档'});
+          return json(res,200,{repositories:suggestRepositoryTests(project)});
+        }
       }
       // 拖拽排序：整串一次性提交。逐条 PATCH 会让 6 个项目跳 6 次 revision，
       // 前端会跟着重绘 6 遍。

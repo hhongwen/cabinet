@@ -461,9 +461,10 @@
         <div class="hint">单仓库兼容设置。配置下方仓库级命令时，不再使用此命令。</div>
       </div>
       <div class="field">
-        <label for="p-test-targets">按仓库配置测试命令（选填）</label>
+        <label for="p-test-targets">按仓库配置可复用测试命令（选填）</label>
+        <button type="button" class="mini-btn" id="p-discover-tests">识别仓库并建议测试命令</button><div class="hint" id="p-discover-result"></div>
         <textarea id="p-test-targets" rows="3" placeholder="/绝对路径/仓库 | npm test" spellcheck="false"></textarea>
-        <div class="hint">每行填写 Git 根目录绝对路径 | 测试命令。仅允许项目源目录内的仓库；未配置的仓库将阻止验收，不会回退到其他命令。不会改变查证授权。</div>
+        <div class="hint">首次保存项目后可自动识别仓库。核对测试命令并保存一次即可；验收版本由系统锁定，命令不需要填写提交哈希。缺少命令不会冒充测试通过。</div>
       </div>
 
       <div class="field">

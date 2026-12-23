@@ -28,6 +28,19 @@ const fake = {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         onEvent({ type: 'step_start', part: {} });
+        if(session.role==='dev'&&path.basename(session.working_directory).startsWith('cabinet-e2e-auto-multi-')){
+          const rework=text.includes('修复已确认的交付问题');
+          for(const name of (rework?['backend']:['backend','web'])){
+            const cwd=path.join(session.working_directory,name);
+            const filePath=path.join(cwd,rework?'fix.txt':'source.txt');
+            fs.writeFileSync(filePath,rework?'fix':'updated');
+            onEvent({type:'tool_use',part:{tool:'write',state:{status:'completed',input:{filePath}}}});
+            if(name==='backend'){
+              execFileSync('git',['-C',cwd,'add',path.basename(filePath)]);
+              execFileSync('git',['-C',cwd,'-c','user.name=Test','-c','user.email=e2e@example.invalid','commit','-qm','agent change']);
+            }
+          }
+        }
         if (flow && !text.includes('无工作区变更')) {
           const filePath = path.join(session.working_directory, 'autopilot.txt');
           fs.appendFileSync(filePath, text.includes('修复已确认的交付问题') ? 'fixed\n' : 'developed\n');
@@ -75,8 +88,10 @@ const fakeCodex = {
         if (fs.readFileSync(path.join(cwd,'source.txt'),'utf8')!=='updated') throw new Error('提交快照内容不一致');
         return name+':'+execFileSync('git',['-C',cwd,'rev-parse','HEAD'],{encoding:'utf8'}).trim()+' 核对通过';
       }).join('；');
-      const reject=text.includes('补录返工测试');
-      resultText=JSON.stringify({verdict:reject?'changes_requested':'pass',items:reject?[{severity:'blocker',file:'repo-1/source.txt',summary:'修复测试边界'}]:[],summary});
+      const auto=text.includes('自动双仓界面验收');
+      const environment=text.includes('真实环境界面验收');
+      const reject=environment?!text.includes('用户提供的真实环境验收证据'):auto?!fs.existsSync(path.join(session.working_directory,'repo-1','fix.txt')):text.includes('补录返工测试');
+      resultText=JSON.stringify({verdict:reject?'changes_requested':'pass',items:reject?[{severity:'blocker',file:'repo-1/source.txt',summary:environment?'[环境] 需真实验证':(auto?'[代码] ':'')+'修复测试边界'}]:[],summary});
     }
     if (session.slot === 'design_review' && text.includes('五项汇总口径')) {
       const decided = text.includes('## 方案审阅决定');

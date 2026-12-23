@@ -957,6 +957,7 @@ function openProjectEditor(id){
   projModelCombo.refresh();
   $('#p-test-command').value = p?.test_command || '';
   $('#p-test-targets').value = (p?.test_targets || []).map(t => t.workspace + ' | ' + t.command).join('\n');
+  $('#p-discover-tests').disabled=!p;$('#p-discover-result').textContent=p?'':'先保存项目目录，再自动识别仓库。';
   $('#p-verify').checked = !!p?.verify_enabled;
   projVerifyModelCombo.setValue(p?.verify_model || '');
   projVerifyModelCombo.refresh();
@@ -980,6 +981,21 @@ function openProjectEditor(id){
   $('#projDlg').showModal();
 }
 
+$('#p-discover-tests').addEventListener('click',async()=>{
+  const editor=projectEditor;if(!editor?.id)return;
+  const btn=$('#p-discover-tests');btn.disabled=true;
+  try{
+    const result=await api('GET','/api/projects/'+encodeURIComponent(editor.id)+'/test-suggestions');
+    if(projectEditor!==editor||!$('#projDlg').open)return;
+    const lines=$('#p-test-targets').value.split(/\r?\n/).filter(line=>line.trim());
+    const seen=new Set(lines.map(line=>line.split('|')[0].trim()));
+    for(const r of result.repositories||[])if(r.command&&!seen.has(r.workspace))lines.push(r.workspace+' | '+r.command);
+    $('#p-test-targets').value=lines.join('\n');
+    const missing=(result.repositories||[]).filter(r=>!r.command).map(r=>r.workspace);
+    $('#p-discover-result').textContent='发现 '+(result.repositories||[]).length+' 个仓库。请核对建议命令后保存；不会自动执行。'+(missing.length?' 无法推断命令：'+missing.join('、'):'');
+  }catch(e){if(projectEditor===editor)$('#p-discover-result').textContent='识别失败：'+e.message;}
+  finally{if(projectEditor===editor)btn.disabled=false;}
+});
 $('#projDlg').addEventListener('close', () => {
   if ($('#projDlg').open) return;
   const opener = projectEditor?.settingsOpener;

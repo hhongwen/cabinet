@@ -29,12 +29,23 @@ function repo(name,parentDir=parent) {
 const a=repo('backend'),b=repo('web'),outside=repo('outside',root);
 a.write('notes.txt','unrelated local dirty docs');
 const entries=[a,b].map(({workspace,base,head})=>({workspace,base,head}));
-let reviews=0, devs=0, incompleteReview=false, rejectReview=false, reworkText="";
+let reviews=0, devs=0, incompleteReview=false, rejectReview=false, reworkText="", autoScenario=false, autoDev=0, autoReview=0, autoRepos=[], autoUncommitted=false, autoMode="code";
 const fake=(kind)=>({
   kind,available:async()=>true,
   ensureSession:async({session})=>({externalSessionId:session.external_session_id || kind+'-'+session.id,created:true}),
-  async runTurn({session,text}) {
+  async runTurn({session,text,onEvent}) {
     if (session.role==='dev') { devs++;
+      if(autoScenario){
+        autoDev++;
+        const targets=autoDev===1?autoRepos:[autoRepos[0]];
+        for(const r of targets){
+          const filename='auto.txt';
+          r.write(filename,'round '+autoDev);
+          onEvent({type:'tool_use',part:{tool:'write',state:{status:'completed',input:{filePath:path.join(r.workspace,filename)}}}});
+          if(!autoUncommitted){r.git('add',filename);r.git('-c','user.name=Test','-c','user.email=a@example.invalid','commit','-qm','auto round '+autoDev);}
+        }
+        return {exitCode:0,resultText:'已修改指定仓库',finalReason:'stop'};
+      }
       if (text.includes('修复已确认的交付问题')) {
         reworkText=text;
         b.write('extra.txt','follow-up fix');b.git('add','extra.txt');
@@ -46,6 +57,13 @@ const fake=(kind)=>({
     for (const name of ['repo-1','repo-2']) {
       assert.equal(fs.readFileSync(path.join(session.working_directory,name,'source.txt'),'utf8'),'updated');
       assert.equal(fs.readFileSync(path.join(session.working_directory,name,'notes.txt'),'utf8'),'committed notes');
+    }
+    if(autoScenario){
+      autoReview++;
+      const summary=autoRepos.map((r,i)=>'repo-'+(i+1)+':'+execFileSync('git',['-C',path.join(session.working_directory,'repo-'+(i+1)),'rev-parse','HEAD'],{encoding:'utf8'}).trim()+' 核对').join('；');
+      const reject=autoReview===1&&autoMode!=='assertion';
+      return {exitCode:0,finalReason:'completed',resultText:JSON.stringify({verdict:reject?'changes_requested':'pass',summary,
+        must_fix:reject?[{severity:'blocker',file:'repo-1/auto.txt',summary:autoMode==='environment'?'[环境] 实际环境验证尚未完成':'[代码] 补齐边界'}]:[],need_decision:[],optional:[]})};
     }
     const summary = (incompleteReview ? ['repo-1'] : ['repo-1','repo-2']).map(name=>name+':'+execFileSync('git',['-C',path.join(session.working_directory,name),'rev-parse','HEAD'],{encoding:'utf8'}).trim()+' 核对通过').join('；');
     reviews++;return {exitCode:0,resultText:JSON.stringify({verdict:rejectReview?'changes_requested':'pass',items:rejectReview?[{severity:'blocker',file:'repo-2/source.txt',summary:'修复边界'}]:[],summary}),finalReason:'completed'};
@@ -169,6 +187,71 @@ try {
   assert.equal(rt.core.getTask(task.id).status,'done');
   assert.equal(devs,2);
   console.log('✓ 已有多仓库提交补录、权限与版本校验、隔离测试、聚合审阅、签字，以及原仓库无修改');
+  // A new parent-directory task uses real Git commands, attributed file-write events,
+  // no manual recovery requests and one automatic same-session rework.
+  for(const scenario of ['committed','uncommitted','environment','assertion']) {
+  const uncommitted=scenario==='uncommitted';
+  autoUncommitted=uncommitted;autoMode=scenario;autoDev=0;autoReview=0;
+  const parentAuto=path.join(root,scenario+'-project');fs.mkdirSync(parentAuto);
+  autoRepos=[repo('backend',parentAuto),repo('web',parentAuto)];
+  autoRepos[0].write('notes.txt','unrelated local dirty docs');
+  autoScenario=true;
+  await call('POST','/api/settings',{auto_rework_rounds:1,role_defaults:{impl_review:{agent:'codex'}}});
+  const autoProject=await call('POST','/api/projects',{name:scenario+' project',dirs:[{path:parentAuto,primary:true}],
+    test_targets:autoRepos.map((r,i)=>({workspace:r.workspace,command:scenario==='assertion'&&i===0?"node check.mjs pass && node -e \"require('node:assert/strict').equal(require('node:fs').readFileSync('auto.txt','utf8'),'round 2')\"":'node check.mjs pass'}))});
+  const suggestions=await call('GET','/api/projects/'+autoProject.id+'/test-suggestions');
+  assert.equal(suggestions.repositories.length,2);
+  assert.ok(suggestions.repositories.every(r=>r.configured));
+  const autoTask=rt.core.add({title:'automatic multi repo delivery',project_id:autoProject.id,status:'doing'});
+  rt.core.patch(autoTask.id,{status:'doing',autopilot:true});
+  rt.core.saveTaskContext(autoTask.id,{body:'## 验收标准\n- 两个仓库自动收集',expectedVersion:0});
+  const autoSession=rt.core.createSession({taskId:autoTask.id,role:'dev',agent:'opencode',workingDirectory:parentAuto});
+  await call('POST','/api/sessions/'+autoSession.id+'/turns',{text:'开始多仓开发'},202);
+  let autoSheet;
+  for(let i=0;i<500;i++){
+    autoSheet=(await call('GET','/api/tasks/'+autoTask.id+'/delivery')).delivery;
+    if(autoSheet?.state==='ready'||(scenario==='environment'&&autoSheet?.review?.verdict==='changes_requested'))break;
+    await delay(60);
+  }
+  if(scenario==='environment'){
+    await delay(500);assert.equal(autoDev,1);assert.equal(autoReview,1);
+    assert.equal(autoSheet.state,'blocked');assert.ok(autoSheet.recovered.testsOk&&!autoSheet.recovered.reviewOk);
+    await call('POST','/api/tasks/'+autoTask.id+'/sign-off',{acknowledgedDeliveryId:autoSheet.id},400);
+    const envBase='/api/tasks/'+autoTask.id;
+    await call('POST',envBase+'/run-recovered-delivery',{deliveryId:autoSheet.id,diffId:autoSheet.diff_id},400);
+    const envDiff=autoSheet.diff_id;
+    await call('POST',envBase+'/run-recovered-delivery',{deliveryId:autoSheet.id,diffId:envDiff,environmentEvidence:'隔离模拟验收：Windows 测试环境，当前交付版本，测试记录 fixture 2026-12-23，5 项断言通过。'},202);
+    for(let i=0;i<500;i++){
+      autoSheet=(await call('GET',envBase+'/delivery')).delivery;
+      if(autoSheet?.state==='ready')break;
+      await delay(60);
+    }
+    assert.equal(autoSheet.state,'ready',JSON.stringify(autoSheet));assert.equal(autoSheet.diff_id,envDiff);
+    assert.equal(autoDev,1);assert.equal(autoReview,2);assert.ok(autoSheet.recovered.reviewOk);
+    const evidenceArt=rt.core.listArtifacts(autoTask.id,{kind:'environment_evidence'})[0];
+    assert.ok(evidenceArt);fs.appendFileSync(rt.core.artifactPath(evidenceArt.id),'changed');
+    await call('POST',envBase+'/sign-off',{acknowledgedDeliveryId:autoSheet.id},400);
+    console.log('✓ 环境验收阻断，不重复派工；补充新证据，同版本继续审阅；篡改证据不可签字');continue;
+  }
+  assert.equal(autoSheet?.state,'ready',JSON.stringify(autoSheet));
+  assert.equal(autoDev,2);assert.equal(autoReview,scenario==='assertion'?1:2);
+  assert.equal(autoSheet.dev_session_id,autoSession.id);
+  assert.equal(autoSheet.recovered.repos.length,2);
+  assert.ok(autoSheet.recovered.testsOk&&autoSheet.recovered.reviewOk);
+  assert.equal(autoSheet.recovered.repos[0].base,autoRepos[0].head);
+  assert.equal(autoSheet.recovered.repos[1].base,autoRepos[1].head);
+  if(uncommitted){
+    assert.ok(autoSheet.recovered.repos.every(r=>r.snapshot_artifact));
+    assert.equal(autoRepos[0].git('rev-parse','HEAD'),autoRepos[0].head);
+    assert.equal(autoRepos[1].git('rev-parse','HEAD'),autoRepos[1].head);
+    assert.equal(fs.readFileSync(path.join(autoRepos[0].workspace,'auto.txt'),'utf8'),'round 2');
+    autoRepos[0].write('auto.txt','post-review change');
+    assert.equal((await (await fetch(rt.url+'/api/tasks/'+autoTask.id+'/delivery')).json()).delivery.recovered.testsOk,false);
+  }else assert.equal(autoSheet.recovered.repos[0].head,autoRepos[0].git('rev-parse','HEAD'));
+  assert.equal(fs.readFileSync(path.join(autoRepos[0].workspace,'notes.txt'),'utf8'),'unrelated local dirty docs');
+  console.log('✓ '+(scenario==='assertion'?'明确测试断言失败自动返工':uncommitted?'未提交自动多仓采集':'已提交自动多仓采集')+'、隔离测试、原会话继续、聚合复验：零手工补录');
+  }
+
 } finally {
   delete process.env.CABINET_TEST_SECRET;
   await rt.stop();

@@ -58,7 +58,8 @@ for (const rejected of [false,true]) test('非 Git 父目录补录：'+(rejected
       return;
     }
     await expect(ov.getByRole('button',{name:'确认验收完成'})).toBeVisible({timeout:25000});
-    await expect(ov.getByText('逐仓库提交及测试证据',{exact:true})).toBeVisible();
+    await expect(ov.getByText('查看逐仓库提交及测试证据',{exact:true})).toBeVisible();
+    await ov.getByText('查看逐仓库提交及测试证据',{exact:true}).click();
     await expect(ov).toContainText(a.head);await expect(ov).toContainText(b.head);
     await expect(ov).toContainText('全部仓库隔离测试通过');
     await ov.getByRole('checkbox',{name:/两仓库实现核对/}).click();
@@ -68,5 +69,75 @@ for (const rejected of [false,true]) test('非 Git 父目录补录：'+(rejected
     expect(fs.readFileSync(path.join(a.workspace,'notes-unrelated.txt'),'utf8')).toBe('not in delivery');
   }finally{
     await request.post('/api/settings',{data:{role_defaults:roles}});fs.rmSync(parent,{recursive:true,force:true});
+  }
+});
+
+
+for (const environmentOnly of [false,true]) test('自动多仓：'+(environmentOnly?'环境验收补充证据同版本再审':'项目识别、界面启动、已提交和未提交变更自动返工验收'),async({page,request})=>{
+  test.setTimeout(90000);
+  const parent=fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(),'cabinet-e2e-auto-multi-')));
+  const settings=await (await request.get('/api/settings')).json();
+  const make=name=>{
+    const cwd=path.join(parent,name);fs.mkdirSync(cwd);
+    execFileSync('git',['-C',cwd,'init','-q','-b','feat/test']);
+    fs.writeFileSync(path.join(cwd,'source.txt'),'original');
+    fs.writeFileSync(path.join(cwd,'package.json'),JSON.stringify({scripts:{test:'node check.mjs'}}));
+    fs.writeFileSync(path.join(cwd,'check.mjs'),"import fs from 'node:fs';if(fs.readFileSync('source.txt','utf8')!=='updated') process.exit(1);");
+    execFileSync('git',['-C',cwd,'add','-A']);
+    execFileSync('git',['-C',cwd,'-c','user.name=Test','-c','user.email=e2e@example.invalid','commit','-qm','base']);
+    return {cwd,head:execFileSync('git',['-C',cwd,'rev-parse','HEAD'],{encoding:'utf8'}).trim()};
+  };
+  try{
+    const a=make('backend'),b=make('web');
+    await request.post('/api/settings',{data:{role_defaults:{dev:{agent:'opencode'},impl_review:{agent:'codex'}},auto_rework_rounds:1}});
+    const project=await (await request.post('/api/projects',{data:{name:path.basename(parent),dirs:[{path:parent,primary:true}],default_agent:'opencode'}})).json();
+    await page.goto('/#board');await page.click('#settingsBtn');await page.getByRole('tab',{name:'项目管理'}).click();
+    await page.locator('#projList .proj-row[data-pid="'+project.id+'"]').click();
+    await page.getByRole('button',{name:'识别仓库并建议测试命令'}).click();
+    await expect(page.locator('#p-discover-result')).toContainText('发现 2 个仓库');
+    await expect(page.locator('#p-test-targets')).toHaveValue(a.cwd+' | npm test\n'+b.cwd+' | npm test');
+    await page.locator('#projForm button[type="submit"]').click();
+    await expect(page.locator('#projDlg')).toBeHidden();
+    await page.reload();
+    await expect(page.locator('#cfg')).toBeHidden();
+    const title=environmentOnly?'真实环境界面验收':'自动双仓界面验收';
+    const requirement='## 验收标准\n- '+title;
+    const task=await (await request.post('/api/tasks',{data:{classify:false,project_id:project.id,title,text:requirement}})).json();
+    const base='/api/tasks/'+task.id;
+    await request.patch(base,{data:{autopilot:true,dev_ready:true}});
+    await request.post(base+'/context',{data:{body:requirement,expectedVersion:0}});
+    await page.goto('/#board');await page.locator('#navProjects').getByText(project.name,{exact:true}).click();
+    await page.locator('.card[data-id="'+task.id+'"]').click();
+    const ov=page.locator('#drOverview');
+    const dev=ov.getByRole('button',{name:'直接开发',exact:true});
+    await expect(dev).toBeVisible();
+    const dispatch=page.waitForResponse(r=>r.url().endsWith(base+'/dispatch')&&r.request().method()==='POST',{timeout:10000});
+    await dev.click();
+    const dispatched=await dispatch; expect(dispatched.status(),await dispatched.text()).toBe(202);
+    if(environmentOnly){
+      await expect(ov.getByRole('heading',{name:'真实环境验收尚未完成'})).toBeVisible({timeout:40000});
+      await expect(ov.getByRole('button',{name:'将选中项退回原开发会话'})).toHaveCount(0);
+      await expect(ov.getByRole('button',{name:'确认验收完成'})).toHaveCount(0);
+      const before=(await (await request.get(base+'/delivery')).json()).delivery;
+      await ov.locator('#drEnvironmentEvidence').fill('浏览器隔离模拟验收：测试环境、当前版本与测试报告均一致，所有测试断言正常。模拟记录 fixture。');
+      await ov.getByRole('button',{name:'提交实测证据并继续审阅'}).click();
+      await expect.poll(async()=> (await (await request.get(base+'/delivery')).json()).delivery?.state,{timeout:45000}).toBe('ready');
+      expect((await (await request.get(base+'/delivery')).json()).delivery.diff_id).toBe(before.diff_id);
+    }
+    await expect.poll(async()=> (await (await request.get(base+'/delivery')).json()).delivery?.state,{timeout:60000}).toBe('ready');
+    await expect(ov.getByRole('button',{name:'确认验收完成'})).toBeVisible();
+    await expect(ov.locator('#drRecoveryRepos')).toHaveCount(0);
+    const sheet=(await (await request.get(base+'/delivery')).json()).delivery;
+    expect(sheet.recovered.repos.length).toBe(2);expect(sheet.recovered.testsOk).toBeTruthy();expect(sheet.recovered.reviewOk).toBeTruthy();
+    expect(sheet.recovered.repos[1].snapshot_artifact).toBeTruthy();
+    expect(execFileSync('git',['-C',b.cwd,'rev-parse','HEAD'],{encoding:'utf8'}).trim()).toBe(b.head);
+    expect(fs.existsSync(path.join(a.cwd,'fix.txt'))).toBe(!environmentOnly);
+    await expect(ov.getByRole('checkbox',{name:title})).toBeVisible();
+    await ov.getByRole('checkbox',{name:title}).click();
+    await ov.getByRole('button',{name:'确认验收完成'}).click();
+    await expect(ov).toContainText('交付已签字');
+  }finally{
+    await request.post('/api/settings',{data:{role_defaults:settings.role_defaults,auto_rework_rounds:settings.auto_rework_rounds}});
+    fs.rmSync(parent,{recursive:true,force:true});
   }
 });

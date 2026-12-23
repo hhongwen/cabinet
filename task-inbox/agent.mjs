@@ -20,6 +20,7 @@ import { gitWorkspaceRoot, gitCurrentBranch, openWorkspaceSnapshots, observedWri
 import { requirementHash } from './verification.mjs';
 import { buildReadOnlyAgentConfig, prepareReadOnlyWorkspace } from './readonly-workspace.mjs';
 import { redactSecrets } from './redact.mjs';
+import { discoverDevelopmentRepos, openMultiCapture } from './automatic-recovery.mjs';
 
 const DEFAULT_TIMEOUT = 30 * 60 * 1000;
 const PROJECT_AGENTS_MAX_BYTES = 32 * 1024;
@@ -438,12 +439,17 @@ export function createAgentRunner(opts = {}) {
       try { workspace = gitWorkspaceRoot(session.working_directory); }
       catch (e) { captureError = e.message; }
     }
-    if (workspace && session.role === 'dev' && !forceReadOnly) {
-      assertDevelopmentBranch(workspace, project);
+    let childRepos = [];
+    if (!workspace && session.role === 'dev' && !forceReadOnly && project) {
+      childRepos = discoverDevelopmentRepos(project, session.working_directory);
     }
-    const writer = workspaceWriters.get(workspace);
-    if (writer === sessionId) throw new Error('这个会话还有一轮在执行');
-    if (writer) throw new Error('这个 Git 工作区已有一轮在执行，请等待或停止该轮');
+    const writerRoots = workspace ? [workspace] : childRepos;
+    for (const root of writerRoots) {
+      if (session.role === 'dev' && !forceReadOnly) assertDevelopmentBranch(root, project);
+      const writer = workspaceWriters.get(root);
+      if (writer === sessionId) throw new Error('这个会话还有一轮在执行');
+      if (writer) throw new Error('这个 Git 工作区已有一轮在执行，请等待或停止该轮');
+    }
 
     const turn = core.startTurn(sessionId, clean, { reworkReason });
     // 事件文件路径是**存进数据库**的，必须用 POSIX 分隔符：
@@ -477,7 +483,7 @@ export function createAgentRunner(opts = {}) {
       done: null
     };
     running.set(turn.id, entry);
-    if (workspace) workspaceWriters.set(workspace, sessionId);
+    for (const root of writerRoots) workspaceWriters.set(root, sessionId);
 
     // 超时/中断后子进程可能还会吐最后几行。流已经 end 了再 write 会异步
     // 抛 ERR_STREAM_WRITE_AFTER_END —— 不挂 error 监听会直接把进程带走。
@@ -490,11 +496,13 @@ export function createAgentRunner(opts = {}) {
     let contextMarked = false;
     const reportedWrites = new Set();
     const reportedCommands = [];
+    let multiCapture;
     const onEvent = (ev) => {
       if (streamClosed) return;
       entry.lastEventAt = new Date().toISOString();
       try { stream.write(redactSecrets(JSON.stringify(ev)) + '\n'); } catch { /* 文件已关，不阻断执行 */ }
       if (ev && ev.type === 'stderr' && ev.text) stderrText += ev.text + '\n';
+      if (multiCapture) multiCapture.observe(ev);
       if (workspace && session.role === 'dev') {
         for (const file of observedWritePaths(ev, session.working_directory, workspace)) reportedWrites.add(file);
         const cmd = observedShellCommand(ev);
@@ -561,6 +569,12 @@ export function createAgentRunner(opts = {}) {
             snapshots = openWorkspaceSnapshots(workspace);
             before = snapshots.capture();
           } catch (e) { captureError = e.message; }
+        }
+
+        if (childRepos.length && !controller.signal.aborted) {
+          // Capture all child repos before the agent may write; fail closed on incomplete baseline.
+          multiCapture = openMultiCapture(project, session.working_directory, childRepos);
+          captureError = '';
         }
 
         // 不要 unref：超时计时器本身就是「这一轮还在跑」的最后一个句柄。
@@ -687,6 +701,10 @@ export function createAgentRunner(opts = {}) {
             }
           } catch (e) { captureError = e.message; }
         }
+        if (multiCapture) {
+          try { multiCapture.finish({core,task,turn,contextVersion,requirement,status}); }
+          catch (e) { captureError = e.message; }
+        }
         if (captureError && session.role === 'dev') {
           error = [error, '变更采集失败：' + captureError].filter(Boolean).join('\n');
         }
@@ -702,7 +720,8 @@ export function createAgentRunner(opts = {}) {
         if (reviewSnapshot) {
           try { reviewSnapshot.cleanup(); } catch { /* 关闭前已清理 */ }
         }
-        if (workspace) workspaceWriters.delete(workspace);
+        try { multiCapture?.close(); } catch { /* 清理独立快照 */ }
+        for (const root of writerRoots) workspaceWriters.delete(root);
         running.delete(turn.id);
       }
       return core.getTurn(turn.id);
