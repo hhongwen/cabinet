@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import { requirementHash } from './verification.mjs';
 import { matchesDiffVersion, readWorkspaceVersion } from './project-tests.mjs';
 import { hasTestTargets, selectedTestCommand } from './project-test-config.mjs';
+import { recoveryReadiness } from './recovered-commits.mjs';
 
 export const REVIEW_STATUSES = ['waiting_decision', 'running', 'closed', 'blocked', 'paused', 'cancelled'];
 
@@ -24,7 +25,7 @@ function isCurrentDiff(artifact, context, reqHash) {
 }
 
 export function evaluateReview({ task, policy, context, artifacts = [], rounds = 0, now = Date.now(),
-  requirementHash: reqHash = '', currentWorkspace, project, acceptanceChecks = {}, delivery = false, acceptanceNote = '' } = {}) {
+  requirementHash: reqHash = '', currentWorkspace, project, recovered, recoveryRequired, acceptanceChecks = {}, delivery = false, acceptanceNote = '' } = {}) {
   const checks = [];
   const active = task && !task.archived_at && !task.merged_into;
   checks.push(check('task', active, active ? '' : '任务已归档或被合并'));
@@ -63,7 +64,8 @@ export function evaluateReview({ task, policy, context, artifacts = [], rounds =
     checks.push(check('acceptance:' + item.id, covered, covered ? '' : '待验收：' + item.id + ' ' + item.text + (row?.reason ? '（' + row.reason + '）' : '')));
   }
   const mapped = hasTestTargets(project);
-  const requireCabinetTest = mapped || policy?.require_cabinet_test === true;
+  const isRecovery = !!latestDiff?.meta?.recovered_commits;
+  const requireCabinetTest = isRecovery || mapped || policy?.require_cabinet_test === true;
   const command = selectedTestCommand(project, latestDiff?.meta?.workspace);
   const recordedTests = currentArtifacts.filter(a =>
     ['test', 'log'].includes(a.kind) && String(a.meta?.command || '').trim());
@@ -101,7 +103,13 @@ export function evaluateReview({ task, policy, context, artifacts = [], rounds =
     else if (latestDiff && recordedTests.length) testReason = '已有测试未绑定最新 Diff。请对最新改动重跑测试。';
   }
   if (mapped && !command) testReason = '未配置该仓库测试命令，或测试仓库路径已失效。请在项目设置中核对。';
-  checks.push(check('evidence:test', !requireTest || tests.length > 0, testReason));
+  if (recoveryRequired && !isRecovery) {
+    checks.push(check('evidence:recovered-manifest', false, '已有多仓库补录交付，请更新全部提交范围后重新验收'));
+  }
+  if (isRecovery) {
+    checks.push(check('evidence:test', recovered?.testsOk, recovered?.error || (recovered?.testsOk ? '' : '所有补录仓库均须通过当前配置的隔离测试')));
+    checks.push(check('evidence:recovered-review', recovered?.reviewOk, recovered?.reviewOk ? '' : '缺少绑定全部提交及测试的实现审阅'));
+  } else checks.push(check('evidence:test', !requireTest || tests.length > 0, testReason));
   if (reqHash && context && context.requirement_hash
     && context.requirement_hash !== reqHash) {
     checks.push(check('requirement', false, '当前共识不是这个需求版本'));
@@ -117,7 +125,7 @@ export function evaluateReview({ task, policy, context, artifacts = [], rounds =
 
   const ok = checks.every((c) => c.ok);
   return { ok, checks, acceptance, hasCurrentDiff: !!latestDiff,
-    evidenceIds: [...new Set([...diffs, ...tests].map(a => a.id).concat(acceptanceEvidence))] };
+    evidenceIds: [...new Set([...diffs, ...tests].map(a => a.id).concat(acceptanceEvidence, isRecovery ? [...(recovered?.tests || []).map(t=>t.test_id).filter(Boolean), recovered?.review_id].filter(Boolean) : []))] };
 }
 
 function reviewInputs(core, task, context = core.getTaskContext(task.id)) {
@@ -132,7 +140,9 @@ function reviewInputs(core, task, context = core.getTaskContext(task.id)) {
     try { currentWorkspace = readWorkspaceVersion(latest.meta.workspace); }
     catch { /* 规则会明确提示无法核对 */ }
   }
-  return { task, context, artifacts, currentWorkspace, project, requirementHash: reqHash };
+  const recoveryRequired = core.listArtifacts(task.id,{kind:'diff',limit:200}).some(a=>a.meta?.recovered_commits);
+  const recovered = latest?.meta?.recovered_commits ? recoveryReadiness(core,task,project,latest) : null;
+  return { task, context, artifacts, currentWorkspace, project, requirementHash: reqHash, recovered, recoveryRequired };
 }
 
 function inspectApproval(core, inputs, review, policy, acceptanceNote = '', signedDelivery = false) {
@@ -204,6 +214,11 @@ export function deliveryChecklist(core, task, review, items, diff) {
     try { current = matchesDiffVersion(readWorkspaceVersion(diff.meta.workspace),diff); }
     catch { current = false; }
   }
+  if (current && !signed && diff.meta?.recovered_commits) {
+    const project = task.project_id ? core.getProject(task.project_id) : core.findProject(task.project);
+    const proof = recoveryReadiness(core,task,project,diff);
+    current = proof.testsOk && proof.reviewOk;
+  }
   const acceptance = acceptanceReport({items,checks,artifacts:intact,diff:current ? diff : null,
     contextVersion:review.context_version, note:signed ? review.reason : ''});
   const proof_options = !current || signed ? [] : intact.filter(a =>
@@ -236,8 +251,10 @@ export function setReviewAcceptance(core, id, { itemId, artifactId, mode, delive
     if (!sheet || !deliveryId || deliveryId !== task.delivery_id || sheet.id !== deliveryId ||
         sheet.meta.review_id !== id || sheet.meta.diff_id !== diff?.id ||
         !['ready','changes_requested'].includes(sheet.meta.state)) throw new Error('交付单已变化，请重新核对');
-    if (!diff || !isCurrentDiff(diff,inputs.context,inputs.requirementHash) ||
-        !inputs.currentWorkspace || !matchesDiffVersion(inputs.currentWorkspace,diff)) {
+    const versionCurrent = diff?.meta?.recovered_commits
+      ? inputs.recovered?.testsOk && inputs.recovered?.reviewOk
+      : inputs.currentWorkspace && matchesDiffVersion(inputs.currentWorkspace,diff);
+    if (!diff || !isCurrentDiff(diff,inputs.context,inputs.requirementHash) || !versionCurrent) {
       throw new Error('当前改动已变化，请重新送审');
     }
   }
@@ -290,7 +307,7 @@ export function startReview(core, taskId, opts = {}) {
   let reason = evaluation.checks.filter((c) => !c.ok).map((c) => c.reason).filter(Boolean).join('；');
   if (!evaluation.ok) {
     status = (policy && policy.revoked_at) ? 'blocked' : 'waiting_decision';
-  } else if (policy.auto_close && !opts.delivery) {
+  } else if (policy.auto_close && !opts.delivery && !inputs.recoveryRequired) {
     status = 'closed';
     decision = 'approved';
     reason = '确定性规则通过且授权自动结案';
@@ -303,7 +320,8 @@ export function startReview(core, taskId, opts = {}) {
     const checks = Object.fromEntries(evaluation.checks.map(c => [c.name, c]));
     if (reusable) {
       const review = core.updateReviewCase(latest.id, {
-        status, checks, evidenceIds: evaluation.evidenceIds, reason
+        status, checks, evidenceIds: evaluation.evidenceIds, reason,
+        ...(opts.delivery && inputs.recoveryRequired ? {usage:{...latest.usage,autopilot:true}} : {})
       });
       return { review, evaluation, policy, context };
     }
@@ -360,7 +378,7 @@ export function decideReview(core, id, { decision, note = '', signedDelivery = f
   let approval;
   if (decision === 'approve') {
     if (signedDelivery && !policy?.acceptance_items?.length) throw new Error('缺少验收项，请重新生成交付单');
-    if (review.usage?.autopilot && !signedDelivery) throw new Error('请在交付批阅单确认验收');
+    if ((review.usage?.autopilot || reviewInputs(core, task, ctx).recoveryRequired) && !signedDelivery) throw new Error('请在交付批阅单确认验收');
     // 人工确认也不能把「点按钮的时刻」当成结案依据：重新算当前需求版本，
     // 再用当前证据跑一遍确定性规则。旧证据、失败日志或撤权都不能结案。
     approval = inspectApproval(core, reviewInputs(core, task, ctx), review, policy, note, signedDelivery);

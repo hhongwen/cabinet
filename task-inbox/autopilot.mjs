@@ -11,7 +11,9 @@ import { assertDevelopmentBranch, buildTaskContext, formatProjectAgents } from '
 import {
   buildMaterialPreview, parseReviewResult, REVIEW_OUTPUT, REVIEW_SCHEMA, ROLE_PROMPTS
 } from './collaboration.mjs';
-import { matchesDiffVersion, readWorkspaceVersion, runProjectTest } from './project-tests.mjs';
+import { matchesDiffVersion, readWorkspaceVersion, runProjectTest, runCommand } from './project-tests.mjs';
+import { inspectCommitRecovery, currentRecovery, writeRecoveryArtifact, prepareRecoverySnapshot, makeRecoveryDirectory, isolatedTestEnvironment, recoveredTests, recoveryReadiness, ensureRecoveryExtension } from './recovered-commits.mjs';
+import { redactSecrets } from './redact.mjs';
 import { hasTestTargets, resolveProjectTest, selectedTestCommand } from './project-test-config.mjs';
 import { matchingCommit, gitWorktreeStatus } from './workspace-version.mjs';
 import { deliveryChecklist, signOffDelivery, startReview } from './review.mjs';
@@ -1669,6 +1671,189 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     return runDeliveryPipeline(task, session, turn);
   }
 
+  function recoverySource(id, input, { preview = false } = {}) {
+    const task = checkTask(id);
+    if (task.status !== 'doing' || jobs.has(id) || core.listSessions(id).some(s => core.openTurn(s.id))) {
+      throw new Error('仅可恢复已停止执行的待验收任务');
+    }
+    const sheet = latestDelivery(id, task);
+    const diff = sheet?.diff_id ? core.getArtifact(sheet.diff_id) : null;
+    if (!sheet || input.deliveryId !== sheet.id
+      || (!['blocked','changes_requested','test_failed'].includes(sheet.state) && !diff?.meta?.recovered_commits)) {
+      throw new Error('交付单版本已变化或当前不支持补录');
+    }
+    if (preview && diff && !diff.meta?.recovered_commits && diff.check_state === 'checked'
+      && !core.listArtifacts(id,{kind:'diff',limit:200}).some(a=>a.meta?.recovered_commits)) {
+      throw new Error('已有核验 Diff，请使用现有的验收恢复流程');
+    }
+    const project = projectFor(task);
+    const context = core.getTaskContext(id);
+    const session = core.getSession(sheet.dev_session_id);
+    const turn = core.getTurn(sheet.turn_id);
+    if (!project || !context?.version || session?.task_id !== id || session.role !== 'dev'
+      || turn?.session_id !== session.id || turn.status !== 'completed') {
+      throw new Error('缺少当前需求共识或已完成的开发回合');
+    }
+    const newest = core.listSessions(id).filter(s=>s.role === 'dev').flatMap(s=>core.listTurns(s.id,5))
+      .sort((a,b)=>String(a.created_at).localeCompare(String(b.created_at))).at(-1);
+    if (newest?.id !== turn.id) throw new Error('已有更新的开发回合，请先核对当前交付单');
+    return {task,project,context,sheet,diff,session,turn};
+  }
+
+  function recoveryPreview(id, input) {
+    const source = recoverySource(id,input,{preview:true});
+    const selection = inspectCommitRecovery(source.project,input.repositories);
+    const token = crypto.createHash('sha256').update(JSON.stringify([
+      id,source.sheet.id,source.context.version,hash(source.task,source.project),selection.manifest_sha256,selection.patch_sha256
+    ])).digest('hex');
+    return {source,selection,token};
+  }
+
+  function previewRecoveredCommits(id,input) {
+    const {selection,token} = recoveryPreview(id,input);
+    return { token,repositories:selection.repos,patch:redactSecrets(selection.patch),patch_sha256:selection.patch_sha256 };
+  }
+
+  function registerRecoveredCommits(id,input) {
+    if (input.acknowledged !== true) throw new Error('请先核对每个仓库的提交范围和改动归属');
+    const {source,selection,token} = recoveryPreview(id,input);
+    if (input.token !== token) throw new Error('已核对的提交或配置已变化，请重新预览');
+    // Updating a recovery manifest must include all prior repositories. A new
+    // development turn cannot make one of the previously selected repos vanish.
+    const previous = core.listArtifacts(id,{kind:'diff',limit:200}).find(a=>a.meta?.recovered_commits);
+    ensureRecoveryExtension(previous?.meta.recovered_commits,selection.repos);
+    const diff = writeRecoveryArtifact(core,source.task,source.turn,source.project,selection,
+      hash(source.task,source.project),source.context.version);
+    record(id,source.turn,{state:'blocked',context_version:source.context.version,dev_session_id:source.session.id,
+      diff_id:diff.id,test_id:null,review:null,review_id:null,review_turn_id:null,recovered:true,
+      message:'已补录并核对提交范围，须逐仓库隔离测试与实现审阅。',rounds:0,max_rounds:0,history:[]});
+    return {diff_id:diff.id};
+  }
+
+  function runRecoveredDelivery(id,input) {
+    const source = recoverySource(id,input);
+    const {task,project,context,diff,session,turn} = source;
+    if (!diff?.meta?.recovered_commits || input.diffId !== diff.id ||
+      core.listArtifacts(id,{kind:'diff',limit:1})[0]?.id !== diff.id) throw new Error('请绑定当前补录交付版本');
+    const validate = () => {
+      const current = checkTask(id);
+      const p = projectFor(current);
+      if (p?.id !== project.id || hash(current,p) !== diff.meta.requirement_hash ||
+          core.getTaskContext(id)?.version !== diff.meta.context_version ||
+          core.listArtifacts(id,{kind:'diff',limit:1})[0]?.id !== diff.id) throw new Error('任务或补录交付版本已变化');
+      return {current,p,...currentRecovery(core,current,p,diff)};
+    };
+    validate();
+    const done = begin(id,async job=>{
+      job.chain = true;
+      const info = {state:'blocked',context_version:context.version,dev_session_id:session.id,
+        diff_id:diff.id,test_id:null,review:null,review_id:null,review_turn_id:null,recovered:true,
+        message:'补录交付验收未完成',rounds:0,max_rounds:0,history:[]};
+      let reviewDir;
+      try {
+        const initial = validate();
+        const originalPolicy = core.latestReviewPolicy(id);
+        if (originalPolicy?.revoked_at) throw new Error('审理授权已撤销，请重新授权');
+        const started = Date.now();
+        const budget = () => {
+          job.controller.signal.throwIfAborted();
+          if (timeBudgetExceeded(started, originalPolicy?.max_minutes)) throw new Error('补录验收超过审理时间预算');
+        };
+        for (const repo of initial.repos) {
+          budget();
+          setJobLive(id,job,'testing','隔离测试 · ' + repo.name);
+          if (!repo.test_command) continue;
+          await runner.withWorkspaceTest(repo.workspace,async signal=>{
+            const currentRepo = validate().repos.find(r=>r.workspace === repo.workspace);
+            if (currentRepo?.test_command !== repo.test_command) throw new Error('测试配置已变化');
+            const dir = makeRecoveryDirectory();
+            let result = {exitCode:125,status:'spawn_failed',log:''}, note = '';
+            let before;
+            try {
+              const cwd = prepareRecoverySnapshot(repo,dir);
+              before = readWorkspaceVersion(cwd);
+              result = await runCommand(repo.test_command,cwd,AbortSignal.any([signal,job.controller.signal]),5*60*1000,isolatedTestEnvironment(dir,project));
+              if (result.status === 'finished' && !matchesDiffVersion(readWorkspaceVersion(cwd),{meta:{
+                after_head:before.head,after_index:before.index,after_worktree:before.worktree
+              }})) { result.status='workspace_changed'; note='隔离测试修改了提交快照，结果不能用于验收'; }
+              if (result.status === 'finished' && validate().repos.find(r=>r.workspace===repo.workspace)?.test_command !== repo.test_command) {
+                result.status='configuration_changed';note='项目测试配置已变化';
+              }
+              if (result.exitCode !== 0 && !note) note='隔离测试未通过（依赖与环境须独立准备，不会使用原仓库工作区或业务配置）';
+            } catch(err) { result.status='configuration_changed';note=message(err); }
+            finally { fs.rmSync(dir,{recursive:true,force:true}); }
+            core.recordTestEvidence({taskId:id,command:repo.test_command,diffArtifactId:diff.id,
+              log:note+'\n'+result.log,exitCode:result.exitCode,note,requirementHash:diff.meta.requirement_hash,
+              execution:{...before,cwd:'isolated:' + repo.name,workspace:repo.workspace,project_id:project.id,
+                recovery_commit:repo.head,recovery_tree:repo.tree,status:result.status}});
+          });
+        }
+        budget();
+        const tested = validate();
+        const tests = recoveredTests(core,tested.current,diff,tested.repos);
+        if (!tests.every(t=>t.ok)) {
+          info.message='补录仓库测试未全部通过。请核对各仓库配置、测试日志及隔离环境，再重试。';
+          return;
+        }
+        setJobLive(id,job,'reviewing','对全部补录提交进行独立实现审阅');
+        const reviewer = reviewerFor(tested.current,tested.p,session,'impl_review',{required:true});
+        // OpenCode's generic read-only snapshot may truncate or omit files.
+        // A recovered immutable commit review must inspect full commit trees.
+        if (reviewer.agent !== 'codex') throw new Error('补录提交需要配置 Codex 只读实现审阅；普通只读快照可能省略文件');
+        // Never reuse a previous review session whose directory points elsewhere.
+        reviewDir = makeRecoveryDirectory();
+        for (const repo of tested.repos) prepareRecoverySnapshot(repo,reviewDir);
+        reviewer.session = targetSession(tested.current,tested.p,'review',{agent:reviewer.agent,model:reviewer.model,
+          effort:reviewer.effort,slot:reviewer.slotRole,readonly:true,dir:reviewDir});
+        const base = implementationReviewMaterial(tested.current,turn,reviewer,diff);
+        const manifest = tested.repos.map((r,i)=>({
+          directory:r.name,workspace:r.workspace,base:r.base,head:r.head,tree:r.tree,
+          changed_files:r.files,test_id:tests[i].test_id,test_command:r.test_command,
+          test_log:redactSecrets(fs.readFileSync(core.artifactPath(tests[i].test_id),'utf8')).slice(-4000)
+        }));
+        const preview = {...base,body:base.body+'\n\n## 补录交付（必须覆盖全部仓库及跨仓库协作）\n'
+          + JSON.stringify(manifest,null,2)+'\n当前只读目录下每个 repo-N 均是上述精确提交的隔离快照。'
+          + '逐仓库核对所有变更、测试及验收标准；未覆盖任一仓库不得通过。禁止修改或访问原仓库。'
+          + 'summary 必须逐仓库明确列出目录名:完整结束提交哈希（例如 repo-1:abc...），以及每仓库的核对结论。',
+          refs:{...base.refs,recovered_diff_id:diff.id,recovered_diff_sha256:diff.sha256,test_ids:tests.map(t=>t.test_id)}};
+        const sent = await sendReview(job,tested.current,session,reviewer,{key:'recovered-review:'+diff.id+':'+crypto.randomUUID(),preview});
+        budget();
+        const after = validate();
+        const currentTests = recoveredTests(core,after.current,diff,after.repos);
+        if (!currentTests.every(t=>t.ok) || JSON.stringify(tests.map(t=>t.test_id)) !== JSON.stringify(currentTests.map(t=>t.test_id))) {
+          throw new Error('审阅期间提交或测试依据已变化');
+        }
+        info.review=sent.review;info.review_turn_id=sent.turn.id;
+        const covered = tested.repos.every(r=>String(sent.review.summary || '').includes(r.name+':'+r.head));
+        const accepted = covered && !sent.review.parse_failed && sent.review.verdict === 'pass'
+          && !sent.review.must_fix.length && !sent.review.need_decision.length;
+        const relative='artifacts/recovered-review-'+crypto.randomUUID()+'.json';
+        fs.writeFileSync(path.join(core.dataDir,relative),redactSecrets(JSON.stringify(sent.review)));
+        core.addArtifact({taskId:id,sourceKind:'turn',sourceId:sent.turn.id,kind:'recovered_review',path:relative,
+          mediaType:'application/json',checkState:'checked',meta:{diff_id:diff.id,diff_sha256:diff.sha256,
+            test_ids:tests.map(t=>t.test_id),turn_id:sent.turn.id,verdict:accepted ? 'pass' : 'failed',covered_repositories:covered}});
+        if (!accepted) {
+          info.message='补录提交的实现审阅未通过，请核对审阅意见，修复后重新补录全部提交。';return;
+        }
+        const original=core.latestReviewPolicy(id);
+        if (original?.revoked_at) throw new Error('审理授权已撤销');
+        const policy=original||core.createReviewPolicy({taskId:id,acceptanceItems:acceptanceItems(core.getTaskContext(id)?.body || task.brief),
+          maxRounds:1,requireDiff:true,requireTest:true,requireCabinetTest:true});
+        const {review,evaluation}=startReview(core,id,{policyId:policy.id,delivery:true});
+        info.review_id=review.id;
+        const blockers=evaluation.checks.filter(c=>!c.ok && !c.name.startsWith('acceptance:'));
+        if (blockers.length) throw new Error(blockers.map(c=>c.reason).join('；'));
+        info.state='ready';info.message='全部补录提交的隔离测试及实现审阅通过，待人工逐项验收签字。';
+      } catch(err) { info.message=message(err); }
+      finally {
+        if (reviewDir) fs.rmSync(reviewDir,{recursive:true,force:true});
+        if (!closed && !job.controller.signal.aborted && core.getTask(id)) record(id,turn,info);
+      }
+    });
+    setLive(id,'testing','准备补录提交的隔离测试');
+    return {queued:true,done};
+  }
+
   function confirmDelivery(id, input = {}) {
     const task = checkTask(id);
     if (jobs.has(id) || core.listSessions(id).some(s => core.openTurn(s.id))) {
@@ -1684,6 +1869,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
       throw new Error('交付单改动版本已变化，请刷新后重新核对');
     }
     const diff = sheet.diff_id ? core.getArtifact(sheet.diff_id) : null;
+    if (diff?.meta?.recovered_commits) throw new Error('请使用补录提交的逐仓库验收入口');
     if (!diff || !diff.meta?.worktree_changed || diff.check_state !== 'checked') {
       throw new Error('当前没有可继续验收的工作区改动');
     }
@@ -1735,12 +1921,14 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     const workspace = diffArt?.meta?.workspace
       || projectFor(t)?.dirs?.find(d => d.primary)?.path
       || projectFor(t)?.dirs?.[0]?.path || '';
-    return { ...latest, recovery: deliveryRecovery(latest, diffArt),
+    const priorRecovery = core.listArtifacts(id,{kind:'diff',limit:200}).find(a=>a.meta?.recovered_commits);
+    return { ...latest, recovery_required:priorRecovery?.meta.recovered_commits || null, recovery: diffArt?.meta?.recovered_commits && latest.state !== 'ready' ? 'recovered' : deliveryRecovery(latest, diffArt),
+      recovered: diffArt?.meta?.recovered_commits ? recoveryReadiness(core,t,projectFor(t),diffArt) : null,
       summary: turn?.summary || excerpt(turn?.result_text, 2400),
       guide: extractDeliveryGuide(rawReport),
       matching_commit: matchingCommit(diffArt),
       uat: review?.usage?.uat?.filter(entry=>entry.deliveryId === latest.id).at(-1) || null,
-      git_status: workspace ? gitWorktreeStatus(workspace) : null,
+      git_status: !diffArt?.meta?.recovered_commits && workspace ? gitWorktreeStatus(workspace) : null,
       screenshots: shotArtifacts.map(a => ({
         id: a.id,
         name: a.meta?.name || path.basename(a.path),
@@ -1836,7 +2024,13 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
       throw new Error('交付单已变化，请重新核对');
     }
     const project = projectFor(task);
-    const workspace = core.getArtifact(sheet.diff_id)?.meta?.workspace;
+    const selectedDiff=core.getArtifact(sheet.diff_id);
+    if (selectedDiff?.meta?.recovered_commits) {
+      const readiness=recoveryReadiness(core,task,project,selectedDiff);
+      if (sheet.state !== 'ready' || !readiness.testsOk || !readiness.reviewOk) throw new Error('全部补录提交须重新测试及审阅');
+      return signOffDelivery(core,sheet.review_id,note || '已确认全部补录提交及验收标准');
+    }
+    const workspace = selectedDiff?.meta?.workspace;
     const command = hasTestTargets(project) ? resolveProjectTest(project, workspace)?.command : project?.test_command;
     if (command && core.getArtifact(sheet.test_id)?.meta?.command !== command) {
       throw new Error('项目测试命令已更新，请重新核对交付');
@@ -1906,7 +2100,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     return Object.fromEntries(plans.map(s => [s.id, reviewOptions(task, project, s)]));
   }
 
-  return { recordUat, dispatch, blindPlan, planReviewOptions, reviewPlan, rework, confirmDelivery, signOff, stop, stopChain, close, turnFinished, agentProgress,
+  return { previewRecoveredCommits, registerRecoveredCommits, runRecoveredDelivery, recordUat, dispatch, blindPlan, planReviewOptions, reviewPlan, rework, confirmDelivery, signOff, stop, stopChain, close, turnFinished, agentProgress,
     delivery, syncDeliverySummary, planReview, planSynthesis, liveState: id => live.get(id) || null, busy: id => jobs.has(id),
     get revision() { return revision; } };
 }

@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 
 const data = path.join(os.tmpdir(), 'cabinet-e2e');
 fs.rmSync(data, { recursive: true, force: true });
@@ -66,6 +67,15 @@ const fakeCodex = {
       resultText = JSON.stringify(text.includes('要求退回') && !contents.includes('fixed')
         ? { verdict: 'changes_requested', items: [{ severity: 'medium', file: 'autopilot.txt', summary: '请处理边界情况' }] }
         : { verdict: 'pass', items: [] });
+    }
+    if (text.includes('## 补录交付（必须覆盖全部仓库及跨仓库协作）')) {
+      if (!session.read_only) throw new Error('补录审阅缺少只读约束');
+      const summary = ['repo-1','repo-2'].map(name=>{
+        const cwd=path.join(session.working_directory,name);
+        if (fs.readFileSync(path.join(cwd,'source.txt'),'utf8')!=='updated') throw new Error('提交快照内容不一致');
+        return name+':'+execFileSync('git',['-C',cwd,'rev-parse','HEAD'],{encoding:'utf8'}).trim()+' 核对通过';
+      }).join('；');
+      resultText=JSON.stringify({verdict:'pass',items:[],summary});
     }
     if (session.slot === 'design_review' && text.includes('五项汇总口径')) {
       const decided = text.includes('## 方案审阅决定');

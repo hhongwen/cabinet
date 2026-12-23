@@ -23,7 +23,9 @@ export const satisfied = status => ['verified','manual','waived'].includes(statu
 export function latestProof(artifact, artifacts) {
   if (!artifact?.meta?.command) return true;
   return artifacts.find(a=>['test','log'].includes(a.kind) &&
-    a.meta?.diff_id === artifact.meta.diff_id && a.meta.command === artifact.meta.command)?.id === artifact.id;
+    a.meta?.diff_id === artifact.meta.diff_id && a.meta.command === artifact.meta.command
+    && (!artifact.meta.execution?.recovery_commit || (a.meta.execution?.workspace === artifact.meta.execution.workspace
+      && a.meta.execution?.recovery_commit === artifact.meta.execution.recovery_commit)))?.id === artifact.id;
 }
 
 export function acceptanceReport({items, checks, artifacts, diff, contextVersion, note = ''}) {

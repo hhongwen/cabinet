@@ -18,7 +18,7 @@ export function readWorkspaceVersion(root) {
   finally { snapshots.close(); }
 }
 
-function runCommand(command, cwd, signal, timeoutMs) {
+export function runCommand(command, cwd, signal, timeoutMs, env = process.env) {
   return new Promise(resolve => {
     if (signal.aborted) {
       resolve({ exitCode: 125, status: 'interrupted', log: '执行前已停止' });
@@ -26,7 +26,7 @@ function runCommand(command, cwd, signal, timeoutMs) {
     }
     const windows = process.platform === 'win32';
     const child = spawn(command, {
-      cwd, shell: true, detached: !windows, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe']
+      cwd, env, shell: true, detached: !windows, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe']
     });
     let status = 'finished';
     let log = '';
