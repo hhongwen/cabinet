@@ -1945,7 +1945,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
         const current=core.getTask(id), sheet=latestDelivery(id,current);
         if(current?.autopilot===false || current?.runtime_state!=='active' || sheet?.diff_id!==diff.id || core.latestReviewPolicy(id)?.revoked_at)return;
         rework(id,{deliveryId:sheet.id,diffId:diff.id,reviewItems:nextRework.reviewItems,includeTestFailure:!!nextRework.includeTestFailure,
-          note:'仅修复明确的代码缺陷及本地回归。不得连接真实生产系统、发送通知、推送或伪造实测结果；环境验收单列。'+(nextRework.note?'\n'+nextRework.note:'')});
+          note:'仅修复明确的代码缺陷及本地回归。不得连接真实生产系统、发送通知、推送或伪造实测结果；环境验收单列。'+(nextRework.note?'\n'+nextRework.note:'')},{automatic:true});
       }catch(e){const text='自动退回未启动：'+message(e);setLive(id,'blocked',text);core.emitTaskActivity({type:'blocked',taskId:id,notificationId:crypto.randomUUID(),text});}
     });
     return {queued:true,done};
@@ -2039,7 +2039,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
       test: core.getArtifact(latest.test_id)?.meta || null, test_log: testLog };
   }
 
-  function rework(id, input = {}) {
+  function rework(id, input = {}, {automatic=false}={}) {
     const task = checkTask(id);
     if (jobs.has(id) || core.listSessions(id).some(s => core.openTurn(s.id))) {
       throw new Error('请等待当前执行结束');
@@ -2069,7 +2069,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     const recovered = sheet.diff_id ? core.getArtifact(sheet.diff_id)?.meta?.recovered_commits : null;
     const scope = recovered?.length && (review.length || String(input.note || '').trim())
       ? '本次补录涉及以下 Git 仓库（审阅中的 repo-N 指这些实际路径；保留原有未归属改动）：\n'
-        + recovered.map(r=>r.name+' = '+r.workspace+'；起始 '+r.base+'；已审阅 '+r.head).join('\n')
+        + recovered.map(r=>r.name+' = '+r.workspace+'；起始 '+r.base+(r.snapshot_artifact?'；真实源仓 HEAD '+r.source_version.head+'；已审阅 '+r.head+'（隔离快照合成提交，不存在于原仓；请直接在原工作区修复，不必查找合成提交）':'；已审阅 '+r.head)).join('\n')
         + '\n保留原有未归属改动；按项目已授权的开发方式完成修复。Cabinet 将自动采集本轮提交及此前仓库范围，不需要人工复制哈希。'
       : '';
     const text = [scope, test, ...review.map(item => [item.file, item.summary].filter(Boolean).join('：')), excerpt(input.note, 3000)]
@@ -2080,7 +2080,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     }
     const done = begin(id, job => {
       checkJob(id, job);
-      return startTurn(job, session, '修复已确认的交付问题：\n\n' + text, { reworkReason: '人工退回' }).turn;
+      return startTurn(job, session, '修复已确认的交付问题：\n\n' + text, { reworkReason: automatic ? (input.includeTestFailure ? '自动测试退回' : '审阅退回') : '人工退回' }).turn;
     });
     setLive(id, 'developing', '正在交回原开发会话修复');
     return { queued: true, done };

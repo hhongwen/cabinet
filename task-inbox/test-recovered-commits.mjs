@@ -29,7 +29,7 @@ function repo(name,parentDir=parent) {
 const a=repo('backend'),b=repo('web'),outside=repo('outside',root);
 a.write('notes.txt','unrelated local dirty docs');
 const entries=[a,b].map(({workspace,base,head})=>({workspace,base,head}));
-let reviews=0, devs=0, incompleteReview=false, rejectReview=false, reworkText="", autoScenario=false, autoDev=0, autoReview=0, autoRepos=[], autoUncommitted=false, autoMode="code";
+let reviews=0, devs=0, incompleteReview=false, rejectReview=false, reworkText="", autoScenario=false, autoDev=0, autoReview=0, autoRepos=[], autoUncommitted=false, autoMode="code", autoReworkText='';
 const fake=(kind)=>({
   kind,available:async()=>true,
   ensureSession:async({session})=>({externalSessionId:session.external_session_id || kind+'-'+session.id,created:true}),
@@ -37,6 +37,7 @@ const fake=(kind)=>({
     if (session.role==='dev') { devs++;
       if(autoScenario){
         autoDev++;
+        if(autoDev>1)autoReworkText=text;
         const targets=autoDev===1?autoRepos:[autoRepos[0]];
         for(const r of targets){
           const filename='auto.txt';
@@ -191,7 +192,7 @@ try {
   // no manual recovery requests and one automatic same-session rework.
   for(const scenario of ['committed','uncommitted','environment','assertion']) {
   const uncommitted=scenario==='uncommitted';
-  autoUncommitted=uncommitted;autoMode=scenario;autoDev=0;autoReview=0;
+  autoUncommitted=uncommitted;autoMode=scenario;autoDev=0;autoReview=0;autoReworkText='';
   const parentAuto=path.join(root,scenario+'-project');fs.mkdirSync(parentAuto);
   autoRepos=[repo('backend',parentAuto),repo('web',parentAuto)];
   autoRepos[0].write('notes.txt','unrelated local dirty docs');
@@ -235,6 +236,8 @@ try {
   }
   assert.equal(autoSheet?.state,'ready',JSON.stringify(autoSheet));
   assert.equal(autoDev,2);assert.equal(autoReview,scenario==='assertion'?1:2);
+  assert.equal(JSON.parse(rt.core.conn().get('SELECT metrics FROM session_turns WHERE session_id=? ORDER BY created_at DESC,rowid DESC LIMIT 1',[autoSession.id]).metrics).rework_reason,scenario==='assertion'?'自动测试退回':'审阅退回');
+  if(uncommitted)assert.match(autoReworkText,/隔离快照合成提交，不存在于原仓/);
   assert.equal(autoSheet.dev_session_id,autoSession.id);
   assert.equal(autoSheet.recovered.repos.length,2);
   assert.ok(autoSheet.recovered.testsOk&&autoSheet.recovered.reviewOk);
