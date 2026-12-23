@@ -584,10 +584,10 @@ export function createFeishuBridge({ core, queue, autopilot, services, runner,
     return sent;
   }
 
-  function sendTaskCard(session, target, taskId, content) {
+  function sendTaskCard(session, target, taskId, content, stillAuthorized) {
     return enqueue(cardUpdates, taskId + ':' + (target.chatId || target.openId), async () => {
       const canSend = () => {
-        if (active !== session) return false;
+        if (active !== session || stillAuthorized?.() === false) return false;
         const task = core.getTask(taskId);
         const current = settings();
         if (!target.chatId) return usable(task) && current.dm_enabled && current.owner_open_id === target.openId
@@ -606,7 +606,7 @@ export function createFeishuBridge({ core, queue, autopilot, services, runner,
         } catch { /* 原卡可能已撤回，发卡后重新登记。 */ }
       }
       if (!canSend()) return;
-      const sent = await send(session, { ...target, root: main ? undefined : target.root, taskId }, 'interactive', content);
+      const sent = await send(session, { ...target, root: main ? undefined : target.root, taskId }, 'interactive', content, undefined, canSend);
       if (sent?.message_id) core.setFeishuTaskCard(sent.chat_id || target.chatId, taskId, sent.message_id);
     });
   }
@@ -1310,7 +1310,7 @@ export function createFeishuBridge({ core, queue, autopilot, services, runner,
     return '已转交给' + (role === 'plan' ? '规划' : '开发') + '会话。';
   }
 
-  function destinations(task, cfg, { decision, alert }) {
+  function destinations(task, cfg, { decision, alert, important }) {
     const result = new Map();
     const bindings = core.listFeishuBindings();
     const chats = new Map(bindings.map(binding => [binding.chat_id, binding]));
@@ -1318,7 +1318,9 @@ export function createFeishuBridge({ core, queue, autopilot, services, runner,
     function add(chatId) {
       const thread = threads.find(item => item.chat_id === chatId && item.card_message_id)
         || threads.find(item => item.chat_id === chatId);
-      result.set(chatId, { chatId, root: thread?.root_message_id });
+      const binding = chats.get(chatId);
+      const owner = binding?.role === 'personal' && binding.dm_open_id === cfg.owner_open_id;
+      result.set(chatId, { chatId, root: thread?.root_message_id, ...(owner ? { owner: cfg.owner_open_id } : {}) });
     }
     const project = bindings.find(binding => binding.role === 'project' && binding.project_id === task.project_id && binding.notify_enabled);
     const isDestination = thread => {
@@ -1332,8 +1334,19 @@ export function createFeishuBridge({ core, queue, autopilot, services, runner,
       || (!project && threads.slice().sort((a, b) => a.created_at.localeCompare(b.created_at)).find(isDestination));
     if (project) add(project.chat_id);
     if (original) add(original.chat_id);
-    if (!project && !original && cfg.dm_enabled && isPrivileged(cfg, cfg.owner_open_id)) {
-      result.set(cfg.owner_open_id, { openId: cfg.owner_open_id });
+    if (cfg.dm_enabled && isPrivileged(cfg, cfg.owner_open_id)) {
+      // 主人已有经核验的私聊时，复用同一会话/任务卡。关闭该会话通知时不得换 open_id 绕过关闭设置。
+      const ownerChats = bindings.filter(binding => binding.role === 'personal'
+        && binding.chat_mode === 'p2p' && binding.dm_open_id === cfg.owner_open_id);
+      const ownerAlreadyRouted = [...result.values()].some(target => target.owner === cfg.owner_open_id);
+      const ownerChat = ownerChats.find(binding => binding.notify_enabled
+        && threads.some(thread => thread.chat_id === binding.chat_id && thread.card_message_id))
+        || ownerChats.find(binding => binding.notify_enabled);
+      if (!ownerAlreadyRouted && ownerChat && (important || (!project && !original))) add(ownerChat.chat_id);
+      else if (!ownerAlreadyRouted && !ownerChats.length && !project && !original) {
+        // 未建立私聊绑定时保留旧有无项目/来源的主动推送，不扩大群任务的收件人。
+        result.set(cfg.owner_open_id, { openId: cfg.owner_open_id, owner: cfg.owner_open_id });
+      }
     }
     for (const group of bindings) {
       if (group.role === 'admin' && group.notify_enabled && (alert || (decision && group.notify_decisions))) add(group.chat_id);
@@ -1363,7 +1376,7 @@ export function createFeishuBridge({ core, queue, autopilot, services, runner,
       const value = { ...version(), kind: 'decision_resolve', decisionId: decision.id };
       const buttons = decision.options.map(option => [option.label, { ...value, optionId: option.id }]);
       buttons.push(['暂缓', { ...value, kind: 'decision_defer' }]);
-      return { id: decision.id, decision: true, card: card('待你决策 · ' + taskLabel(task),
+      return { id: decision.id, decision: true, important: true, card: card('待你决策 · ' + taskLabel(task),
         [task.project, ...decisionLines(decision)], buttons) };
     }
     if (type === 'planReviewed') {
@@ -1372,6 +1385,7 @@ export function createFeishuBridge({ core, queue, autopilot, services, runner,
         ['拍板并开始开发', value], ['去应用内细看', { ...value, kind: 'view' }]
       ] : [];
       return { id: artifactId, alert: details.state === 'blocked', decision: details.state === 'ready',
+        important: ['ready', 'blocked'].includes(details.state),
         card: card('方案审阅 · ' + taskLabel(task), [task.project, details.message, `审阅 ${details.rounds} 轮`,
           shorten(details.review?.summary), ...optionalLines(details.review)], buttons) };
     }
@@ -1384,7 +1398,7 @@ export function createFeishuBridge({ core, queue, autopilot, services, runner,
       ] : ['test_failed', 'changes_requested'].includes(delivery.state)
         ? [['打回再修一轮', { ...value, kind: 'delivery_rework' }]] : [];
       const test = delivery.test;
-      return { id: artifactId, alert: delivery.state !== 'ready', card: card('交付验收 · ' + taskLabel(task),
+      return { id: artifactId, alert: delivery.state !== 'ready', important: true, card: card('交付验收 · ' + taskLabel(task),
         [task.project, DELIVERY_STATUS[delivery.state], delivery.message, `互搏 ${delivery.rounds || 0} 轮 · 改动 ${delivery.files.length} 个文件`,
           delivery.state === 'ready' ? '请先在 Cabinet 逐项验收，再确认签收。' : '',
           test ? `测试 ${test.command || ''} · 退出码 ${test.exitCode ?? '未知'}` : '暂无测试证据',
@@ -1393,14 +1407,14 @@ export function createFeishuBridge({ core, queue, autopilot, services, runner,
     }
     if (type === 'classifyDone' && !task.dev_ready && task.dev_gaps.length) {
       if (core.listOpenDecisions().some(item => item.task_id === task.id)) return null;
-      return { id: task.updated_at, card: card('待澄清 · ' + taskLabel(task), [task.project, ...task.dev_gaps]) };
+      return { id: task.updated_at, important: true, card: card('待澄清 · ' + taskLabel(task), [task.project, ...task.dev_gaps]) };
     }
     if (type === 'blocked' || type === 'progress') {
       const alert = type === 'blocked';
       const hasAction = core.listOpenDecisions().some(item => item.task_id === task.id)
         || autopilot.delivery(task.id)?.state === 'ready' || autopilot.planReview(task.id)?.state === 'ready';
-      if (hasAction) return alert ? { alert, text: taskLabel(task) + '\n' + event.text } : null;
-      return { alert, card: card((alert ? '已阻塞 · ' : '进度 · ') + taskLabel(task), [task.project, event.text]) };
+      if (hasAction) return alert ? { alert, important: true, text: taskLabel(task) + '\n' + event.text } : null;
+      return { alert, important: alert, card: card((alert ? '已阻塞 · ' : '进度 · ') + taskLabel(task), [task.project, event.text]) };
     }
     return null;
   }
@@ -1420,12 +1434,26 @@ export function createFeishuBridge({ core, queue, autopilot, services, runner,
     if (!payload) return;
     const targets = destinations(task, cfg, payload);
     await Promise.all([...targets].map(async ([destination, target]) => {
-      const uuid = payload.id ? digest([event.type, task.id, payload.id, destination]).slice(0, 32) : undefined;
+      // 同一主人通过 open_id 或已绑定 chat_id 路由时使用同一去重身份。
+      const notificationId = payload.id || (target.owner && event.type === 'blocked'
+        ? event.notificationId || digest([task.updated_at, event.text]) : undefined);
+      const uuid = notificationId
+        ? digest([event.type, task.id, notificationId, target.owner || destination]).slice(0, 32) : undefined;
       const key = uuid && 'push:' + uuid;
       if (key && !claim(key, 'card', task.id)) return;
+      const stillAuthorized = () => {
+        if (session !== active) return false;
+        const current = settings();
+        if (current.notify_level === 'off' || (event.type === 'progress' && current.notify_level !== 'all')) return false;
+        const latestTask = core.getTask(task.id);
+        if (!usable(latestTask)) return false;
+        const freshTarget = destinations(latestTask, current, payload).get(destination);
+        return !!freshTarget && freshTarget.owner === target.owner
+          && freshTarget.chatId === target.chatId && freshTarget.openId === target.openId;
+      };
       try {
-        if (payload.card) await sendTaskCard(session, { ...target, uuid }, task.id, payload.card);
-        else await send(session, { ...target, uuid }, 'text', { text: payload.text });
+        if (payload.card) await sendTaskCard(session, { ...target, uuid }, task.id, payload.card, stillAuthorized);
+        else await send(session, { ...target, uuid }, 'text', { text: payload.text }, undefined, stillAuthorized);
       } catch (e) {
         if (active === session) {
           if (key) core.releaseFeishuEvent(key);

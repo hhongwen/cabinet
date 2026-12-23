@@ -502,6 +502,9 @@ try {
     await inMessage('om_admin_task', '#其他项目 管理群建卡', { chatId: 'oc_admin' });
     adminTask = core.getTask(core.getFeishuThread('oc_admin', ['om_admin_task']).task_id);
     assert.equal(adminTask.project_id, other.id);
+    await until(() => messages.some(message => message.chatId === 'oc_dm'
+      && message.content.header?.title.content.includes('待澄清') && message.content.header.title.content.includes(adminTask.no)),
+      '管理群任务澄清同步主人');
     const count = core.count();
     await inMessage('om_admin_status', '状态', { chatId: 'oc_admin' });
     assert.match(messages.at(-1).content.text, /全局状态/);
@@ -562,9 +565,9 @@ try {
     const decision = core.createDecision({ taskId: firstTask.id, question: '选择方案？',
       options: ['甲', '乙'], recommendation: '建议甲', targetSessionId: target.id });
     handled = decision.id;
-    await until(() => cards('decision_resolve').filter(item => buttonValues(item)[0].decisionId === handled).length === 2, '项目群与管理群收到决策');
+    await until(() => cards('decision_resolve').filter(item => buttonValues(item)[0].decisionId === handled).length === 3, '项目群、管理群与主人私聊收到决策');
     const sent = cards('decision_resolve').filter(item => buttonValues(item)[0].decisionId === handled);
-    assert.deepEqual(new Set(sent.map(item => item.chatId)), new Set(['oc_project', 'oc_admin']));
+    assert.deepEqual(new Set(sent.map(item => item.chatId)), new Set(['oc_project', 'oc_admin', 'oc_dm']));
     handledCard = sent.find(item => item.chatId === 'oc_project');
     originalCount = launched.length;
     assert.match(click(handledCard, 'evt_member_resolve', { author: 'ou_staff' }).toast.content, /仅限管理员\/主人/);
@@ -581,8 +584,8 @@ try {
     await until(() => core.getHandoff(core.getDecision(handled).handoff_id).status === 'delivered', '公共续办流程保存回执');
 
     unused = core.createDecision({ taskId: adminTask.id, question: '管理群自发决策', options: ['是', '否'] }).id;
-    await until(() => cards('decision_resolve').some(item => buttonValues(item)[0].decisionId === unused), '管理群原地收到决策');
-    assert.deepEqual(cards('decision_resolve').filter(item => buttonValues(item)[0].decisionId === unused).map(item => item.chatId), ['oc_admin']);
+    await until(() => cards('decision_resolve').some(item => buttonValues(item)[0].decisionId === unused && item.chatId === 'oc_dm'), '管理群原地收到决策并同步主人');
+    assert.deepEqual(cards('decision_resolve').filter(item => buttonValues(item)[0].decisionId === unused).map(item => item.chatId).sort(), ['oc_admin', 'oc_dm']);
     await inMessage('om_pending_admin', '待决', { chatId: 'oc_admin' });
     assert.match(messages.at(-1).content.text, /管理群自发决策/);
   });
@@ -599,7 +602,7 @@ try {
     const event = { type: 'planReviewed', taskId: planned.id, artifactId: plan.id, details };
     core.emitTaskActivity(event);
     core.emitTaskActivity(event);
-    await until(() => cards('plan_gate').length === 2, '拍板卡分发');
+    await until(() => cards('plan_gate').length === 3, '拍板卡分发');
     const planCard = cards('plan_gate').find(item => item.chatId === 'oc_project');
     assert.equal(planCard.root, undefined, '桌面任务发送新消息');
     assert.match(planCard.content.elements[0].text.content, /补充文档/);
@@ -615,7 +618,7 @@ try {
     autopilot.stop(planned.id);
     assert.equal(launched.filter(item => core.getSession(item.sessionId).task_id === planned.id).length, 1);
     assert.equal(click(planCard, 'evt_old_plan').toast.type, 'warning');
-    assert.equal(cards('plan_gate').length, 2);
+    assert.equal(cards('plan_gate').length, 3);
 
     const ctx = core.getTaskContext(planned.id);
     const dev = core.listSessions(planned.id).find(session => session.role === 'dev');
@@ -633,10 +636,12 @@ try {
     const delivered = { type: 'deliveryRecorded', taskId: planned.id, artifactId: delivery.id, details: deliveryMeta };
     core.emitTaskActivity(delivered);
     core.emitTaskActivity(delivered);
-    const signCard = await until(() => cards('delivery_sign_off')[0], '交付验收卡分发');
+    await until(() => cards('delivery_sign_off').length === 2, '交付验收卡分发');
+    const signCard = cards('delivery_sign_off').find(item => item.chatId === 'oc_project');
     assert.equal(signCard.chatId, 'oc_project');
     assert.equal(signCard.id, planCard.id, '验收原地更新拍板卡');
-    assert.equal(cards('delivery_sign_off').length, 1);
+    assert.equal(cards('delivery_sign_off').length, 2);
+    assert.equal(cards('delivery_sign_off').find(item => item.chatId === 'oc_dm').id, cards('plan_gate').find(item => item.chatId === 'oc_dm').id);
     assert.match(click(signCard, 'evt_sign_member', { author: 'ou_staff' }).toast.content, /仅限管理员\/主人/);
     assert.equal(core.getTask(planned.id).status, 'doing');
     assert.match(click(signCard, 'evt_sign_pending').toast.content, /逐项验收/);
@@ -657,7 +662,7 @@ try {
     const issueMeta = { state: 'test_failed', message: '测试用例失败', context_version: 0, dev_session_id: session.id };
     const issueDelivery = artifact(issue, 'delivery', 'failed.json', issueMeta, turn.id);
     core.emitTaskActivity({ type: 'deliveryRecorded', taskId: issue.id, artifactId: issueDelivery.id, details: issueMeta });
-    await until(() => cards('delivery_rework').length === 2, '测试失败抄送管理群');
+    await until(() => cards('delivery_rework').length === 3, '测试失败抄送管理群');
     const [issueCard, copy] = cards('delivery_rework');
     assert.notEqual(issueCard.chatId, copy.chatId);
     assert.equal(click(issueCard, 'evt_rework').toast.type, 'success');
@@ -665,6 +670,106 @@ try {
     await until(() => core.listTurns(session.id).length === 2, '原开发会话恢复');
     assert.match(launched.at(-1).text, /ou_owner/);
     await tick();
+  });
+
+  await scenario('主人重要事项私聊独立于群抄送，尊重关闭与白名单，任务卡与阻塞文本去重', async () => {
+    const originalLevel = core.loadSettings().feishu.notify_level;
+    const originalAdmin = core.getFeishuBinding('oc_admin');
+    const originalDm = core.getFeishuBinding('oc_dm');
+    const testTask = () => core.add({ title: '重要事项路由测试', project_id: project.id });
+    const byTask = (task, kind) => cards(kind).filter(item => buttonValues(item).some(value => value.taskId === task.id));
+    const decision = task => core.createDecision({ taskId: task.id, question: '主人选择？', options: ['甲', '乙'] });
+    try {
+      await http('PUT', '/api/feishu/bindings/oc_admin', { notify_enabled: false });
+      const task = testTask();
+      await http('POST', '/api/settings', { feishu: { notify_level: 'all' } });
+      const before = messages.length;
+      core.emitTaskActivity({ type: 'progress', taskId: task.id, text: '普通执行进度' });
+      await until(() => messages.slice(before).some(m => m.chatId === 'oc_project'), '普通进度只发项目群');
+      await tick();
+      assert.ok(!messages.slice(before).some(m => m.chatId === 'oc_dm'));
+      const d = decision(task);
+      await until(() => byTask(task, 'decision_resolve').length === 2, '重要决策同步主人');
+      assert.deepEqual(new Set(byTask(task, 'decision_resolve').map(m => m.chatId)), new Set(['oc_project','oc_dm']));
+      const dmCard = byTask(task, 'decision_resolve').find(m => m.chatId === 'oc_dm');
+      assert.equal(click(dmCard, 'evt_other_owner_dm', { author: 'ou_staff' }).toast.type, 'error');
+      core.emitTaskActivity({ type: 'decisionCreated', taskId: task.id, decision: d });
+      await tick();
+      assert.equal(byTask(task, 'decision_resolve').length, 2, '重复决策不新发或更新');
+      const blocker = { type: 'blocked', taskId: task.id, notificationId: 'blocker-1', text: '需人工排查的阻塞' };
+      const textStart = messages.length;
+      core.emitTaskActivity(blocker); core.emitTaskActivity(blocker);
+      await until(() => messages.slice(textStart).some(m => m.chatId === 'oc_dm'), '保留待决卡，另发阻塞文字');
+      await tick();
+      assert.equal(messages.slice(textStart).filter(m => m.chatId === 'oc_dm' && m.msgType === 'text').length, 1);
+      core.emitTaskActivity({ ...blocker, notificationId: 'blocker-2' });
+      await until(() => messages.slice(textStart).filter(m => m.chatId === 'oc_dm' && m.msgType === 'text').length === 2,
+        '独立发生的同文案阻塞仍发私聊');
+      assert.ok(!patches.some(p => p.messageId === dmCard.id && p.card.header.title.content.includes('已阻塞')));
+
+      const dmOrigin = core.add({ title: '私聊项目任务', project_id: project.id,
+        payload: { source: { chat_id: 'oc_dm' } } });
+      core.bindFeishuThread({ taskId: dmOrigin.id, chatId: 'oc_dm', keys: ['om_private_origin'], rootMessageId: 'om_private_origin' });
+      parents.set('om_private_origin', 'oc_dm');
+      decision(dmOrigin);
+      await until(() => byTask(dmOrigin, 'decision_resolve').length === 2, '私聊来源与重要事项镜像去重');
+      assert.equal(byTask(dmOrigin, 'decision_resolve').filter(m => m.chatId === 'oc_dm').length, 1);
+
+      core.saveFeishuBinding('oc_dm', { notify_enabled: false });
+      const disabled = testTask();
+      decision(disabled);
+      await until(() => byTask(disabled, 'decision_resolve').length === 1, '关闭私聊仍发原项目群');
+      await tick();
+      assert.deepEqual(byTask(disabled, 'decision_resolve').map(m => m.chatId), ['oc_project']);
+      const noGroup = core.add({ title: '未绑定项目私聊关闭', project_id: other.id });
+      decision(noGroup); await tick(); await tick();
+      assert.equal(byTask(noGroup, 'decision_resolve').length, 0, '不能绕过关闭，用 open_id 发主人');
+      core.saveFeishuBinding('oc_dm', { notify_enabled: true });
+      await http('POST', '/api/settings', { feishu: { dm_enabled: false } });
+      const dmOff = testTask();
+      decision(dmOff);
+      await until(() => byTask(dmOff, 'decision_resolve').length === 1, '全局私聊关闭');
+      await tick();
+      assert.deepEqual(byTask(dmOff, 'decision_resolve').map(m => m.chatId), ['oc_project']);
+      await http('POST', '/api/settings', { feishu: { dm_enabled: true, allowed_open_ids: ['ou_staff'] } });
+      const privilegedOff = testTask();
+      decision(privilegedOff);
+      await until(() => byTask(privilegedOff, 'decision_resolve').length === 1, '主人不在白名单则不私聊');
+      await tick();
+      assert.deepEqual(byTask(privilegedOff, 'decision_resolve').map(m => m.chatId), ['oc_project']);
+      await http('POST', '/api/settings', { feishu: { allowed_open_ids: [], notify_level: 'off' } });
+      const globallyOff = testTask();
+      decision(globallyOff); await tick(); await tick();
+      assert.equal(byTask(globallyOff, 'decision_resolve').length, 0);
+
+      await http('POST', '/api/settings', { feishu: { notify_level: 'action' } });
+      const queued = testTask();
+      core.emitTaskActivity({ type: 'blocked', taskId: queued.id, text: '初始阻塞' });
+      const qCard = await until(() => messages.find(m => m.chatId === 'oc_dm' && m.content.header?.title.content.includes(queued.no)), '阻塞私聊卡');
+      const tr = created.at(-1);
+      const patchCard = tr.patchCard;
+      let release, entered = false;
+      const gate = new Promise(resolve => { release = resolve; });
+      tr.patchCard = async input => {
+        if (input.messageId === qCard.id) { entered = true; await gate; }
+        return patchCard.call(tr, input);
+      };
+      try {
+        core.emitTaskActivity({ type: 'blocked', taskId: queued.id, text: '首个更新' });
+        await until(() => entered, '第一个私聊更新正在发送');
+        core.emitTaskActivity({ type: 'blocked', taskId: queued.id, text: '排队更新' });
+        await tick();
+        core.saveFeishuBinding('oc_dm', { notify_enabled: false });
+        release();
+        await until(() => patches.some(p => p.messageId === qCard.id && p.card.elements[0].text.content.includes('首个更新')), '发送中的更新完成');
+        await tick(); await tick();
+        assert.ok(!patches.some(p => p.messageId === qCard.id && p.card.elements[0].text.content.includes('排队更新')), '排队期间权限撤销不得推送');
+      } finally { release(); tr.patchCard = patchCard; }
+    } finally {
+      core.saveFeishuBinding('oc_dm', { notify_enabled: originalDm.notify_enabled });
+      await http('PUT', '/api/feishu/bindings/oc_admin', { notify_enabled: originalAdmin.notify_enabled });
+      await http('POST', '/api/settings', { feishu: { dm_enabled: true, allowed_open_ids: [], notify_level: originalLevel } });
+    }
   });
 
   await scenario('重启后消息和回调持久去重，旧版与桌面已处理卡拒绝并刷新', async () => {

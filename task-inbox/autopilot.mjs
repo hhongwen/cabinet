@@ -282,7 +282,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
       if (!closed && !job.controller.signal.aborted) {
         const text = message(err);
         setLive(id, 'blocked', text);
-        core.emitTaskActivity({ type: 'blocked', taskId: id, text });
+        core.emitTaskActivity({ type: 'blocked', taskId: id, notificationId: crypto.randomUUID(), text });
       }
     }).finally(() => { jobs.delete(id); });
     return job.done;
@@ -1655,7 +1655,7 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
     if (turn.status !== 'completed' || session.role === 'plan' || task.autopilot === false) {
       clearLive(task.id);
       if (['failed', 'unknown'].includes(turn.status) && task.runtime_state === 'active') {
-        core.emitTaskActivity({ type: 'blocked', taskId: task.id,
+        core.emitTaskActivity({ type: 'blocked', taskId: task.id, notificationId: turn.id,
           text: turn.error || (turn.status === 'unknown' ? 'Agent 执行结果待核对' : 'Agent 执行失败') });
       }
       return;
