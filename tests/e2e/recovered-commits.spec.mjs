@@ -54,7 +54,15 @@ for (const rejected of [false,true]) test('非 Git 父目录补录：'+(rejected
       const response=page.waitForResponse(r=>r.url().endsWith(base+'/rework')&&r.request().method()==='POST');
       await ov.getByRole('button',{name:'将选中项退回原开发会话'}).click();
       expect((await response).status()).toBe(202);
-      await expect.poll(async()=> (await (await request.get(base+'/delivery')).json()).delivery?.recovered_rework_required).toBe(false);
+      await expect(ov.getByRole('button',{name:'查看系统识别的提交范围'})).toBeVisible({timeout:25000});
+      const nextHead=execFileSync('git',['-C',a.workspace,'rev-parse','HEAD'],{encoding:'utf8'}).trim();
+      await expect(ov.locator('#drRecoveryRepos')).toHaveValue(a.workspace+' | '+a.base+' | '+nextHead+'\n'+b.workspace+' | '+b.base+' | '+b.head);
+      await expect(ov.locator('#drRecoveryRepos')).not.toBeVisible();
+      await ov.getByRole('button',{name:'查看系统识别的提交范围'}).click();
+      await expect(ov.locator('#drRecoveryPreview')).toContainText('notes-unrelated.txt');
+      await ov.getByRole('button',{name:'确认已提交范围并继续验收'}).click();
+      await expect(ov.getByRole('button',{name:'确认验收完成'})).toBeVisible({timeout:25000});
+      expect(fs.readFileSync(path.join(a.workspace,'notes-unrelated.txt'),'utf8')).toBe('mixed dirty note');
       return;
     }
     await expect(ov.getByRole('button',{name:'确认验收完成'})).toBeVisible({timeout:25000});

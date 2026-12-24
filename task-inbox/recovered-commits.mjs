@@ -85,6 +85,41 @@ function inspectOne(project, input, index) {
     unrelated_dirty:dirty,test_command:testCommand,test_error:testError}, patch };
 }
 
+// A failed attribution round still has recorded before/after Git versions.
+// Propose only committed changes for human review; never certify missing
+// write evidence or silently absorb mixed/uncommitted files.
+export function committedRecoveryCandidates(core, diff, previous) {
+  if(!diff?.meta?.recovery_issues?.length) return null;
+  try{
+    const bytes=fs.readFileSync(core.artifactPath(diff.id));
+    if(digest(bytes)!==diff.sha256)return [];
+    const rounds=JSON.parse(bytes.toString('utf8'));
+    if(!Array.isArray(rounds)||!rounds.length)return [];
+    if(previous&&(previous.meta.context_version!==diff.meta.context_version||
+      previous.meta.requirement_hash!==diff.meta.requirement_hash))return [];
+    const prior=previous?.meta.recovered_commits||[];
+    const rows=prior.map(r=>{
+      if(r.snapshot_artifact)throw Error('此前包含未提交快照');
+      return {workspace:r.workspace,base:r.base,head:r.head};
+    });
+    for(const r of rounds){
+      if(typeof r.workspace!=='string'||!r.before||!r.after||
+        !/^[0-9a-f]{40,64}$/i.test(r.before)||! /^[0-9a-f]{40,64}$/i.test(r.after))return [];
+      const old=rows.find(x=>x.workspace===r.workspace);
+      if(old){
+        if(old.head!==r.before)return [];
+        old.head=r.after;
+      }else{
+        // A new dirty-only repository cannot be represented by commit recovery.
+        if(r.before===r.after)return [];
+        rows.push({workspace:r.workspace,base:r.before,head:r.after});
+      }
+    }
+    if(!rows.length||rows.length>10||rows.some(r=>r.base===r.head))return [];
+    return rows;
+  }catch{return [];}
+}
+
 export function inspectCommitRecovery(project, entries) {
   if (!project || project.archived_at || !Array.isArray(entries) || entries.length < 1 || entries.length > 10) {
     throw new Error('请选择 1–10 个已登记项目下的 Git 仓库');

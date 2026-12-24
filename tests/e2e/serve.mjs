@@ -41,6 +41,14 @@ const fake = {
             }
           }
         }
+        if(session.role==='dev'&&path.basename(session.working_directory).startsWith('cabinet-recovered-e2e-')&&text.includes('修复已确认的交付问题')){
+          const cwd=path.join(session.working_directory,'backend');
+          fs.writeFileSync(path.join(cwd,'fix.txt'),'fix via shell');
+          fs.writeFileSync(path.join(cwd,'notes-unrelated.txt'),'mixed dirty note');
+          execFileSync('git',['-C',cwd,'add','fix.txt']);
+          execFileSync('git',['-C',cwd,'-c','user.name=Test','-c','user.email=e2e@example.invalid','commit','-qm','shell fix']);
+          onEvent({type:'tool_use',part:{tool:'shell',state:{status:'completed',input:{command:'fixture shell write then commit'}}}});
+        }
         if (flow && !text.includes('无工作区变更')) {
           const filePath = path.join(session.working_directory, 'autopilot.txt');
           fs.appendFileSync(filePath, text.includes('修复已确认的交付问题') ? 'fixed\n' : 'developed\n');
@@ -90,7 +98,7 @@ const fakeCodex = {
       }).join('；');
       const auto=text.includes('自动双仓界面验收');
       const environment=text.includes('真实环境界面验收');
-      const reject=environment?!text.includes('用户提供的真实环境验收证据'):auto?!fs.existsSync(path.join(session.working_directory,'repo-1','fix.txt')):text.includes('补录返工测试');
+      const reject=environment?!text.includes('用户提供的真实环境验收证据'):auto?!fs.existsSync(path.join(session.working_directory,'repo-1','fix.txt')):text.includes('补录返工测试')&&!fs.existsSync(path.join(session.working_directory,'repo-1','fix.txt'));
       resultText=JSON.stringify({verdict:reject?'changes_requested':'pass',items:reject?[{severity:'blocker',file:'repo-1/source.txt',summary:environment?'[环境] 需真实验证':(auto?'[代码] ':'')+'修复测试边界'}]:[],summary});
     }
     if (session.slot === 'design_review' && text.includes('五项汇总口径')) {

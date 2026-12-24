@@ -8116,6 +8116,7 @@ function drDeliveryNext(sheet, { t, signed, active, testFailed, reviewItems, fin
       return '<section class="dr-next dr-priority alert" aria-label="补录已有 Git 提交">'
         + '<div class="dr-priority-label">恢复交付 · 多仓库</div><h4>补录已有 Git 提交 → 核对 → 继续验收</h4>'
         + '<p>' + esc(sheet.recovered?.error || sheet.message || '从已完成的开发回合补录明确提交范围，不会修改原仓库。') + '</p>'
+        + (sheet.recovery_committed_only?'<p><strong>系统已识别本轮及此前仓库提交。</strong> 无需选择仓库或填写 Git 哈希。点击「查看系统识别的提交范围」查看候选；未提交的混合改动不纳入，原文件保留，核对后再验收。</p>':'')
         + ((sheet.recovery_issues||[]).length?'<ul class="ver-list">'+sheet.recovery_issues.map(issue=>'<li>'+esc(issue)+'</li>').join('')+'</ul>':'')
         + (repos.length ? '<ul class="ver-list">' + repos.map(r=>{
           const test=tests.find(t=>t.workspace===r.workspace);
@@ -8126,7 +8127,7 @@ function drDeliveryNext(sheet, { t, signed, active, testFailed, reviewItems, fin
         }).join('')+'</ul>' : '')
         + '<details'+(repos.length?'':' open')+'><summary>高级：调整候选仓库与提交范围</summary><label for="drRecoveryRepos">每行：Git 根目录绝对路径 | 起始提交 | 结束提交</label>'
         + '<textarea class="dec-note" id="drRecoveryRepos" rows="4" placeholder="/work/project/backend | 1234567 | 7654321">'+esc(value)+'</textarea></details>'
-        + '<div class="dr-cta"><button type="button" class="mini-btn" data-flow-action="preview-recovery" data-sheet-id="'+esc(sheet.id)+'">核对提交范围</button>'
+        + '<div class="dr-cta"><button type="button" class="mini-btn" data-flow-action="preview-recovery" data-sheet-id="'+esc(sheet.id)+'" data-committed-only="'+String(!!sheet.recovery_committed_only)+'">'+(sheet.recovery_committed_only?'查看系统识别的提交范围':'核对提交范围')+'</button>'
         + (sheet.recovered && repos.length && !sheet.recovered?.error ? '<button type="button" class="mini-btn primary" data-flow-action="run-recovery" data-sheet-id="'+esc(sheet.id)+'" data-flow-diff="'+esc(sheet.diff_id)+'">逐仓库隔离测试并审阅</button>' : '')
         + (sheet.dev_session_id ? drViewButton('查看开发会话','agents','',sheet.dev_session_id) : '')
         + (!t.blocked ? '<button type="button" class="mini-btn" data-flow-dispatch="dev">继续开发（核对归属并整理交付）</button>' : '')
@@ -8588,19 +8589,26 @@ async function drFlowAction(btn){
         if (parts.length!==3 || parts.some(v=>!v)) throw new Error('每行格式：Git 根目录绝对路径 | 起始提交 | 结束提交');
         return {workspace:parts[0],base:parts[1],head:parts[2]};
       });
+      if(!repositories.length)throw Error('当前没有可核对的已提交范围。请查看开发会话，先整理未归属改动；不需要手动查找仓库。');
       const preview=await api('POST',base+'/preview-recovered-commits',{deliveryId:btn.dataset.sheetId,repositories});
+      const committedOnly=btn.dataset.committedOnly==='true';
       const host=$('#drRecoveryPreview');
       if (!host || drTaskId!==id) return;
-      host.innerHTML='<div class="dr-confirm-box"><div class="dr-outcome-k">明确核对全部涉及仓库及提交归属（非 Git 父目录无法自动证明完整范围）</div>'
+      host.innerHTML='<div class="dr-confirm-box"><div class="dr-outcome-k">核对系统识别或明确指定的提交归属；下方未提交改动不纳入本次交付</div>'
         +preview.repositories.map(r=>'<p><code>'+esc(r.workspace)+'</code><br>'+esc(r.base+' → '+r.head)
           +'<br>'+esc(r.files.join('、'))+'<br>'+esc(r.test_command || r.test_error)
           +(r.unrelated_dirty.length?'<br>不纳入：'+esc(r.unrelated_dirty.join('、')):'')+'</p>').join('')
         +'<details><summary>查看完整脱敏 Diff</summary><pre class="flow-log">'+esc(preview.patch)+'</pre></details>'
-        +'<button type="button" class="mini-btn primary" id="drRegisterRecovery">确认全部涉及仓库已列出且属于本任务，补录提交</button></div>';
+        +'<button type="button" class="mini-btn primary" id="drRegisterRecovery">'+(committedOnly?'确认已提交范围并继续验收':'确认全部涉及仓库已列出且属于本任务，补录提交')+'</button></div>';
       $('#drRegisterRecovery').addEventListener('click',async e=>{
         e.currentTarget.disabled=true;
         try {
-          await api('POST',base+'/register-recovered-commits',{deliveryId:btn.dataset.sheetId,repositories,token:preview.token,acknowledged:true,allRepositoriesConfirmed:true});
+          const registered=await api('POST',base+'/register-recovered-commits',{deliveryId:btn.dataset.sheetId,repositories,token:preview.token,acknowledged:true,allRepositoriesConfirmed:true});
+          if(committedOnly){
+            const {delivery}=await api('GET',base+'/delivery');
+            if(delivery?.diff_id!==registered.diff_id)throw Error('提交已登记，但新交付版本已变化，请刷新核对');
+            await api('POST',base+'/run-recovered-delivery',{deliveryId:delivery.id,diffId:registered.diff_id});
+          }
           await refresh();
           if (drTaskId===id) await drLoad();
         } catch(err) { toast(err.message); if ($('#drRegisterRecovery')) $('#drRegisterRecovery').disabled=false; }

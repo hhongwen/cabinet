@@ -49,7 +49,7 @@ const fake=(kind)=>({
       }
       if (text.includes('修复已确认的交付问题')) {
         reworkText=text;
-        b.write('extra.txt','follow-up fix');b.git('add','extra.txt');
+        b.write('extra.txt','follow-up fix');b.write('notes.txt','mixed uncommitted docs, must remain');b.git('add','extra.txt');
         b.git('-c','user.name=Test','-c','user.email=a@example.invalid','commit','-qm','follow up');
       }
       return {exitCode:0,resultText:'已完成两个独立 Git 仓库提交',finalReason:'stop'}; }
@@ -161,6 +161,7 @@ try {
   await call('POST',base+'/rework',{deliveryId:'stale',diffId:sheet.diff_id,reviewItems:['r1']},400);
   await call('POST',base+'/rework',{deliveryId:sheet.id,diffId:'stale',reviewItems:['r1']},400);
   const oldSheet=sheet.id;
+  b.write('notes.txt','preexisting dirty docs');
   await call('POST',base+'/rework',{deliveryId:sheet.id,diffId:sheet.diff_id,reviewItems:[sheet.review.items[0].id],note:'补充隔离验证'},202);
   sheet=await wait(d=>d.id!==oldSheet&&d.state==='blocked');
   assert.equal(devs,2);assert.equal(sheet.dev_session_id,dev.id);
@@ -173,7 +174,12 @@ try {
   const cropped=await preview(shortened);
   await register(cropped.token,true,shortened,400);
   const extended=[entries[0],{...entries[1],head:nextHead}];
-  const fresh=await preview(extended);
+  assert.equal(sheet.recovery_committed_only,true);
+  assert.deepEqual(sheet.recovery_required,extended);
+  const fresh=await preview(sheet.recovery_required);
+  assert.ok(fresh.repositories[1].unrelated_dirty.includes('notes.txt'));
+  assert.ok(!fresh.repositories[1].files.includes('notes.txt'));
+  assert.equal(fs.readFileSync(path.join(b.workspace,'notes.txt'),'utf8'),'mixed uncommitted docs, must remain');
   const next=await register(fresh.token,true,extended);
   sheet=await wait(d=>d.diff_id===next.diff_id);
   await run();assert.equal(sheet.state,'ready',JSON.stringify(sheet));

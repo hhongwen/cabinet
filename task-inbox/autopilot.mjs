@@ -12,7 +12,7 @@ import {
   buildMaterialPreview, parseReviewResult, REVIEW_OUTPUT, REVIEW_SCHEMA, ROLE_PROMPTS
 } from './collaboration.mjs';
 import { matchesDiffVersion, readWorkspaceVersion, runProjectTest, runCommand } from './project-tests.mjs';
-import { inspectCommitRecovery, currentRecovery, writeRecoveryArtifact, prepareRecoverySnapshot, makeRecoveryDirectory, isolatedTestEnvironment, recoveredTests, recoveryReadiness, ensureRecoveryExtension } from './recovered-commits.mjs';
+import { inspectCommitRecovery, committedRecoveryCandidates, currentRecovery, writeRecoveryArtifact, prepareRecoverySnapshot, makeRecoveryDirectory, isolatedTestEnvironment, recoveredTests, recoveryReadiness, ensureRecoveryExtension } from './recovered-commits.mjs';
 import { redactSecrets } from './redact.mjs';
 import { hasTestTargets, resolveProjectTest, selectedTestCommand } from './project-test-config.mjs';
 import { matchingCommit, gitWorktreeStatus } from './workspace-version.mjs';
@@ -2019,7 +2019,8 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
       || projectFor(t)?.dirs?.find(d => d.primary)?.path
       || projectFor(t)?.dirs?.[0]?.path || '';
     const priorRecovery = core.listArtifacts(id,{kind:'diff',limit:200}).find(a=>a.meta?.recovered_commits);
-    return { ...latest, recovered_rework_required:recoveredReviewRejected(latest), recovery_required:diffArt?.meta?.recovery_candidates || priorRecovery?.meta.recovered_commits || null, recovery_issues:diffArt?.meta?.recovery_issues || [], recovery: diffArt?.meta?.recovered_commits && latest.state !== 'ready' ? 'recovered' : deliveryRecovery(latest, diffArt),
+    const proposed=committedRecoveryCandidates(core,diffArt,priorRecovery);
+    return { ...latest, recovered_rework_required:recoveredReviewRejected(latest), recovery_required:proposed ?? diffArt?.meta?.recovery_candidates ?? priorRecovery?.meta.recovered_commits ?? null, recovery_committed_only:proposed!==null&&proposed.length>0, recovery_issues:diffArt?.meta?.recovery_issues || [], recovery: diffArt?.meta?.recovered_commits && latest.state !== 'ready' ? 'recovered' : deliveryRecovery(latest, diffArt),
       recovered: diffArt?.meta?.recovered_commits ? recoveryReadiness(core,t,projectFor(t),diffArt) : null,
       summary: turn?.summary || excerpt(turn?.result_text, 2400),
       guide: extractDeliveryGuide(rawReport),
