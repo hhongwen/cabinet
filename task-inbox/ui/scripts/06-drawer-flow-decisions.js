@@ -528,13 +528,11 @@ function drDeliveryNext(sheet, { t, signed, active, testFailed, reviewItems, fin
       const value = repos.map(r=>r.workspace+' | '+r.base+' | '+r.head).join('\n');
       return '<section class="dr-next dr-priority alert" aria-label="补录已有 Git 提交">'
         + '<div class="dr-priority-label">恢复交付 · 多仓库</div><h4>补录已有 Git 提交 → 核对 → 继续验收</h4>'
-        + '<p>' + esc(sheet.recovered?.error || sheet.message || '从已完成的开发回合补录明确提交范围，不会修改原仓库。') + '</p>'
-        + (sheet.recovery_committed_only?'<p><strong>系统已识别本轮及此前仓库提交。</strong> 无需选择仓库或填写 Git 哈希。点击「查看系统识别的提交范围」查看候选；未提交的混合改动不纳入，原文件保留，核对后再验收。</p>':'')
-        + ((sheet.recovery_issues||[]).length?'<ul class="ver-list">'+sheet.recovery_issues.map(issue=>'<li>'+esc(issue)+'</li>').join('')+'</ul>':'')
+        + (sheet.recovery_committed_only?'<p><strong>已识别本次及此前的 '+repos.length+' 个仓库。</strong> 部分改动的归属需你确认。未提交的混合改动保留，不纳入本次验收。</p>':'<p>'+esc(sheet.recovered?.error || sheet.message || '从已完成的开发回合补录明确提交范围，不会修改原仓库。')+'</p>')
+        + ((sheet.recovery_issues||[]).length?'<details><summary>查看技术原因</summary><ul class="ver-list">'+sheet.recovery_issues.map(issue=>'<li>'+esc(issue)+'</li>').join('')+'</ul></details>':'')
         + (repos.length ? '<ul class="ver-list">' + repos.map(r=>{
           const test=tests.find(t=>t.workspace===r.workspace);
-          return '<li><code>'+esc(r.workspace)+'</code><br>'+esc(r.base.slice(0,10)+' → '+r.head.slice(0,10))
-            +' · '+esc(test?.ok?'隔离测试通过':test?.reason || '待隔离测试')
+          return '<li><strong>'+esc(drRecoveryRepoName(r))+'</strong> · '+esc(test?.ok?'隔离测试通过':test?.reason?'测试待核对':'待隔离测试')
             +(r.unrelated_dirty?.length?' · '+r.unrelated_dirty.length+' 个其他本地改动（不纳入本次交付）':'')
             +(test?.test_id?' · <a target="_blank" href="/api/artifacts/'+esc(test.test_id)+'">测试日志</a>':'')+'</li>';
         }).join('')+'</ul>' : '')
@@ -635,6 +633,31 @@ function drCheckAcceptanceNote(input){
     || drTask.delivery.acceptance.some(item => !['manual','verified','waived'].includes(item.status));
 }
 
+
+// The decision surface is for people, not for Git operators. Keep exact
+// evidence available on demand, with the visible action framed in plain language.
+function drRecoveryRepoName(repo) {
+  return String(repo.workspace || '').split(/[\\/]/).filter(Boolean).pop() || repo.name || '项目仓库';
+}
+
+function drRecoveryPreviewSummary(preview, committedOnly) {
+  const repos = preview.repositories || [];
+  const changes = repos.reduce((n,r)=>n+(r.files||[]).length,0);
+  const excluded = repos.reduce((n,r)=>n+(r.unrelated_dirty||[]).length,0);
+  const configured = repos.filter(r=>!!r.test_command&&!r.test_error).length;
+  return '<div class="dr-confirm-box"><strong>待验收范围：'+repos.length+' 个仓库，'+changes+' 个已提交文件</strong>'
+    + '<ul class="ver-list">'+repos.map(r=>'<li><strong>'+esc(drRecoveryRepoName(r))+'</strong> · '+(r.files||[]).length+' 个文件 · '+(r.test_command&&!r.test_error?'测试已配置':'测试待配置')
+      + ((r.unrelated_dirty||[]).length?' · '+r.unrelated_dirty.length+' 个本地未提交文件不纳入':'')+'</li>').join('')+'</ul>'
+    + '<p>系统已核对提交版本。'+(excluded?'另有 '+excluded+' 个未提交文件将保留，不纳入本次验收。若其中有本任务必须交付的内容，请先返回开发会话整理。':'没有需排除的本地改动。')+'</p>'
+    + '<p>'+(committedOnly?'确认后自动运行 '+configured+' 个已配置仓库的隔离测试，再交给审阅 Agent。':'确认后登记已提交范围，随后可启动隔离测试与审阅。')+' 不会推送、部署或直接结案。</p>'
+    + (configured!==repos.length?'<p class="hint">有仓库未配置测试，验收会受阻。</p>':'')
+    + '<button type="button" class="mini-btn primary" id="drRegisterRecovery">'+(committedOnly?'确认已提交范围并继续验收':'确认全部涉及仓库已列出且属于本任务，补录提交')+'</button>'
+    + '<details class="dr-confirm-box"><summary>技术详情：路径、提交、文件和测试命令</summary>'
+    + repos.map(r=>'<p><strong>'+esc(drRecoveryRepoName(r))+'</strong><br><code>'+esc(r.workspace)+'</code><br>'+esc(r.base+' → '+r.head)
+      +'<br>'+esc((r.files||[]).join('、'))+'<br>'+esc(r.test_command || r.test_error || '未配置测试')
+      +((r.unrelated_dirty||[]).length?'<br>不纳入：'+esc(r.unrelated_dirty.join('、')):'')+'</p>').join('')
+    + '<details><summary>查看完整脱敏 Diff</summary><pre class="flow-log">'+esc(preview.patch)+'</pre></details></details></div>';
+}
 
 function drRecoveredEvidence(sheet) {
   if (!sheet.recovered) return '';
@@ -1007,12 +1030,7 @@ async function drFlowAction(btn){
       const committedOnly=btn.dataset.committedOnly==='true';
       const host=$('#drRecoveryPreview');
       if (!host || drTaskId!==id) return;
-      host.innerHTML='<div class="dr-confirm-box"><div class="dr-outcome-k">核对系统识别或明确指定的提交归属；下方未提交改动不纳入本次交付</div>'
-        +preview.repositories.map(r=>'<p><code>'+esc(r.workspace)+'</code><br>'+esc(r.base+' → '+r.head)
-          +'<br>'+esc(r.files.join('、'))+'<br>'+esc(r.test_command || r.test_error)
-          +(r.unrelated_dirty.length?'<br>不纳入：'+esc(r.unrelated_dirty.join('、')):'')+'</p>').join('')
-        +'<details><summary>查看完整脱敏 Diff</summary><pre class="flow-log">'+esc(preview.patch)+'</pre></details>'
-        +'<button type="button" class="mini-btn primary" id="drRegisterRecovery">'+(committedOnly?'确认已提交范围并继续验收':'确认全部涉及仓库已列出且属于本任务，补录提交')+'</button></div>';
+      host.innerHTML=drRecoveryPreviewSummary(preview,committedOnly);
       $('#drRegisterRecovery').addEventListener('click',async e=>{
         e.currentTarget.disabled=true;
         try {

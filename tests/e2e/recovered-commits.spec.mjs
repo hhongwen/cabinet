@@ -59,7 +59,16 @@ for (const rejected of [false,true]) test('非 Git 父目录补录：'+(rejected
       await expect(ov.locator('#drRecoveryRepos')).toHaveValue(a.workspace+' | '+a.base+' | '+nextHead+'\n'+b.workspace+' | '+b.base+' | '+b.head);
       await expect(ov.locator('#drRecoveryRepos')).not.toBeVisible();
       await ov.getByRole('button',{name:'查看系统识别的提交范围'}).click();
-      await expect(ov.locator('#drRecoveryPreview')).toContainText('notes-unrelated.txt');
+      const preview=ov.locator('#drRecoveryPreview');
+      await expect(preview.getByText('待验收范围：2 个仓库，3 个已提交文件',{exact:true})).toBeVisible();
+      await expect(preview.getByText(/1 个本地未提交文件不纳入/)).toBeVisible();
+      await expect(preview.getByText(/不会推送、部署或直接结案/)).toBeVisible();
+      await expect(preview.getByText(a.workspace,{exact:true})).not.toBeVisible();
+      await expect(preview.getByText(/node check\.mjs/).first()).not.toBeVisible();
+      await preview.getByText('技术详情：路径、提交、文件和测试命令',{exact:true}).click();
+      await expect(preview.getByText(a.workspace,{exact:true})).toBeVisible();
+      await expect(preview).toContainText('notes-unrelated.txt');
+      await preview.getByText('技术详情：路径、提交、文件和测试命令',{exact:true}).click();
       await ov.getByRole('button',{name:'确认已提交范围并继续验收'}).click();
       await expect(ov.getByRole('button',{name:'确认验收完成'})).toBeVisible({timeout:25000});
       expect(fs.readFileSync(path.join(a.workspace,'notes-unrelated.txt'),'utf8')).toBe('mixed dirty note');
