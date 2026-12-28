@@ -43,12 +43,14 @@ export function summarizeCodex(events, exitCode) {
   let resultText = '';
   let failed = false;
   let usage = null;
+  let lastStepInputTokens = null;
   for (const e of events || []) {
     if (e.type === 'thread.started' && e.threadId) externalSessionId = e.threadId;
     if (e.type === 'turn.completed') {
       finalReason = 'completed';
       const { input_tokens, output_tokens, cached_input_tokens } = e.usage ?? {};
       const input = reportedNumber(input_tokens);
+      if (input !== null) lastStepInputTokens = input;
       const output = reportedNumber(output_tokens);
       const read = reportedNumber(cached_input_tokens);
       usage = mergeUsageStep(usage, {
@@ -64,7 +66,7 @@ export function summarizeCodex(events, exitCode) {
   let status = 'unknown';
   if (failed || (exitCode !== null && exitCode !== 0)) status = 'failed';
   else if (finalReason === 'completed') status = 'completed';
-  return { externalSessionId, finalReason, resultText, status, usage: knownUsage(usage) };
+  return { externalSessionId, finalReason, resultText, status, usage: knownUsage(usage), contextTokens: lastStepInputTokens };
 }
 
 export function createCodexAdapter(opts = {}) {

@@ -1563,6 +1563,22 @@ dialog::backdrop{background:rgba(16,23,28,.48)}
 }
 .pick-empty{padding:16px;text-align:center;color:var(--text-3);font:11px var(--font-mono)}
 
+.test-target-rows{display:grid;gap:6px;margin:6px 0}
+.test-target-row{display:flex;align-items:center;gap:6px}
+.test-target-name{
+  flex:0 0 auto;max-width:160px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;
+  font:11.5px var(--font-mono);color:var(--text-2);background:var(--silver-00);
+  border:1px solid var(--hair);border-radius:var(--radius-sm);padding:5px 8px;
+}
+.test-target-cmd{flex:1;min-width:0;height:32px;padding:0 9px;font:12px var(--font-mono)}
+.test-target-del{flex:0 0 auto;width:28px;height:28px;padding:0;font-size:11.5px;color:var(--text-3)}
+.dock-proj{
+  height:32px;max-width:136px;padding:0 8px;font-size:12px;color:var(--text-2);
+  background:var(--ctl-inset);border:1px solid var(--ctl-edge);border-radius:var(--radius-sm);
+  box-shadow:var(--ctl-inset-shadow);
+}
+.dock-proj:focus{outline:none;border-color:var(--focus);box-shadow:var(--ctl-inset-shadow),var(--ctl-focus-ring)}
+
 /* ---------- 抽屉 ---------- */
 body:has(.drawer.on) .app{width:calc(100% - var(--dr-width))}
 @media (min-width:1100px){
@@ -2368,6 +2384,46 @@ body.solo #collapseBtn{display:none}
 }
 .flt-search:focus{outline:none;border-color:var(--focus);box-shadow:var(--ctl-inset-shadow),var(--ctl-focus-ring)}
 .flt-search.on{border-color:var(--orange-soft-edge)}
+
+.flow-steps{list-style:none;margin:6px 0 4px;padding:0;display:flex;flex-wrap:wrap;gap:6px 12px}
+.flow-step{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--text-3)}
+.flow-step.is-done{color:var(--ok-text)}
+.flow-step.is-active{color:var(--text-1);font-weight:600}
+.flow-step-mark{font:11px var(--font-mono)}
+.dr-reality-bar{display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 8px}
+.dr-recovery-list{display:grid;gap:6px;margin:6px 0}
+.dr-recovery-item{padding:6px 8px;border:1px solid var(--hair);border-radius:var(--radius-sm);background:var(--table-bg)}
+.dr-signoff-hint{margin:6px 0 0;color:var(--text-2)}
+
+.role-quick{display:grid;gap:8px;margin-bottom:12px}
+.role-quick h3{margin:0;font-size:12px}
+.role-quick-row{
+  display:grid;grid-template-columns:minmax(110px,1fr) 92px minmax(0,1.4fr) auto;
+  gap:8px;align-items:center;
+}
+.role-quick-label{display:grid;gap:2px;min-width:0}
+.role-quick-label b{font-size:12px;color:var(--text-1);font-weight:600}
+.role-quick-label small{font-size:11px;color:var(--text-3)}
+.role-quick-row .sel-btn,.role-quick-row input{width:100%;min-width:0;height:32px;font-size:11.5px}
+.role-core-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:8px 0 6px}
+.role-core-head h3{margin:0}
+.role-extra-toggle{font-size:11.5px;color:var(--text-2)}
+.role-compact .role-default-line{grid-template-columns:96px 96px minmax(0,1fr)}
+.role-compact .role-extra-col{display:none}
+@media (max-width:639px){
+  .role-quick-row{grid-template-columns:1fr;gap:6px;padding-bottom:8px;border-bottom:1px solid var(--line)}
+  .role-quick-row:last-child{border-bottom:0;padding-bottom:0}
+  .role-compact .role-default-line{grid-template-columns:96px minmax(0,1fr) minmax(0,1.6fr)}
+}
+
+.side-more{margin-top:2px}
+.side-more-sum{list-style:none;color:var(--text-3)}
+.side-more-sum::-webkit-details-marker{display:none}
+.side-more-sum::after{content:'▸';font-size:10px;color:var(--text-4);transition:transform .14s ease}
+.side-more[open] > .side-more-sum::after{transform:rotate(90deg)}
+.side-more-body{display:grid;gap:1px;padding-left:10px;margin-top:2px}
+.sidebar.collapsed .side-more-sum::after{display:none}
+.sidebar.collapsed .side-more-body{padding-left:0}
 </style>
 </head>
 <body>
@@ -2410,12 +2466,12 @@ body.solo #collapseBtn{display:none}
         <span class="name"><svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M3 10 12 3l9 7v11h-6v-7H9v7H3Z"/></svg>
           <span class="ico-text">工作台</span></span>
       </button>
-      <div class="nav-link" data-filter="all">
+      <div class="nav-link" id="navDecisions" role="button" tabindex="0" title="跨任务聚合的待决定事项">
         <span class="name">
-          <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
-          <span class="ico-text">全部任务</span>
+          <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M12 3l9 16H3z"/><path d="M12 9v4"/><path d="M12 16h.01"/></svg>
+          <span class="ico-text">待决定</span>
         </span>
-        <span class="cnt" id="cntAll">0</span>
+        <span class="cnt" id="cntDecisions">—</span>
       </div>
       <!-- 流水线第一道关卡。永远显示（0 也显示）：它的存在本身提醒「还有东西没澄清」 -->
       <div class="nav-link nav-link--draft" data-view="clarify" title="需求还不够开工的任务，先在这里澄清">
@@ -2425,33 +2481,12 @@ body.solo #collapseBtn{display:none}
         </span>
         <span class="cnt" id="cntDraft">0</span>
       </div>
-      <div class="nav-link" id="navDecisions" role="button" tabindex="0" title="跨任务聚合的待决定事项">
+      <div class="nav-link" data-filter="all">
         <span class="name">
-          <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M12 3l9 16H3z"/><path d="M12 9v4"/><path d="M12 16h.01"/></svg>
-          <span class="ico-text">待决定</span>
+          <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
+          <span class="ico-text">全部任务</span>
         </span>
-        <span class="cnt" id="cntDecisions">—</span>
-      </div>
-      <div class="nav-link" data-filter="todo">
-        <span class="name">
-          <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
-          <span class="ico-text">未开始</span>
-        </span>
-        <span class="cnt" id="cntTodo">0</span>
-      </div>
-      <div class="nav-link" data-filter="doing">
-        <span class="name">
-          <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M2 12h4l3-7 5 14 3-7h5"/></svg>
-          <span class="ico-text">进行中</span>
-        </span>
-        <span class="cnt" id="cntDoing">0</span>
-      </div>
-      <div class="nav-link" data-filter="done">
-        <span class="name">
-          <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5"/></svg>
-          <span class="ico-text">已完成</span>
-        </span>
-        <span class="cnt" id="cntDone">0</span>
+        <span class="cnt" id="cntAll">0</span>
       </div>
       <button type="button" class="nav-link" id="cntArch" aria-label="已归档任务" aria-pressed="false" title="已归档任务">
         <span class="name">
@@ -2460,6 +2495,37 @@ body.solo #collapseBtn{display:none}
         </span>
         <span class="cnt" id="cntArchNum">0</span>
       </button>
+      <details class="side-more" id="navStatusMore">
+        <summary class="nav-link side-more-sum" title="按状态过滤看板任务">
+          <span class="name">
+            <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M4 6h16M7 12h10M10 18h4"/></svg>
+            <span class="ico-text">按状态筛选</span>
+          </span>
+        </summary>
+        <div class="side-more-body">
+          <div class="nav-link" data-filter="todo">
+            <span class="name">
+              <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>
+              <span class="ico-text">未开始</span>
+            </span>
+            <span class="cnt" id="cntTodo">0</span>
+          </div>
+          <div class="nav-link" data-filter="doing">
+            <span class="name">
+              <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M2 12h4l3-7 5 14 3-7h5"/></svg>
+              <span class="ico-text">进行中</span>
+            </span>
+            <span class="cnt" id="cntDoing">0</span>
+          </div>
+          <div class="nav-link" data-filter="done">
+            <span class="name">
+              <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M20 6L9 17l-5-5"/></svg>
+              <span class="ico-text">已完成</span>
+            </span>
+            <span class="cnt" id="cntDone">0</span>
+          </div>
+        </div>
+      </details>
     </div>
 
     <!-- 项目区的标题右侧常驻一个「+」：新建入口不能只藏在设置弹窗里。
@@ -2562,6 +2628,9 @@ body.solo #collapseBtn{display:none}
         <div class="cap-msg" id="msg"></div>
       </div>
       <div class="side">
+        <select id="dockProject" class="dock-proj" aria-label="归属项目" title="选择归属项目；选定有源目录的项目可直接直通开发">
+          <option value="">自动归类</option>
+        </select>
         <button class="icon-btn" id="attachBtn" title="添加附件">
           <svg fill="none" stroke="currentColor" viewBox="0 0 24 24"><path d="M21 12.5l-8.5 8.5a5.5 5.5 0 0 1-7.8-7.8l8.5-8.5a3.7 3.7 0 0 1 5.2 5.2l-8.5 8.5a1.8 1.8 0 0 1-2.6-2.6l7.8-7.8"/></svg>
         </button>
@@ -2647,9 +2716,17 @@ body.solo #collapseBtn{display:none}
       <section id="cfg-roles" role="tabpanel" aria-labelledby="cfg-tab-roles" hidden>
         <div class="field">
           <h3>角色默认模型</h3>
-          <p class="hint">优先级：本次启动手选 &gt; 项目默认 &gt; 这里 &gt; CLI 默认。留空即不指定。</p>
+          <p class="hint">常用场景可选择两组模型，点击「应用到两个角色」后再保存；需要按角色微调时修改明细。留空即用默认。</p>
           <div id="roleDefaults">
-            <h3>核心角色</h3>
+            <div class="cfg-card role-quick" id="cfg-role-quick"></div>
+            <div class="role-core-head">
+              <h3>按角色微调</h3>
+              <label class="chk role-extra-toggle">
+                <input type="checkbox" id="cfgRoleShowExtra">
+                <span class="box" aria-hidden="true"></span>
+                <span class="chk-text">显示推理档位与技能</span>
+              </label>
+            </div>
             <div id="cfg-role-core"></div>
             <details class="cfg-role-more">
               <summary></summary>
@@ -2823,9 +2900,16 @@ body.solo #collapseBtn{display:none}
       </div>
       <div class="field">
         <label for="p-test-targets">按仓库配置可复用测试命令（选填）</label>
-        <button type="button" class="mini-btn" id="p-discover-tests">识别仓库并建议测试命令</button><div class="hint" id="p-discover-result"></div>
-        <textarea id="p-test-targets" rows="3" placeholder="/绝对路径/仓库 | npm test" spellcheck="false"></textarea>
-        <div class="hint">首次保存项目后可自动识别仓库。核对测试命令并保存一次即可；验收版本由系统锁定，命令不需要填写提交哈希。缺少命令不会冒充测试通过。</div>
+        <div class="row-inline">
+          <button type="button" class="mini-btn" id="p-discover-tests">识别仓库并建议测试命令</button>
+        </div>
+        <div class="hint" id="p-discover-result"></div>
+        <div id="p-test-rows" class="test-target-rows"></div>
+        <details class="flow-adv" id="p-test-raw-fold">
+          <summary>高级：批量文本编辑（路径 | 命令）</summary>
+          <textarea id="p-test-targets" rows="3" placeholder="/绝对路径/仓库 | npm test" spellcheck="false"></textarea>
+        </details>
+        <div class="hint">点「识别仓库并建议测试命令」自动填充，核对后保存即可；验收版本由系统锁定，无需填写提交哈希。</div>
       </div>
 
       <div class="field">
@@ -3592,12 +3676,16 @@ function renderSidebar(){
 
   // 状态高亮。以前 `&& !navProject` 让「选了项目就谁都不高亮」——
   // 项目行自己有一份高亮，状态行不该因为项目被选中就集体熄灭。
-  document.querySelectorAll('#navMenu .nav-link').forEach(el => {
+  document.querySelectorAll('#navMenu .nav-link[data-view], #navMenu .nav-link[data-filter]').forEach(el => {
     const isView = !!el.dataset.view;
     el.classList.toggle('active',
       isView ? navView === el.dataset.view
              : navView === 'board' && el.dataset.filter === navFilter);
   });
+  const statusMore = $('#navStatusMore');
+  if (statusMore && navView === 'board' && ['todo', 'doing', 'done'].includes(navFilter)) {
+    statusMore.open = true;
+  }
   const archive = $('#cntArch');
   archive.classList.toggle('active', navView === 'archived');
   archive.setAttribute('aria-pressed', String(navView === 'archived'));
@@ -3636,6 +3724,7 @@ function renderSidebar(){
     el.addEventListener('click', () => {
       const name = el.dataset.proj;
       navProject = navProject === name ? '' : name;
+      if (typeof dockProjectOverride !== 'undefined') dockProjectOverride = null;
       navView = 'board';
       navFilter = navProject ? 'all' : navFilter;
       syncFilterUI();
@@ -3645,6 +3734,7 @@ function renderSidebar(){
   });
 
   bindProjectDrag();
+  if (typeof syncDockProject === 'function') syncDockProject();
 }
 
 /* ---------------- 侧栏项目拖拽排序 ----------------
@@ -3994,7 +4084,7 @@ function bindNavViews(){
     el.addEventListener('click', () => {
       navView = el.dataset.view;
       if (navView === 'home') navFilter = 'all';
-      navProject = '';                  // 视图切换退出项目筛选，否则会看到空列表
+      navProject = ''; dockProjectOverride = null; // 视图切换退出项目筛选，否则会看到空列表
       syncFilterUI();
       render();
       renderSidebar();
@@ -4002,7 +4092,7 @@ function bindNavViews(){
   });
   $('#cntArch')?.addEventListener('click', () => {
     navView = navView === 'archived' ? 'board' : 'archived';
-    navProject = '';
+    navProject = ''; dockProjectOverride = null;
     syncFilterUI();
     render();
     renderSidebar();
@@ -4641,7 +4731,7 @@ document.querySelectorAll('#navMenu .nav-link[data-filter]').forEach(el => {
     const next = el.dataset.filter;
     navFilter = (next !== 'all' && navFilter === next) ? 'all' : next;
     navView = 'board';
-    if (navFilter === 'all') navProject = '';
+    if (navFilter === 'all') { navProject = ''; dockProjectOverride = null; }
     syncFilterUI();
     render();
     renderSidebar();
@@ -5677,6 +5767,22 @@ function say(t, cls){
   }, SAY_TTL);
 }
 
+let dockProjectOverride = null;
+
+function syncDockProject(){
+  const sel = $('#dockProject');
+  if (!sel) return;
+  const projects = (store.projects || []).filter(p => !p.archived_at && !isInbox(p.name));
+  if (dockProjectOverride && !projects.some(p => p.name === dockProjectOverride)) dockProjectOverride = '';
+  const target = dockProjectOverride !== null ? dockProjectOverride : (navProject && !isInbox(navProject) ? navProject : '');
+  const opts = ['<option value="">自动归类</option>'].concat(
+    projects.map(p => '<option value="' + esc(p.name) + '"' + (p.name === target ? ' selected' : '') + '>' + esc(p.name) + '</option>')
+  ).join('');
+  if (sel.innerHTML !== opts) sel.innerHTML = opts;
+  sel.value = projects.some(p => p.name === target) ? target : '';
+  refreshGo();
+}
+
 function refreshGo(){
   const empty = !$('#text').value.trim() && !images.length && !files.length;
   $('#go').disabled = empty || captureSubmitting;
@@ -5685,7 +5791,8 @@ function refreshGo(){
 }
 
 function captureProject(){
-  return (store.projects || []).find(p => p.name === navProject && !p.archived_at);
+  const name = dockProjectOverride !== null ? dockProjectOverride : navProject;
+  return (store.projects || []).find(p => p.name === name && !p.archived_at);
 }
 
 function humanSize(n){
@@ -5859,6 +5966,10 @@ $('#text').addEventListener('paste', async e => {
 });
 $('#go').addEventListener('click', () => submit());
 $('#fastGo').addEventListener('click', () => submit(true));
+$('#dockProject')?.addEventListener('change', e => {
+  dockProjectOverride = e.target.value || '';
+  refreshGo();
+});
 
 /* ---------------- 设置面板 ---------------- */
 
@@ -5914,6 +6025,18 @@ const ROLE_DEFAULT_LABELS = {
 const CFG_CORE_ROLES = ['plan', 'dev', 'design_review', 'impl_review'];
 let roleDefaultCombos = [];
 
+const ROLE_QUICK_GROUPS = [
+  { key: 'build', label: '规划与开发主力', roles: ['plan', 'dev'], hint: '同步设置「规划」与「开发」' },
+  { key: 'review', label: '独立审阅把关', roles: ['design_review', 'impl_review'], hint: '同步设置「方案审阅」与「实现审阅」' }
+];
+
+function syncRoleExtraVisibility(){
+  const host = $('#roleDefaults');
+  const toggle = $('#cfgRoleShowExtra');
+  if (!host || !toggle) return;
+  host.classList.toggle('role-compact', !toggle.checked);
+}
+
 function renderRoleDefaults(settings){
   const host = $('#roleDefaults');
   const rd = settings.role_defaults || {};
@@ -5929,7 +6052,21 @@ function renderRoleDefaults(settings){
   advancedDetails.querySelector('summary').textContent = `进阶与兜底角色（${advanced.length} 个，已自定义 ${customized} 个）`;
   if (customized) advancedDetails.open = true;
 
-  const head = '<div class="role-default-line role-default-head" aria-hidden="true"><span>角色</span><span>Agent</span><span>模型</span><span>推理档位</span><span>技能</span></div>';
+  const hasCoreExtra = CFG_CORE_ROLES.some(role => {
+    const v = rd[role] || {};
+    return !!(v.effort || v.skill);
+  });
+  const extraToggle = $('#cfgRoleShowExtra');
+  if (extraToggle) {
+    extraToggle.checked = hasCoreExtra;
+    if (!extraToggle.dataset.wired) {
+      extraToggle.dataset.wired = '1';
+      extraToggle.addEventListener('change', syncRoleExtraVisibility);
+    }
+    syncRoleExtraVisibility();
+  }
+
+  const head = '<div class="role-default-line role-default-head" aria-hidden="true"><span>角色</span><span>Agent</span><span>模型</span><span class="role-extra-col">推理档位</span><span class="role-extra-col">技能</span></div>';
   const rowMarkup = role => {
     const label = ROLE_DEFAULT_LABELS[role];
     const v = rd[role] || {};
@@ -5944,16 +6081,29 @@ function renderRoleDefaults(settings){
       <div><span class="cfg-label" aria-hidden="true">Agent</span>
         <select class="sel-native" data-sel="inline" aria-label="${esc(label)} Agent">${agentOpts}</select></div>
       <div><label class="cfg-label" for="c-rd-${role}">模型</label>${comboMarkup('c-rd-' + role, '留空 = 不指定')}</div>
-      <div><span class="cfg-label" aria-hidden="true">推理档位</span>
+      <div class="role-extra-col"><span class="cfg-label" aria-hidden="true">推理档位</span>
         <select class="sel-native" data-sel="inline" data-role-effort aria-label="${esc(label)} 推理档位">${effortOpts}</select></div>
-      <div><span class="cfg-label" aria-hidden="true">技能</span>
+      <div class="role-extra-col"><span class="cfg-label" aria-hidden="true">技能</span>
         <input data-role-skill aria-label="${esc(label)} 技能" placeholder="留空 = 内置默认" value="${esc(v.skill || '')}"></div>
     </div>`;
   };
+  const quickHost = $('#cfg-role-quick');
+  if (quickHost) {
+    quickHost.innerHTML = '<h3>常用快捷配置</h3>' + ROLE_QUICK_GROUPS.map(g => {
+      const agentOpts = '<option value="">默认</option><option value="opencode">OpenCode</option><option value="codex">Codex</option>';
+      return `<div class="role-quick-row" data-quick-group="${g.key}">
+        <div class="role-quick-label"><b>${esc(g.label)}</b><small data-quick-status="${g.key}">${esc(g.hint)}</small></div>
+        <select class="sel-native" data-sel="inline" data-quick-agent="${g.key}" aria-label="${esc(g.label)} Agent">${agentOpts}</select>
+        ${comboMarkup('c-rq-' + g.key, '留空 = 不指定')}
+        <button type="button" class="btn" data-quick-apply="${g.key}">应用到两个角色</button>
+      </div>`;
+    }).join('');
+  }
   $('#cfg-role-core').innerHTML = head + CFG_CORE_ROLES.map(rowMarkup).join('');
   $('#cfg-role-advanced').innerHTML = head + advanced.map(rowMarkup).join('');
   buildSels(host);
   selSync();
+  let syncRoleQuickDisplay = () => {};
   roleDefaultCombos = roles.map(role => {
     const row = host.querySelector('.role-default-row[data-role="' + role + '"]');
     const agentSel = row.querySelector('select');
@@ -5976,6 +6126,7 @@ function renderRoleDefaults(settings){
         beforeMax = null;
       }
       selSync();
+      syncRoleQuickDisplay();
     }
     row.querySelector('#c-rd-' + role).addEventListener('change', modelChanged);
     combo.refresh();
@@ -5991,6 +6142,66 @@ function renderRoleDefaults(settings){
       skillInput: row.querySelector('[data-role-skill]')
     };
   });
+
+  if (quickHost) {
+    const byRole = new Map(roleDefaultCombos.map(item => [item.role, item]));
+    let applyingGroup = false;
+    const syncQuickDisplay = () => {
+      if (applyingGroup) return;
+      for (const g of ROLE_QUICK_GROUPS) {
+        const items = g.roles.map(r => byRole.get(r)).filter(Boolean);
+        const agents = new Set(items.map(x => x.agentSel.value || ''));
+        const models = new Set(items.map(x => x.combo.value() || ''));
+        const status = quickHost.querySelector('[data-quick-status="' + g.key + '"]');
+        const qAgent = quickHost.querySelector('[data-quick-agent="' + g.key + '"]');
+        const qCombo = g._combo;
+        if (agents.size === 1 && models.size === 1) {
+          if (qAgent) qAgent.value = [...agents][0];
+          qCombo?.setValue([...models][0]);
+          qCombo?.refresh();
+          if (status) status.textContent = g.hint;
+        } else {
+          qAgent.value = '';
+          qCombo?.setValue('');
+          qCombo?.refresh();
+          if (status) status.textContent = '各角色独立配置；点击应用才会同步覆盖 Agent 和模型';
+        }
+      }
+      selSync();
+    };
+    for (const g of ROLE_QUICK_GROUPS) {
+      const qAgent = quickHost.querySelector('[data-quick-agent="' + g.key + '"]');
+      const applyGroup = () => {
+        const ag = qAgent.value || '';
+        const md = g._combo.value() || '';
+        applyingGroup = true;
+        for (const r of g.roles) {
+          const item = byRole.get(r);
+          if (!item) continue;
+          item.agentSel.value = ag;
+          item.combo.setValue(md);
+          item.combo.refresh();
+          item.agentSel.closest('.role-default-row')?.querySelector('#c-rd-' + r)?.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+        applyingGroup = false;
+        selSync();
+        syncQuickDisplay();
+      };
+      g._combo = comboFrom('c-rq-' + g.key, () => qAgent.value || 'opencode', undefined, () => {});
+      quickHost.querySelector('#c-rq-' + g.key)?.setAttribute('aria-label', g.label + ' 模型');
+      quickHost.querySelector('[data-quick-apply="' + g.key + '"]')?.addEventListener('click', applyGroup);
+      qAgent.addEventListener('change', () => {
+        g._combo.setValue('');
+        g._combo.refresh();
+      });
+    }
+    syncRoleQuickDisplay = syncQuickDisplay;
+    for (const item of roleDefaultCombos) {
+      item.agentSel.addEventListener('change', syncQuickDisplay);
+      item.agentSel.closest('.role-default-row')?.querySelector('#c-rd-' + item.role)?.addEventListener('change', syncQuickDisplay);
+    }
+    syncQuickDisplay();
+  }
 }
 
 function collectRoleDefaults(){
@@ -6672,6 +6883,15 @@ function drSyncLiveClock(){
     const clock = formatLiveClock(node.dataset.started, node.dataset.last);
     if (node.textContent !== clock.text) node.textContent = clock.text;
     node.classList.toggle('is-warn', clock.stale);
+    const section = node.closest('.flow-detail');
+    const pill = section?.querySelector('[data-live-human]');
+    if (pill) {
+      pill.classList.toggle('is-warn', clock.stale);
+      pill.classList.toggle('is-ok', !clock.stale);
+      pill.textContent = clock.stale ? '等待状态核实' : '当前无需人工操作';
+    }
+    const note = section?.querySelector('[data-live-stale]');
+    if (note) note.hidden = !clock.stale;
     return true;
   };
   if (update() && !drLiveClockTimer) drLiveClockTimer = setInterval(update, 5000);
@@ -7633,7 +7853,7 @@ function drStageBar(t){
   const cur = taskStage(t);
   return '<div class="dr-stages" aria-label="任务阶段">'
     + steps.map((s, i) => '<span class="dr-stage' + (i + 1 === cur ? ' on' : '')
-      + (i + 1 < cur ? ' done' : '') + '"' + (i + 1 === cur ? ' aria-current="step"' : '')
+      + (i + 1 < cur && cur === 5 ? ' done' : '') + '"' + (i + 1 === cur ? ' aria-current="step"' : '')
       + '><span class="dr-stage-num">' + (i + 1) + '. </span>' + esc(s) + '</span>').join('')
     + '</div>';
 }
@@ -7752,7 +7972,7 @@ function formatLiveClock(startedAt, lastEventAt){
     const m = Math.floor((sec % 3600) / 60);
     const s = sec % 60;
     const pad = n => String(n).padStart(2, '0');
-    parts.push('已运行 ' + (h ? h + ':' : '') + pad(m) + ':' + pad(s));
+    parts.push('距开始 ' + (h ? h + ':' : '') + pad(m) + ':' + pad(s));
   }
   let stale = false;
   const lastMs = Date.parse(lastEventAt || '');
@@ -7760,9 +7980,35 @@ function formatLiveClock(startedAt, lastEventAt){
     const idle = Math.max(0, Math.floor((now - lastMs) / 1000));
     parts.push(idle < 60 ? idle + ' 秒前有动态' : Math.floor(idle / 60) + ' 分钟前有动态');
     stale = idle >= 120;
-    if (stale) parts.push('较久无响应');
+    if (stale) parts.push('较久无新动态');
   }
   return { text: parts.join(' · '), stale };
+}
+
+function drFlowChecklist(live){
+  if (!live || !live.stage || live.stage === 'classifying') return '';
+  const order = ['verifying', 'planning', 'plan_reviewing', 'developing', 'testing', 'reviewing'];
+  const labels = {
+    verifying: '查证仓库',
+    planning: '梳理方案',
+    plan_reviewing: '方案审阅',
+    developing: '开发实现',
+    testing: '项目测试',
+    reviewing: '代码审阅'
+  };
+  const curIdx = order.indexOf(live.stage);
+  if (curIdx < 0) return '';
+  // 规划阶段只展示到方案审阅；开发及之后展示开发→测试→代码审阅，避免把无关步骤拉得过长。
+  const slice = curIdx <= 2 ? order.slice(0, 3) : order.slice(3);
+  const fileNote = live.files?.length ? '（已改 ' + live.files.length + ' 个文件）' : '';
+  return '<ol class="flow-steps" aria-label="当前接力步骤">' + slice.map(key => {
+    const idx = order.indexOf(key);
+    const cls = idx === curIdx ? 'flow-step is-active' : 'flow-step';
+    const mark = idx === curIdx ? '●' : '○';
+    const extra = key === 'developing' && idx === curIdx && fileNote ? fileNote : '';
+    return '<li class="' + cls + '"><span class="flow-step-mark" aria-hidden="true">'
+      + mark + '</span><span>' + esc(labels[key] + (idx === curIdx ? ' · 执行中' : ' · 待核对') + extra) + '</span></li>';
+  }).join('') + '</ol>';
 }
 
 function drFlowProgress(t, opts = {}){
@@ -7775,17 +8021,26 @@ function drFlowProgress(t, opts = {}){
     : '';
   const session = opts.session || null;
   const extra = opts.extraActions || '';
-  const actions = (live.stage === 'blocked' ? '' : '<button type="button" class="mini-btn" data-flow-action="stop">停止</button>')
+  const blocked = live.stage === 'blocked';
+  const actions = (blocked ? '' : '<button type="button" class="mini-btn" data-flow-action="stop">停止</button>')
     + (session ? drViewButton('查看会话', 'agents', '', session.id) : '')
     + extra;
   const showActivity = Boolean(live.activity && live.activity !== live.text);
   const startedAt = live.started_at || live.updated_at || '';
   const lastAt = live.last_event_at || live.updated_at || '';
-  const clock = live.stage !== 'blocked' && (startedAt || lastAt) ? formatLiveClock(startedAt, lastAt) : null;
-  return '<section class="dr-next flow-detail" aria-label="执行进度"><h3>' + esc(FLOW_STAGE[live.stage] || live.stage)
-    + '</h3><p role="status" class="flow-activity' + (live.activity_tone === 'warn' && !showActivity ? ' is-warn' : '') + '">' + esc(live.text) + '</p>'
+  const clock = !blocked && (startedAt || lastAt) ? formatLiveClock(startedAt, lastAt) : null;
+  const humanPill = blocked
+    ? '<span class="dr-outcome-state is-warn">需要你介入处理</span>'
+    : clock?.stale ? '<span data-live-human class="dr-outcome-state is-warn">等待状态核实</span>' : '<span data-live-human class="dr-outcome-state is-ok">当前无需人工操作</span>';
+  const checklist = drFlowChecklist(live);
+  const staleNote = clock ? '<p data-live-stale class="hint"'+(clock.stale?'':' hidden')+'>近期未收到新动态，暂不能判断进程是否正常；可查看会话核对，或等待下一次反馈。</p>' : '';
+  return '<section class="dr-next flow-detail" aria-label="执行进度">'
+    + '<div class="dr-delivery-head"><h3>' + esc(FLOW_STAGE[live.stage] || live.stage) + '</h3>' + humanPill + '</div>'
+    + checklist
+    + '<p role="status" class="flow-activity' + (live.activity_tone === 'warn' && !showActivity ? ' is-warn' : '') + '">' + esc(live.text) + '</p>'
     + (showActivity ? '<p class="flow-activity is-sub' + (live.activity_tone === 'warn' ? ' is-warn' : '') + '">' + esc(live.activity) + '</p>' : '')
     + (clock?.text ? '<p class="dr-next-label flow-clock' + (clock.stale ? ' is-warn' : '') + '" data-live-clock data-started="' + esc(startedAt) + '" data-last="' + esc(lastAt) + '">' + esc(clock.text) + '</p>' : '')
+    + staleNote
     + (recent ? '<details data-live-panel="recent"><summary>最近动态（' + recentList.length + '）</summary><ul class="ver-list">' + recent + '</ul></details>' : '')
     + (files ? '<details data-live-panel="files"><summary>已改 ' + live.files.length + ' 个文件</summary><ul class="ver-list">' + files + '</ul></details>' : '')
     + (actions ? '<div class="flow-actions">' + actions + '</div>' : '')
@@ -7845,9 +8100,9 @@ function drDeliverySummary(t, sheet){
   }[verification.state] || '查证 ' + verification.state) : '';
   const verifyStale = !!verification && t.verification_current === false;
 
-  const verifyValue = sheet.recovered ? (sheet.recovered.testsOk ? '全部仓库隔离测试通过' : '仓库测试待通过') : test ? (hasExit ? (testOk ? '项目测试通过' : '测试未通过') : '测试结果待核对')
+  const verifyValue = sheet.version_stale ? '版本变化，验证待更新' : sheet.recovered ? (sheet.recovered.testsOk ? '全部仓库隔离测试通过' : '仓库测试待通过') : test ? (hasExit ? (testOk ? (test.test_origin === 'cabinet' ? '项目测试通过' : '测试通过（登记记录）') : '测试未通过') : '测试结果待核对')
     : verification ? verifyLabel : '未记录验证';
-  const verifyTone = sheet.recovered ? (sheet.recovered.testsOk ? 'ok' : 'warn') : test ? (hasExit ? (testOk ? 'ok' : 'bad') : 'warn')
+  const verifyTone = sheet.version_stale ? 'warn' : sheet.recovered ? (sheet.recovered.testsOk ? 'ok' : 'warn') : test ? (hasExit ? (testOk ? (test.test_origin === 'cabinet' ? 'ok' : 'warn') : 'bad') : 'warn')
     : verification ? (verifyStale ? 'warn' : verification.state === 'done' ? 'ok'
       : verification.state === 'failed' ? 'bad'
         : ['pending', 'running', 'partial'].includes(verification.state) ? 'warn' : '') : '';
@@ -7860,7 +8115,8 @@ function drDeliverySummary(t, sheet){
 
   let reviewValue = review ? '' : (sheet.heterogeneous_warning ? '已跳过自动审阅' : '尚无审阅结论');
   let reviewTone = review ? '' : (sheet.heterogeneous_warning ? 'warn' : '');
-  if (review) {
+  if (sheet.version_stale) { reviewValue = '版本变化，审阅待更新'; reviewTone = 'warn'; }
+  else if (review) {
     if (review.parse_failed) { reviewValue = '审阅回执待核对'; reviewTone = 'bad'; }
     else if (review.verdict === 'pass') { reviewValue = '审阅通过'; reviewTone = 'ok'; }
     else if (mustFix.length) { reviewValue = mustFix.length + ' 项必改'; reviewTone = 'bad'; }
@@ -8002,13 +8258,13 @@ function drAcceptanceBlock(sheet, {signed=false, interactive=false}={}){
   const batch = interactive && missing && confirmed ? '<button type="button" class="mini-btn" data-acceptance-reject-unchecked="1">将未勾选项（'+missing+'）带入退回说明</button>' : '';
   const heading = signed ? '验收记录' : '验收标准核对';
   return '<div class="dr-ac-block"><div class="dr-ac-head"><h5>'+heading+' · 已核对 '+confirmed+'/'+items.length
-    + '</h5>'+batch+'</div><div class="dr-ac-summary">'+esc(drAcceptanceSummary(items))+'</div>'
+    + '</h5><div class="dr-cta">'+batch+'</div></div><div class="dr-ac-summary">'+esc(drAcceptanceSummary(items))+'</div>'
     + (interactive?'<div class="dr-ac-hint">勾选表示人工确认。可绑定证据或说明豁免原因。</div>':'')
     + '<ul class="dr-ac-list">'+rows+'</ul></div>';
 }
 
 function drGitClosureHint(sheet){
-  if (sheet?.recovered) return '<div class="hint">补录的提交范围已经核对，原仓库的其他未提交改动不属于本交付。提交、推送及发布需另行确认。</div>';
+  if (sheet?.recovered) return '<div class="hint">交付范围以已核对的提交或隔离快照为准。快照不是原仓库的真实提交；提交、推送及发布需另行确认。</div>';
   const gs = sheet?.git_status;
   if (!gs) return '';
   if (gs.failed) {
@@ -8027,10 +8283,49 @@ function drGitClosureHint(sheet){
   return '<div class="hint">Git 收口检查：' + summary + '</div>';
 }
 
+function drSignoffDisabledReason(sheet){
+  if (sheet.version_stale) return '交付版本已变化，请先重新核对代码后再签收。';
+  const items = sheet.acceptance || [];
+  if (!items.length) return '未提取到验收标准，暂不能直接签收。';
+  const missing = items.filter(i => !['manual', 'verified', 'waived'].includes(i.status)).length;
+  if (missing) return '还有 ' + missing + ' 项验收标准未确认，逐项确认已核实的结果，或绑定证据、说明豁免原因后再签收。';
+  return '';
+}
+
+function drDeliveryRealityBar(sheet, files, additions, deletions){
+  const pills = [];
+  pills.push(files.length
+    ? { text: '改动：' + files.length + ' 个文件 (+' + additions + '/−' + deletions + ')', tone: '' }
+    : { text: '改动：未记录文件变更', tone: 'warn' });
+  const testOk = sheet.recovered ? !!sheet.recovered.testsOk : sheet.test?.exitCode === 0;
+  const testFail = sheet.state === 'test_failed' || (sheet.recovered?.tests || []).some(t => !t.ok && (t.exit_code ?? t.exitCode) != null) || (sheet.test && sheet.test.exitCode !== undefined && sheet.test.exitCode !== null && sheet.test.exitCode !== 0);
+  pills.push(sheet.version_stale ? { text: '验证：版本变化，待更新', tone: 'warn' } : testOk
+    ? { text: sheet.recovered ? '验证：多仓隔离测试通过' : sheet.test?.test_origin === 'cabinet' ? '验证：本地测试通过' : '验证：已登记通过（待证据核对）', tone: sheet.recovered || sheet.test?.test_origin === 'cabinet' ? 'ok' : 'warn' }
+    : testFail ? { text: '验证：测试未通过', tone: 'bad' }
+    : { text: '验证：尚未核实', tone: 'warn' });
+  if (sheet.recovered) {
+    const repos = sheet.recovered.repos || [];
+    const snapshots = repos.filter(r => r.snapshot_artifact).length;
+    if (sheet.recovered.error || sheet.version_stale) pills.push({ text: 'Git：交付范围待重新核对', tone: 'warn' });
+    else if (snapshots) pills.push({ text: 'Git：' + snapshots + ' 仓为隔离快照（原仓未提交）' + (repos.length > snapshots ? '，' + (repos.length - snapshots) + ' 仓已提交' : ''), tone: 'warn' });
+    else pills.push({ text: 'Git：已核对实际提交（' + repos.length + ' 仓）', tone: 'ok' });
+  } else if (sheet.git_status?.failed) {
+    pills.push({ text: 'Git：状态待核对', tone: 'warn' });
+  } else if (sheet.git_status) {
+    pills.push(sheet.git_status.dirtyCount
+      ? { text: 'Git：本地未 commit（' + sheet.git_status.dirtyCount + ' 项）', tone: 'warn' }
+      : { text: 'Git：工作区无未提交改动', tone: 'ok' });
+  }
+  return '<div class="dr-reality-bar" aria-label="交付现实状态">' + pills.map(p =>
+    '<span class="dr-outcome-state' + (p.tone ? ' is-' + p.tone : '') + '">' + esc(p.text) + '</span>'
+  ).join('') + '</div>';
+}
+
 function drDeliveryNext(sheet, { t, signed, active, testFailed, reviewItems, findingsHtml, canResolveFindings, readyNote }){
   const reworkVersion = ' data-sheet-id="' + esc(sheet.id) + '" data-flow-diff="' + esc(sheet.diff_id || '') + '"';
-  const disabled = sheet.version_stale || !(sheet.acceptance || []).length ||
-    sheet.acceptance.some(i=>!['manual','verified','waived'].includes(i.status)) ? ' disabled' : '';
+  const signoffReason = drSignoffDisabledReason(sheet);
+  const disabled = signoffReason ? ' disabled' : '';
+  const signoffHint = signoffReason ? '<p class="hint dr-signoff-hint" data-signoff-hint>' + esc(signoffReason) + '</p>' : '';
   if (signed) {
     return '<section class="dr-next dr-priority is-done" aria-label="下一步"><div class="dr-priority-label">下一步</div>'
       + '<h4>已完成验收</h4><p>交付与验收标准已确认。提交与发布进度请另行核对。</p>' + drGitClosureHint(sheet) + '</section>';
@@ -8045,7 +8340,7 @@ function drDeliveryNext(sheet, { t, signed, active, testFailed, reviewItems, fin
       + '<div class="dr-cta"><button type="button" class="mini-btn primary" data-flow-action="sign-off"'
       + disabled + ' data-flow-ack="' + esc(sheet.id) + '">确认验收完成</button>'
       + (sheet.dev_session_id ? '<button type="button" class="mini-btn" data-flow-action="fix-ready"' + reworkVersion + '>退回开发修复</button>' : '')
-      + '</div></section>';
+      + '</div>' + signoffHint + '</section>';
   }
   if (testFailed && active) {
     const cmd = sheet.test?.command || sheet.test_command || '';
@@ -8106,7 +8401,7 @@ function drDeliveryNext(sheet, { t, signed, active, testFailed, reviewItems, fin
         + '将选中项退回开发修复</button>' : '<button type="button" class="mini-btn" data-flow-action="fix-review"' + reworkVersion + '>按说明退回开发</button>')
       + '<button type="button" class="mini-btn' + (fixable && blockers ? '' : ' primary') + '" data-flow-action="sign-off"'
       + disabled + ' data-flow-ack="' + esc(sheet.id) + '">知悉审阅意见并确认验收</button>'
-      + '</div></section>';
+      + '</div>' + signoffHint + '</section>';
   }
   if (active && (sheet.recovered || sheet.recovery_required || (sheet.state === 'blocked' && !sheet.diff_id))) {
     if (sheet.state !== 'ready' || sheet.version_stale) {
@@ -8117,14 +8412,17 @@ function drDeliveryNext(sheet, { t, signed, active, testFailed, reviewItems, fin
         + '<div class="dr-priority-label">恢复交付 · 多仓库</div><h4>补录已有 Git 提交 → 核对 → 继续验收</h4>'
         + (sheet.recovery_committed_only?'<p><strong>已识别本次及此前的 '+repos.length+' 个仓库。</strong> 部分改动的归属需你确认。未提交的混合改动保留，不纳入本次验收。</p>':'<p>'+esc(sheet.recovered?.error || sheet.message || '从已完成的开发回合补录明确提交范围，不会修改原仓库。')+'</p>')
         + ((sheet.recovery_issues||[]).length?'<details><summary>查看技术原因</summary><ul class="ver-list">'+sheet.recovery_issues.map(issue=>'<li>'+esc(issue)+'</li>').join('')+'</ul></details>':'')
-        + (repos.length ? '<ul class="ver-list">' + repos.map(r=>{
+        + (repos.length ? '<div class="dr-recovery-list">' + repos.map(r=>{
           const test=tests.find(t=>t.workspace===r.workspace);
-          return '<li><strong>'+esc(drRecoveryRepoName(r))+'</strong> · '+esc(test?.ok?'隔离测试通过':test?.reason?'测试待核对':'待隔离测试')
-            +(r.unrelated_dirty?.length?' · '+r.unrelated_dirty.length+' 个其他本地改动（不纳入本次交付）':'')
-            +(test?.test_id?' · <a target="_blank" href="/api/artifacts/'+esc(test.test_id)+'">测试日志</a>':'')+'</li>';
-        }).join('')+'</ul>' : '')
-        + '<details'+(repos.length?'':' open')+'><summary>高级：调整候选仓库与提交范围</summary><label for="drRecoveryRepos">每行：Git 根目录绝对路径 | 起始提交 | 结束提交</label>'
-        + '<textarea class="dec-note" id="drRecoveryRepos" rows="4" placeholder="/work/project/backend | 1234567 | 7654321">'+esc(value)+'</textarea></details>'
+          return '<div class="dr-recovery-item">'
+            + '<strong>'+esc(drRecoveryRepoName(r))+'</strong> · '
+            + esc(test?.ok?'隔离测试通过':test?.reason?'测试待核对':'待隔离测试')
+            +(r.unrelated_dirty?.length?' · '+r.unrelated_dirty.length+' 个其他本地改动（不纳入）':'')
+            +(test?.test_id?' · <a target="_blank" href="/api/artifacts/'+esc(test.test_id)+'">测试日志</a>':'')
+            + '</div>';
+        }).join('')+'</div>' : '')
+        + '<details'+(repos.length?'':' open')+'><summary>高级：'+(sheet.recovery_committed_only?'查看已识别范围':'调整候选仓库与提交范围')+'</summary><label for="drRecoveryRepos">每行：Git 根目录绝对路径 | 起始提交 | 结束提交</label>'
+        + '<textarea class="dec-note" id="drRecoveryRepos" rows="4" '+(sheet.recovery_committed_only?'readonly ':'')+'placeholder="/work/project/backend | 1234567 | 7654321">'+esc(value)+'</textarea></details>'
         + '<div class="dr-cta"><button type="button" class="mini-btn" data-flow-action="preview-recovery" data-sheet-id="'+esc(sheet.id)+'" data-committed-only="'+String(!!sheet.recovery_committed_only)+'">'+(sheet.recovery_committed_only?'查看系统识别的提交范围':'核对提交范围')+'</button>'
         + (sheet.recovered && repos.length && !sheet.recovered?.error ? '<button type="button" class="mini-btn primary" data-flow-action="run-recovery" data-sheet-id="'+esc(sheet.id)+'" data-flow-diff="'+esc(sheet.diff_id)+'">逐仓库隔离测试并审阅</button>' : '')
         + (sheet.dev_session_id ? drViewButton('查看开发会话','agents','',sheet.dev_session_id) : '')
@@ -8176,12 +8474,12 @@ function drDeliveryNext(sheet, { t, signed, active, testFailed, reviewItems, fin
 
 function drDeliveryMilestones(sheet, signed){
   const commit = sheet.matching_commit;
-  const git = sheet.recovered ? ('补录 ' + sheet.recovered.repos.length + ' 个仓库提交') : commit ? '已匹配提交 ' + commit.slice(0,10)
+  const git = sheet.version_stale ? '交付版本待重新核对' : sheet.recovered ? ('补录 ' + sheet.recovered.repos.length + ' 个仓库版本（含隔离快照时非真实提交）') : commit ? '已匹配提交 ' + commit.slice(0,10)
     : commit === '' ? '当前提交与交付版本不一致' : '提交待核对';
   const uat = sheet.uat;
   const recorded = uat ? 'UAT ' + (uat.result === 'passed' ? '通过' : '未通过')
     + '（人工登记 · ' + uat.commit.slice(0,10) + '）' : 'UAT 未登记';
-  return '<div class="dr-delivery-steps"><span>开发完成</span><span>' + (signed ? '已签字' : '待验收')
+  return '<div class="dr-delivery-steps"><span>已形成交付记录</span><span>' + (signed ? '已签字' : '待验收')
     + '</span><span>' + esc(git) + '</span><span>' + esc(recorded) + '</span>'
     + (signed && commit ? '<button type="button" class="mini-btn" data-uat-commit="' + esc(commit) + '">登记 UAT</button>' : '')
     + '</div>' + (uat ? '<p class="hint">' + esc(uat.note) + '</p>' : '');
@@ -8376,6 +8674,7 @@ function drFlowDelivery(t){
     + '<div class="dr-delivery-head"><h3>' + (signed ? '交付已签字' : '交付批阅单') + '</h3>'
     + (stateLabel ? '<span class="dr-outcome-state ' + stateTone + '">' + esc(stateLabel) + '</span>' : '')
     + '</div>'
+    + drDeliveryRealityBar(sheet, files, additions, deletions)
     + (signed || ['ready','changes_requested'].includes(sheet.state) ? drDeliveryMilestones(sheet,signed) + drRecoveredEvidence(sheet) : '')
     + drDeliveryNext(sheet, { t, signed, active, testFailed,
       reviewItems: review?.items || [], findingsHtml: findings, canResolveFindings, readyNote })
@@ -8607,7 +8906,8 @@ async function drFlowAction(btn){
         drFlowNotes.delete(id);
       }
     } else if (action === 'preview-recovery') {
-      const repositories = $('#drRecoveryRepos').value.split(/\r?\n/).filter(line=>line.trim()).map(line=>{
+      const previewedRange = $('#drRecoveryRepos').value;
+      const repositories = previewedRange.split(/\r?\n/).filter(line=>line.trim()).map(line=>{
         const parts=line.split('|').map(v=>v.trim());
         if (parts.length!==3 || parts.some(v=>!v)) throw new Error('每行格式：Git 根目录绝对路径 | 起始提交 | 结束提交');
         return {workspace:parts[0],base:parts[1],head:parts[2]};
@@ -8617,8 +8917,10 @@ async function drFlowAction(btn){
       const committedOnly=btn.dataset.committedOnly==='true';
       const host=$('#drRecoveryPreview');
       if (!host || drTaskId!==id) return;
+      if ($('#drRecoveryRepos')?.value !== previewedRange) { toast('范围已修改，请重新核对后继续'); return; }
       host.innerHTML=drRecoveryPreviewSummary(preview,committedOnly);
       $('#drRegisterRecovery').addEventListener('click',async e=>{
+        if ($('#drRecoveryRepos')?.value !== previewedRange) { toast('范围已修改，请重新核对后继续'); host.innerHTML = ''; return; }
         e.currentTarget.disabled=true;
         try {
           const registered=await api('POST',base+'/register-recovered-commits',{deliveryId:btn.dataset.sheetId,repositories,token:preview.token,acknowledged:true,allRepositoriesConfirmed:true});
@@ -11715,6 +12017,9 @@ async function drRunProjectTest(button){
 
 $('#drClose')?.addEventListener('click', drClose);
 $('#drUnmerge')?.addEventListener('click', () => drUnmerge(drTask));
+$('#drOverview').addEventListener('input', e => {
+  if (e.target.id === 'drRecoveryRepos') { const preview = $('#drRecoveryPreview'); if (preview) preview.innerHTML = ''; }
+});
 $('#drOverview').addEventListener('change', e => {
   const input = e.target;
   if (input.dataset.flowModel) drFlowModels[input.dataset.flowModel] = input.value;
@@ -11758,6 +12063,11 @@ $('#drawer').addEventListener('click', async e => {
     await openSettings();
     if (!$('#cfg').open) return;
     showCfgTab($('#cfg-tab-roles'));
+    const extraToggle = $('#cfgRoleShowExtra');
+    if (extraToggle && !extraToggle.checked) {
+      extraToggle.checked = true;
+      if (typeof syncRoleExtraVisibility === 'function') syncRoleExtraVisibility();
+    }
     const role = btn.dataset.reviewSettings;
     if (role === 'design_review_strong') $('#roleDefaults .cfg-role-more').open = true;
     const row = $('#roleDefaults [data-role="' + role + '"]');
@@ -12346,6 +12656,7 @@ function openProjectEditor(id){
   projModelCombo.refresh();
   $('#p-test-command').value = p?.test_command || '';
   $('#p-test-targets').value = (p?.test_targets || []).map(t => t.workspace + ' | ' + t.command).join('\n');
+  renderProjectTestRows();
   $('#p-discover-tests').disabled=!p;$('#p-discover-result').textContent=p?'':'先保存项目目录，再自动识别仓库。';
   $('#p-verify').checked = !!p?.verify_enabled;
   projVerifyModelCombo.setValue(p?.verify_model || '');
@@ -12370,6 +12681,53 @@ function openProjectEditor(id){
   $('#projDlg').showModal();
 }
 
+function parseProjectTestTargetLines(raw){
+  return String(raw || '').split(/\r?\n/).map(line => line.trim()).filter(Boolean).map(line => {
+    const at = line.indexOf('|');
+    if (at <= 0) return { workspace: line, command: '' };
+    return { workspace: line.slice(0, at).trim(), command: line.slice(at + 1).trim() };
+  });
+}
+
+function syncProjectTestTargetsFromRows(){
+  const host = $('#p-test-rows');
+  if (!host) return;
+  const lines = [...host.querySelectorAll('.test-target-row')].map(row => {
+    const ws = row.dataset.workspace || '';
+    const cmd = row.querySelector('input')?.value.trim() || '';
+    return ws ? (cmd ? ws + ' | ' + cmd : ws) : '';
+  }).filter(Boolean);
+  $('#p-test-targets').value = lines.join('\n');
+}
+
+function renderProjectTestRows(){
+  const host = $('#p-test-rows');
+  if (!host) return;
+  const items = parseProjectTestTargetLines($('#p-test-targets').value);
+  if (!items.length) {
+    host.innerHTML = '';
+    return;
+  }
+  host.innerHTML = items.map((item, idx) => {
+    const name = item.workspace.split(/[\\/]/).filter(Boolean).pop() || item.workspace;
+    return '<div class="test-target-row" data-workspace="' + esc(item.workspace) + '">'
+      + '<span class="test-target-name" title="' + esc(item.workspace) + '">' + esc(name) + '</span>'
+      + '<input type="text" class="test-target-cmd" aria-label="' + esc(name + ' 测试命令') + '" value="'
+      + esc(item.command) + '" placeholder="npm test" spellcheck="false">'
+      + '<button type="button" class="icon-btn test-target-del" data-del-idx="' + idx + '" title="移除该仓库" aria-label="移除 ' + esc(name) + '">✕</button>'
+      + '</div>';
+  }).join('');
+}
+
+$('#p-test-rows')?.addEventListener('input', syncProjectTestTargetsFromRows);
+$('#p-test-rows')?.addEventListener('click', e => {
+  const btn = e.target.closest('.test-target-del');
+  if (!btn) return;
+  btn.closest('.test-target-row')?.remove();
+  syncProjectTestTargetsFromRows();
+});
+$('#p-test-targets')?.addEventListener('input', renderProjectTestRows);
+
 $('#p-discover-tests').addEventListener('click',async()=>{
   const editor=projectEditor;if(!editor?.id)return;
   const btn=$('#p-discover-tests');btn.disabled=true;
@@ -12380,6 +12738,7 @@ $('#p-discover-tests').addEventListener('click',async()=>{
     const seen=new Set(lines.map(line=>line.split('|')[0].trim()));
     for(const r of result.repositories||[])if(r.command&&!seen.has(r.workspace))lines.push(r.workspace+' | '+r.command);
     $('#p-test-targets').value=lines.join('\n');
+    renderProjectTestRows();
     const missing=(result.repositories||[]).filter(r=>!r.command).map(r=>r.workspace);
     $('#p-discover-result').textContent='发现 '+(result.repositories||[]).length+' 个仓库。请核对建议命令后保存；不会自动执行。'+(missing.length?' 无法推断命令：'+missing.join('、'):'');
   }catch(e){if(projectEditor===editor)$('#p-discover-result').textContent='识别失败：'+e.message;}
@@ -12589,6 +12948,7 @@ $('#project').addEventListener('change', e => {
   // 顶部筛选条的项目下拉和侧栏项目行是同一个状态（navProject），
   // 两处各存一份的话会出现「侧栏高亮着 A、下拉写着 B」
   navProject = e.target.value;
+  dockProjectOverride = null;
   navFilter = 'all';
   navView = 'board';       // 筛选项目就等于回看板：待澄清/归档没有「项目」这一维
   syncFilterUI();
@@ -12601,6 +12961,7 @@ $('#fltSearch')?.addEventListener('input', e => { filters.q = e.target.value.tri
 $('#fltReset').addEventListener('click', () => {
   filters = { project:'', priority:'', category:'', q:'' };
   navProject = '';
+  dockProjectOverride = null;
   $('#priority').value = '';
   $('#category').value = '';
   if ($('#fltSearch')) $('#fltSearch').value = '';

@@ -1723,6 +1723,13 @@ export function createAutopilot({ core, runner, verifyQueue, currentVerification
   function recoveryPreview(id, input) {
     const source = recoverySource(id,input,{preview:true});
     const selection = inspectCommitRecovery(source.project,input.repositories);
+    const prior = core.listArtifacts(id,{kind:'diff',limit:200}).find(a=>a.meta?.recovered_commits);
+    const required = committedRecoveryCandidates(core,source.diff,prior);
+    if (required?.length && required.some(r => !selection.repos.some(s => s.workspace===r.workspace && s.base===r.base && s.head===r.head))) {
+      throw new Error('系统已识别的交付范围必须完整保留；如需变更，请先回到开发会话核对归属');
+    }
+    ensureRecoveryExtension(prior?.meta.recovered_commits,selection.repos);
+
     const token = crypto.createHash('sha256').update(JSON.stringify([
       id,source.sheet.id,source.context.version,hash(source.task,source.project),selection.manifest_sha256,selection.patch_sha256
     ])).digest('hex');

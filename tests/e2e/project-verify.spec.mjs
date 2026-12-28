@@ -128,7 +128,10 @@ test('项目设置：按仓库配置测试，不扩大既有查证授权', async
     await row.click();
     const input = page.locator('#p-test-targets');
     const value = a + ' | node a.mjs\n' + b + ' | node b.mjs';
+    await page.locator('#p-test-raw-fold summary').click();
     await input.fill(value);
+    await expect(page.locator('#p-test-rows .test-target-row')).toHaveCount(2);
+    await page.locator('#p-test-rows .test-target-cmd').first().fill('node a.mjs');
     await page.locator('#projForm button[type="submit"]').click();
     await expect(page.locator('#projDlg')).not.toBeVisible();
     const saved = (await (await request.get('/api/projects')).json()).projects.find(p => p.id === project.id);

@@ -154,7 +154,7 @@ export function openSqlite(file) {
 // ---------- schema ----------
 
 // 版本号存在 meta 里。加字段时：把 SCHEMA_VERSION +1，在 MIGRATIONS 里补一条。
-export const SCHEMA_VERSION = 36;
+export const SCHEMA_VERSION = 37;
 
 const FEISHU_SCHEMA = `
 CREATE TABLE IF NOT EXISTS feishu_bindings (
@@ -1234,6 +1234,11 @@ CREATE INDEX IF NOT EXISTS idx_review_cases_task ON review_cases(task_id, create
     if (!db.all('PRAGMA table_info(projects)').some(col => col.name === 'test_targets')) {
       db.exec("ALTER TABLE projects ADD COLUMN test_targets TEXT NOT NULL DEFAULT '[]'");
     }
+  },
+  // v36 → v37：旧飞书模型会话可能读过尚未校验权限的文档正文。
+  // 不再复用这些外部会话；保留已发送历史、种子标记与消息水位。
+  36: db => {
+    db.exec("UPDATE feishu_bindings SET external_session_id = '', session_agent = '', agents_md_hash = ''");
   }
 };
 

@@ -291,6 +291,7 @@ console.log('\n=== 10. OpenCode Adapter：真实 spawn 假 CLI ===');
     input_tokens: 17027, output_tokens: 99, reasoning_tokens: 180, cache_read_tokens: 16143,
     cache_write_tokens: 5, total_tokens: 17308, cost: 0.375
   });
+  ok('多步返回最后一步真实上下文 token，不等于累加和', typeof r.contextTokens === 'number' && r.contextTokens > 0 && r.contextTokens < r.usage.input_tokens);
   ok('缓存读量占输入不超过 100%', r.usage?.cache_read_tokens <= r.usage?.input_tokens);
 
   // OpenCode 用 PWD 判定项目目录；spawn 的 cwd 不一定会改 PWD。

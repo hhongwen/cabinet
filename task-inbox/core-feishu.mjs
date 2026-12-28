@@ -1,6 +1,7 @@
 // core-feishu.mjs — 飞书会话绑定、目录隔离、AGENTS/STYLE、事件去重与用量统计。
 import fs from 'node:fs';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { clearReadOnlyMirror } from './readonly-workspace.mjs';
 
 const AGENT_TYPES = ['opencode', 'codex'];
@@ -37,7 +38,7 @@ const FEISHU_AGENTS_CONFIDENTIALITY = [
 const FEISHU_AGENTS_TEMPLATE = [
   FEISHU_AGENTS_CONFIDENTIALITY.trimEnd(),
   '- 闲聊像群里普通成员一样简短自然，不主动介绍功能、推荐任务编号或播报台账。',
-  '- 飞书普通回复使用纯文本，不用 Markdown 加粗、标题或反引号包裹普通词。',
+  '- 短句闲聊用自然纯文本；总结、文档解读等结构化回复可用 Markdown 排版。',
   ''
 ].join('\n');
 
@@ -146,7 +147,7 @@ export function createFeishuStore({
   function feishuSessionDir(chatId, personal = false, create = false) {
     if (typeof chatId !== 'string' || !/^[a-zA-Z0-9_-]{1,200}$/.test(chatId)) throw new Error('无效的飞书会话 ID');
     const root = path.resolve(dataDir, 'feishu-sessions');
-    const dir = path.resolve(root, personal ? 'dm' : 'chat_' + chatId);
+    const dir = path.resolve(root, personal ? (chatId === FEISHU_DM_DEFAULT ? 'dm' : 'dm_' + chatId) : 'chat_' + chatId);
     if (path.dirname(dir) !== root) throw new Error('飞书会话目录越界');
     for (const directory of [root, dir]) {
       if (create) {
@@ -161,6 +162,21 @@ export function createFeishuStore({
       if (create && (stat.mode & 0o777) !== 0o700) fs.chmodSync(directory, 0o700);
     }
     return dir;
+  }
+
+  // Retire old scope material outside the model working directory, without deleting it.
+  function retireFeishuContext(chatId, personal) {
+    const dir = feishuSessionDir(chatId, personal);
+    const entries = ['history', 'ledger.md'].filter(name => fs.lstatSync(path.join(dir, name), { throwIfNoEntry: false }));
+    if (!entries.length) return;
+    const root = path.resolve(dataDir, 'feishu-retired');
+    fs.mkdirSync(root, { recursive: true, mode: 0o700 });
+    const stat = fs.lstatSync(root);
+    if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('历史归档隔离目录无效');
+    fs.chmodSync(root, 0o700);
+    const dest = path.join(root, randomUUID());
+    fs.mkdirSync(dest, { mode: 0o700 });
+    for (const name of entries) fs.renameSync(path.join(dir, name), path.join(dest, name));
   }
 
   function readFeishuSessionFile(file, limit = FEISHU_AGENTS_LIMIT) {
@@ -185,11 +201,19 @@ export function createFeishuStore({
     }
   }
 
+  // The owner retains the configured default rules/style; other authorized DM
+  // users have their own rules and workspace. No real DM reads the shared history.
+  function feishuRulesDir(chatId, personal, create = false) {
+    const owner = loadSettings().feishu.owner_open_id;
+    const isOwner = personal && owner && getFeishuBinding(chatId)?.dm_open_id === owner;
+    return feishuSessionDir(isOwner ? FEISHU_DM_DEFAULT : chatId, personal, create);
+  }
+
   function feishuSessionInfo(chatId, personal) {
     const session_dir = feishuSessionDir(chatId, personal);
     let has_custom_agents_md = false;
     try {
-      const agents = readFeishuSessionFile(path.join(session_dir, 'AGENTS.md'));
+      const agents = readFeishuSessionFile(path.join(feishuRulesDir(chatId, personal), 'AGENTS.md'));
       has_custom_agents_md = !!agents && ![FEISHU_AGENTS_TEMPLATE, FEISHU_AGENTS_CONFIDENTIALITY].includes(agents.content);
     } catch { /* 文件异常时仍可在设置页处理绑定。 */ }
     return { session_dir, has_custom_agents_md };
@@ -198,7 +222,7 @@ export function createFeishuStore({
   function getFeishuAgentsMd(chatId) {
     const binding = chatId === FEISHU_DM_DEFAULT ? null : getFeishuBinding(chatId);
     if (chatId !== FEISHU_DM_DEFAULT && !binding) return null;
-    const dir = feishuSessionDir(chatId, !binding || binding.role === 'personal', true);
+    const dir = feishuRulesDir(chatId, !binding || binding.role === 'personal', true);
     const file = path.join(dir, 'AGENTS.md');
     let agents = readFeishuSessionFile(file);
     if (!agents) {
@@ -217,7 +241,7 @@ export function createFeishuStore({
     const binding = chatId === FEISHU_DM_DEFAULT ? null : getFeishuBinding(chatId);
     if (chatId !== FEISHU_DM_DEFAULT && !binding) return null;
     const personal = !binding || binding.role === 'personal';
-    const dir = feishuSessionDir(chatId, personal, true);
+    const dir = feishuRulesDir(chatId, personal, true);
     const file = path.join(dir, 'AGENTS.md');
     let previous;
     try { previous = readFeishuSessionFile(file); } catch { /* 允许本地编辑器修复无效文件。 */ }
@@ -242,7 +266,7 @@ export function createFeishuStore({
   function getFeishuStyle(chatId) {
     const binding = chatId === FEISHU_DM_DEFAULT ? null : getFeishuBinding(chatId);
     if (chatId !== FEISHU_DM_DEFAULT && !binding) return null;
-    const dir = feishuSessionDir(chatId, !binding || binding.role === 'personal');
+    const dir = feishuRulesDir(chatId, !binding || binding.role === 'personal');
     const file = path.join(dir, 'STYLE.md');
     const style = readFeishuSessionFile(file, FEISHU_STYLE_LIMIT);
     const content = style?.content ?? '';
@@ -257,7 +281,7 @@ export function createFeishuStore({
     const binding = chatId === FEISHU_DM_DEFAULT ? null : getFeishuBinding(chatId);
     if (chatId !== FEISHU_DM_DEFAULT && !binding) return null;
     const personal = !binding || binding.role === 'personal';
-    const dir = feishuSessionDir(chatId, personal);
+    const dir = feishuRulesDir(chatId, personal);
     const file = path.join(dir, 'STYLE.md');
     let previous;
     try { previous = readFeishuSessionFile(file, FEISHU_STYLE_LIMIT); }
@@ -265,7 +289,7 @@ export function createFeishuStore({
     const unchanged = previous?.content === content && (previous.mode & 0o777) === 0o600;
     // 已清空的空文件让续聊能显式撤销此前注入的风格。
     if (!unchanged && (previous !== null || content)) {
-      feishuSessionDir(chatId, personal, true);
+      feishuRulesDir(chatId, personal, true);
       writeFeishuSessionFile(file, content, chatId, personal);
     }
     return getFeishuStyle(chatId);
@@ -381,6 +405,8 @@ export function createFeishuStore({
         error.code = 'ECONFLICT';
         throw error;
       }
+      if (!sameScope && previous) retireFeishuContext(chatId, previous.role === 'personal');
+      if (!sameScope && (!previous || previous.role !== value.role)) retireFeishuContext(chatId, value.role === 'personal');
       if (chatId !== FEISHU_DM_DEFAULT && (!allowRepo || previous?.project_id !== projectId)) clearFeishuRepo(chatId);
       d.run(`INSERT INTO feishu_bindings
         (chat_id, chat_name, chat_mode, role, project_id, trigger_mode, notify_enabled, notify_decisions, created_at, updated_at)
@@ -406,6 +432,7 @@ export function createFeishuStore({
   function resetFeishuSession(chatId) {
     const previous = getFeishuBinding(chatId);
     if (!previous) return null;
+    retireFeishuContext(chatId, previous.role === 'personal');
     conn().run(`UPDATE feishu_bindings SET external_session_id = '', session_agent = '', session_seeded_at = NULL,
       agents_md_hash = '', updated_at = ? WHERE chat_id = ?`, [bindingTimestamp(previous), chatId]);
     emitFeishuAccessChanged(chatId);
@@ -422,6 +449,7 @@ export function createFeishuStore({
   function removeFeishuBinding(chatId) {
     const previous = getFeishuBinding(chatId);
     if (!previous) return false;
+    retireFeishuContext(chatId, previous.role === 'personal');
     if (chatId !== FEISHU_DM_DEFAULT) clearFeishuRepo(chatId);
     const removed = !!conn().run('DELETE FROM feishu_bindings WHERE chat_id = ?', [chatId]).changes;
     if (removed) emitFeishuAccessChanged(chatId);
@@ -536,6 +564,17 @@ export function createFeishuStore({
   }
 
 
+  function countFeishuImageUsageToday(senderOpenId) {
+    const id = String(senderOpenId || '').trim();
+    if (!id) return 0;
+    const start = new Date();
+    start.setHours(0, 0, 0, 0);
+    return Number(conn().get(
+      `SELECT COUNT(*) AS n FROM feishu_usage WHERE agent = 'gemini-image' AND sender_open_id = ? AND created_at >= ?`,
+      [id, start.toISOString()]
+    )?.n) || 0;
+  }
+
   return {
     feishuSessionDir, getFeishuAgentsMd, saveFeishuAgentsMd, markFeishuAgentsMdInjected,
     getFeishuStyle, saveFeishuStyle, updateFeishuStyle, clearFeishuRepo,
@@ -543,6 +582,6 @@ export function createFeishuStore({
     resetFeishuSession, saveFeishuSession, removeFeishuBinding,
     getFeishuThread, bindFeishuThread, listFeishuThreads, setFeishuTaskCard,
     claimFeishuEvent, setFeishuEventTask, releaseFeishuEvent, pruneFeishuEvents,
-    recordFeishuUsage, summarizeFeishuUsage
+    recordFeishuUsage, summarizeFeishuUsage, countFeishuImageUsageToday
   };
 }

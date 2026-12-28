@@ -46,7 +46,7 @@ function drStageBar(t){
   const cur = taskStage(t);
   return '<div class="dr-stages" aria-label="任务阶段">'
     + steps.map((s, i) => '<span class="dr-stage' + (i + 1 === cur ? ' on' : '')
-      + (i + 1 < cur ? ' done' : '') + '"' + (i + 1 === cur ? ' aria-current="step"' : '')
+      + (i + 1 < cur && cur === 5 ? ' done' : '') + '"' + (i + 1 === cur ? ' aria-current="step"' : '')
       + '><span class="dr-stage-num">' + (i + 1) + '. </span>' + esc(s) + '</span>').join('')
     + '</div>';
 }
@@ -165,7 +165,7 @@ function formatLiveClock(startedAt, lastEventAt){
     const m = Math.floor((sec % 3600) / 60);
     const s = sec % 60;
     const pad = n => String(n).padStart(2, '0');
-    parts.push('已运行 ' + (h ? h + ':' : '') + pad(m) + ':' + pad(s));
+    parts.push('距开始 ' + (h ? h + ':' : '') + pad(m) + ':' + pad(s));
   }
   let stale = false;
   const lastMs = Date.parse(lastEventAt || '');
@@ -173,9 +173,35 @@ function formatLiveClock(startedAt, lastEventAt){
     const idle = Math.max(0, Math.floor((now - lastMs) / 1000));
     parts.push(idle < 60 ? idle + ' 秒前有动态' : Math.floor(idle / 60) + ' 分钟前有动态');
     stale = idle >= 120;
-    if (stale) parts.push('较久无响应');
+    if (stale) parts.push('较久无新动态');
   }
   return { text: parts.join(' · '), stale };
+}
+
+function drFlowChecklist(live){
+  if (!live || !live.stage || live.stage === 'classifying') return '';
+  const order = ['verifying', 'planning', 'plan_reviewing', 'developing', 'testing', 'reviewing'];
+  const labels = {
+    verifying: '查证仓库',
+    planning: '梳理方案',
+    plan_reviewing: '方案审阅',
+    developing: '开发实现',
+    testing: '项目测试',
+    reviewing: '代码审阅'
+  };
+  const curIdx = order.indexOf(live.stage);
+  if (curIdx < 0) return '';
+  // 规划阶段只展示到方案审阅；开发及之后展示开发→测试→代码审阅，避免把无关步骤拉得过长。
+  const slice = curIdx <= 2 ? order.slice(0, 3) : order.slice(3);
+  const fileNote = live.files?.length ? '（已改 ' + live.files.length + ' 个文件）' : '';
+  return '<ol class="flow-steps" aria-label="当前接力步骤">' + slice.map(key => {
+    const idx = order.indexOf(key);
+    const cls = idx === curIdx ? 'flow-step is-active' : 'flow-step';
+    const mark = idx === curIdx ? '●' : '○';
+    const extra = key === 'developing' && idx === curIdx && fileNote ? fileNote : '';
+    return '<li class="' + cls + '"><span class="flow-step-mark" aria-hidden="true">'
+      + mark + '</span><span>' + esc(labels[key] + (idx === curIdx ? ' · 执行中' : ' · 待核对') + extra) + '</span></li>';
+  }).join('') + '</ol>';
 }
 
 function drFlowProgress(t, opts = {}){
@@ -188,17 +214,26 @@ function drFlowProgress(t, opts = {}){
     : '';
   const session = opts.session || null;
   const extra = opts.extraActions || '';
-  const actions = (live.stage === 'blocked' ? '' : '<button type="button" class="mini-btn" data-flow-action="stop">停止</button>')
+  const blocked = live.stage === 'blocked';
+  const actions = (blocked ? '' : '<button type="button" class="mini-btn" data-flow-action="stop">停止</button>')
     + (session ? drViewButton('查看会话', 'agents', '', session.id) : '')
     + extra;
   const showActivity = Boolean(live.activity && live.activity !== live.text);
   const startedAt = live.started_at || live.updated_at || '';
   const lastAt = live.last_event_at || live.updated_at || '';
-  const clock = live.stage !== 'blocked' && (startedAt || lastAt) ? formatLiveClock(startedAt, lastAt) : null;
-  return '<section class="dr-next flow-detail" aria-label="执行进度"><h3>' + esc(FLOW_STAGE[live.stage] || live.stage)
-    + '</h3><p role="status" class="flow-activity' + (live.activity_tone === 'warn' && !showActivity ? ' is-warn' : '') + '">' + esc(live.text) + '</p>'
+  const clock = !blocked && (startedAt || lastAt) ? formatLiveClock(startedAt, lastAt) : null;
+  const humanPill = blocked
+    ? '<span class="dr-outcome-state is-warn">需要你介入处理</span>'
+    : clock?.stale ? '<span data-live-human class="dr-outcome-state is-warn">等待状态核实</span>' : '<span data-live-human class="dr-outcome-state is-ok">当前无需人工操作</span>';
+  const checklist = drFlowChecklist(live);
+  const staleNote = clock ? '<p data-live-stale class="hint"'+(clock.stale?'':' hidden')+'>近期未收到新动态，暂不能判断进程是否正常；可查看会话核对，或等待下一次反馈。</p>' : '';
+  return '<section class="dr-next flow-detail" aria-label="执行进度">'
+    + '<div class="dr-delivery-head"><h3>' + esc(FLOW_STAGE[live.stage] || live.stage) + '</h3>' + humanPill + '</div>'
+    + checklist
+    + '<p role="status" class="flow-activity' + (live.activity_tone === 'warn' && !showActivity ? ' is-warn' : '') + '">' + esc(live.text) + '</p>'
     + (showActivity ? '<p class="flow-activity is-sub' + (live.activity_tone === 'warn' ? ' is-warn' : '') + '">' + esc(live.activity) + '</p>' : '')
     + (clock?.text ? '<p class="dr-next-label flow-clock' + (clock.stale ? ' is-warn' : '') + '" data-live-clock data-started="' + esc(startedAt) + '" data-last="' + esc(lastAt) + '">' + esc(clock.text) + '</p>' : '')
+    + staleNote
     + (recent ? '<details data-live-panel="recent"><summary>最近动态（' + recentList.length + '）</summary><ul class="ver-list">' + recent + '</ul></details>' : '')
     + (files ? '<details data-live-panel="files"><summary>已改 ' + live.files.length + ' 个文件</summary><ul class="ver-list">' + files + '</ul></details>' : '')
     + (actions ? '<div class="flow-actions">' + actions + '</div>' : '')
@@ -258,9 +293,9 @@ function drDeliverySummary(t, sheet){
   }[verification.state] || '查证 ' + verification.state) : '';
   const verifyStale = !!verification && t.verification_current === false;
 
-  const verifyValue = sheet.recovered ? (sheet.recovered.testsOk ? '全部仓库隔离测试通过' : '仓库测试待通过') : test ? (hasExit ? (testOk ? '项目测试通过' : '测试未通过') : '测试结果待核对')
+  const verifyValue = sheet.version_stale ? '版本变化，验证待更新' : sheet.recovered ? (sheet.recovered.testsOk ? '全部仓库隔离测试通过' : '仓库测试待通过') : test ? (hasExit ? (testOk ? (test.test_origin === 'cabinet' ? '项目测试通过' : '测试通过（登记记录）') : '测试未通过') : '测试结果待核对')
     : verification ? verifyLabel : '未记录验证';
-  const verifyTone = sheet.recovered ? (sheet.recovered.testsOk ? 'ok' : 'warn') : test ? (hasExit ? (testOk ? 'ok' : 'bad') : 'warn')
+  const verifyTone = sheet.version_stale ? 'warn' : sheet.recovered ? (sheet.recovered.testsOk ? 'ok' : 'warn') : test ? (hasExit ? (testOk ? (test.test_origin === 'cabinet' ? 'ok' : 'warn') : 'bad') : 'warn')
     : verification ? (verifyStale ? 'warn' : verification.state === 'done' ? 'ok'
       : verification.state === 'failed' ? 'bad'
         : ['pending', 'running', 'partial'].includes(verification.state) ? 'warn' : '') : '';
@@ -273,7 +308,8 @@ function drDeliverySummary(t, sheet){
 
   let reviewValue = review ? '' : (sheet.heterogeneous_warning ? '已跳过自动审阅' : '尚无审阅结论');
   let reviewTone = review ? '' : (sheet.heterogeneous_warning ? 'warn' : '');
-  if (review) {
+  if (sheet.version_stale) { reviewValue = '版本变化，审阅待更新'; reviewTone = 'warn'; }
+  else if (review) {
     if (review.parse_failed) { reviewValue = '审阅回执待核对'; reviewTone = 'bad'; }
     else if (review.verdict === 'pass') { reviewValue = '审阅通过'; reviewTone = 'ok'; }
     else if (mustFix.length) { reviewValue = mustFix.length + ' 项必改'; reviewTone = 'bad'; }
@@ -415,13 +451,13 @@ function drAcceptanceBlock(sheet, {signed=false, interactive=false}={}){
   const batch = interactive && missing && confirmed ? '<button type="button" class="mini-btn" data-acceptance-reject-unchecked="1">将未勾选项（'+missing+'）带入退回说明</button>' : '';
   const heading = signed ? '验收记录' : '验收标准核对';
   return '<div class="dr-ac-block"><div class="dr-ac-head"><h5>'+heading+' · 已核对 '+confirmed+'/'+items.length
-    + '</h5>'+batch+'</div><div class="dr-ac-summary">'+esc(drAcceptanceSummary(items))+'</div>'
+    + '</h5><div class="dr-cta">'+batch+'</div></div><div class="dr-ac-summary">'+esc(drAcceptanceSummary(items))+'</div>'
     + (interactive?'<div class="dr-ac-hint">勾选表示人工确认。可绑定证据或说明豁免原因。</div>':'')
     + '<ul class="dr-ac-list">'+rows+'</ul></div>';
 }
 
 function drGitClosureHint(sheet){
-  if (sheet?.recovered) return '<div class="hint">补录的提交范围已经核对，原仓库的其他未提交改动不属于本交付。提交、推送及发布需另行确认。</div>';
+  if (sheet?.recovered) return '<div class="hint">交付范围以已核对的提交或隔离快照为准。快照不是原仓库的真实提交；提交、推送及发布需另行确认。</div>';
   const gs = sheet?.git_status;
   if (!gs) return '';
   if (gs.failed) {
@@ -440,10 +476,49 @@ function drGitClosureHint(sheet){
   return '<div class="hint">Git 收口检查：' + summary + '</div>';
 }
 
+function drSignoffDisabledReason(sheet){
+  if (sheet.version_stale) return '交付版本已变化，请先重新核对代码后再签收。';
+  const items = sheet.acceptance || [];
+  if (!items.length) return '未提取到验收标准，暂不能直接签收。';
+  const missing = items.filter(i => !['manual', 'verified', 'waived'].includes(i.status)).length;
+  if (missing) return '还有 ' + missing + ' 项验收标准未确认，逐项确认已核实的结果，或绑定证据、说明豁免原因后再签收。';
+  return '';
+}
+
+function drDeliveryRealityBar(sheet, files, additions, deletions){
+  const pills = [];
+  pills.push(files.length
+    ? { text: '改动：' + files.length + ' 个文件 (+' + additions + '/−' + deletions + ')', tone: '' }
+    : { text: '改动：未记录文件变更', tone: 'warn' });
+  const testOk = sheet.recovered ? !!sheet.recovered.testsOk : sheet.test?.exitCode === 0;
+  const testFail = sheet.state === 'test_failed' || (sheet.recovered?.tests || []).some(t => !t.ok && (t.exit_code ?? t.exitCode) != null) || (sheet.test && sheet.test.exitCode !== undefined && sheet.test.exitCode !== null && sheet.test.exitCode !== 0);
+  pills.push(sheet.version_stale ? { text: '验证：版本变化，待更新', tone: 'warn' } : testOk
+    ? { text: sheet.recovered ? '验证：多仓隔离测试通过' : sheet.test?.test_origin === 'cabinet' ? '验证：本地测试通过' : '验证：已登记通过（待证据核对）', tone: sheet.recovered || sheet.test?.test_origin === 'cabinet' ? 'ok' : 'warn' }
+    : testFail ? { text: '验证：测试未通过', tone: 'bad' }
+    : { text: '验证：尚未核实', tone: 'warn' });
+  if (sheet.recovered) {
+    const repos = sheet.recovered.repos || [];
+    const snapshots = repos.filter(r => r.snapshot_artifact).length;
+    if (sheet.recovered.error || sheet.version_stale) pills.push({ text: 'Git：交付范围待重新核对', tone: 'warn' });
+    else if (snapshots) pills.push({ text: 'Git：' + snapshots + ' 仓为隔离快照（原仓未提交）' + (repos.length > snapshots ? '，' + (repos.length - snapshots) + ' 仓已提交' : ''), tone: 'warn' });
+    else pills.push({ text: 'Git：已核对实际提交（' + repos.length + ' 仓）', tone: 'ok' });
+  } else if (sheet.git_status?.failed) {
+    pills.push({ text: 'Git：状态待核对', tone: 'warn' });
+  } else if (sheet.git_status) {
+    pills.push(sheet.git_status.dirtyCount
+      ? { text: 'Git：本地未 commit（' + sheet.git_status.dirtyCount + ' 项）', tone: 'warn' }
+      : { text: 'Git：工作区无未提交改动', tone: 'ok' });
+  }
+  return '<div class="dr-reality-bar" aria-label="交付现实状态">' + pills.map(p =>
+    '<span class="dr-outcome-state' + (p.tone ? ' is-' + p.tone : '') + '">' + esc(p.text) + '</span>'
+  ).join('') + '</div>';
+}
+
 function drDeliveryNext(sheet, { t, signed, active, testFailed, reviewItems, findingsHtml, canResolveFindings, readyNote }){
   const reworkVersion = ' data-sheet-id="' + esc(sheet.id) + '" data-flow-diff="' + esc(sheet.diff_id || '') + '"';
-  const disabled = sheet.version_stale || !(sheet.acceptance || []).length ||
-    sheet.acceptance.some(i=>!['manual','verified','waived'].includes(i.status)) ? ' disabled' : '';
+  const signoffReason = drSignoffDisabledReason(sheet);
+  const disabled = signoffReason ? ' disabled' : '';
+  const signoffHint = signoffReason ? '<p class="hint dr-signoff-hint" data-signoff-hint>' + esc(signoffReason) + '</p>' : '';
   if (signed) {
     return '<section class="dr-next dr-priority is-done" aria-label="下一步"><div class="dr-priority-label">下一步</div>'
       + '<h4>已完成验收</h4><p>交付与验收标准已确认。提交与发布进度请另行核对。</p>' + drGitClosureHint(sheet) + '</section>';
@@ -458,7 +533,7 @@ function drDeliveryNext(sheet, { t, signed, active, testFailed, reviewItems, fin
       + '<div class="dr-cta"><button type="button" class="mini-btn primary" data-flow-action="sign-off"'
       + disabled + ' data-flow-ack="' + esc(sheet.id) + '">确认验收完成</button>'
       + (sheet.dev_session_id ? '<button type="button" class="mini-btn" data-flow-action="fix-ready"' + reworkVersion + '>退回开发修复</button>' : '')
-      + '</div></section>';
+      + '</div>' + signoffHint + '</section>';
   }
   if (testFailed && active) {
     const cmd = sheet.test?.command || sheet.test_command || '';
@@ -519,7 +594,7 @@ function drDeliveryNext(sheet, { t, signed, active, testFailed, reviewItems, fin
         + '将选中项退回开发修复</button>' : '<button type="button" class="mini-btn" data-flow-action="fix-review"' + reworkVersion + '>按说明退回开发</button>')
       + '<button type="button" class="mini-btn' + (fixable && blockers ? '' : ' primary') + '" data-flow-action="sign-off"'
       + disabled + ' data-flow-ack="' + esc(sheet.id) + '">知悉审阅意见并确认验收</button>'
-      + '</div></section>';
+      + '</div>' + signoffHint + '</section>';
   }
   if (active && (sheet.recovered || sheet.recovery_required || (sheet.state === 'blocked' && !sheet.diff_id))) {
     if (sheet.state !== 'ready' || sheet.version_stale) {
@@ -530,14 +605,17 @@ function drDeliveryNext(sheet, { t, signed, active, testFailed, reviewItems, fin
         + '<div class="dr-priority-label">恢复交付 · 多仓库</div><h4>补录已有 Git 提交 → 核对 → 继续验收</h4>'
         + (sheet.recovery_committed_only?'<p><strong>已识别本次及此前的 '+repos.length+' 个仓库。</strong> 部分改动的归属需你确认。未提交的混合改动保留，不纳入本次验收。</p>':'<p>'+esc(sheet.recovered?.error || sheet.message || '从已完成的开发回合补录明确提交范围，不会修改原仓库。')+'</p>')
         + ((sheet.recovery_issues||[]).length?'<details><summary>查看技术原因</summary><ul class="ver-list">'+sheet.recovery_issues.map(issue=>'<li>'+esc(issue)+'</li>').join('')+'</ul></details>':'')
-        + (repos.length ? '<ul class="ver-list">' + repos.map(r=>{
+        + (repos.length ? '<div class="dr-recovery-list">' + repos.map(r=>{
           const test=tests.find(t=>t.workspace===r.workspace);
-          return '<li><strong>'+esc(drRecoveryRepoName(r))+'</strong> · '+esc(test?.ok?'隔离测试通过':test?.reason?'测试待核对':'待隔离测试')
-            +(r.unrelated_dirty?.length?' · '+r.unrelated_dirty.length+' 个其他本地改动（不纳入本次交付）':'')
-            +(test?.test_id?' · <a target="_blank" href="/api/artifacts/'+esc(test.test_id)+'">测试日志</a>':'')+'</li>';
-        }).join('')+'</ul>' : '')
-        + '<details'+(repos.length?'':' open')+'><summary>高级：调整候选仓库与提交范围</summary><label for="drRecoveryRepos">每行：Git 根目录绝对路径 | 起始提交 | 结束提交</label>'
-        + '<textarea class="dec-note" id="drRecoveryRepos" rows="4" placeholder="/work/project/backend | 1234567 | 7654321">'+esc(value)+'</textarea></details>'
+          return '<div class="dr-recovery-item">'
+            + '<strong>'+esc(drRecoveryRepoName(r))+'</strong> · '
+            + esc(test?.ok?'隔离测试通过':test?.reason?'测试待核对':'待隔离测试')
+            +(r.unrelated_dirty?.length?' · '+r.unrelated_dirty.length+' 个其他本地改动（不纳入）':'')
+            +(test?.test_id?' · <a target="_blank" href="/api/artifacts/'+esc(test.test_id)+'">测试日志</a>':'')
+            + '</div>';
+        }).join('')+'</div>' : '')
+        + '<details'+(repos.length?'':' open')+'><summary>高级：'+(sheet.recovery_committed_only?'查看已识别范围':'调整候选仓库与提交范围')+'</summary><label for="drRecoveryRepos">每行：Git 根目录绝对路径 | 起始提交 | 结束提交</label>'
+        + '<textarea class="dec-note" id="drRecoveryRepos" rows="4" '+(sheet.recovery_committed_only?'readonly ':'')+'placeholder="/work/project/backend | 1234567 | 7654321">'+esc(value)+'</textarea></details>'
         + '<div class="dr-cta"><button type="button" class="mini-btn" data-flow-action="preview-recovery" data-sheet-id="'+esc(sheet.id)+'" data-committed-only="'+String(!!sheet.recovery_committed_only)+'">'+(sheet.recovery_committed_only?'查看系统识别的提交范围':'核对提交范围')+'</button>'
         + (sheet.recovered && repos.length && !sheet.recovered?.error ? '<button type="button" class="mini-btn primary" data-flow-action="run-recovery" data-sheet-id="'+esc(sheet.id)+'" data-flow-diff="'+esc(sheet.diff_id)+'">逐仓库隔离测试并审阅</button>' : '')
         + (sheet.dev_session_id ? drViewButton('查看开发会话','agents','',sheet.dev_session_id) : '')
@@ -589,12 +667,12 @@ function drDeliveryNext(sheet, { t, signed, active, testFailed, reviewItems, fin
 
 function drDeliveryMilestones(sheet, signed){
   const commit = sheet.matching_commit;
-  const git = sheet.recovered ? ('补录 ' + sheet.recovered.repos.length + ' 个仓库提交') : commit ? '已匹配提交 ' + commit.slice(0,10)
+  const git = sheet.version_stale ? '交付版本待重新核对' : sheet.recovered ? ('补录 ' + sheet.recovered.repos.length + ' 个仓库版本（含隔离快照时非真实提交）') : commit ? '已匹配提交 ' + commit.slice(0,10)
     : commit === '' ? '当前提交与交付版本不一致' : '提交待核对';
   const uat = sheet.uat;
   const recorded = uat ? 'UAT ' + (uat.result === 'passed' ? '通过' : '未通过')
     + '（人工登记 · ' + uat.commit.slice(0,10) + '）' : 'UAT 未登记';
-  return '<div class="dr-delivery-steps"><span>开发完成</span><span>' + (signed ? '已签字' : '待验收')
+  return '<div class="dr-delivery-steps"><span>已形成交付记录</span><span>' + (signed ? '已签字' : '待验收')
     + '</span><span>' + esc(git) + '</span><span>' + esc(recorded) + '</span>'
     + (signed && commit ? '<button type="button" class="mini-btn" data-uat-commit="' + esc(commit) + '">登记 UAT</button>' : '')
     + '</div>' + (uat ? '<p class="hint">' + esc(uat.note) + '</p>' : '');
@@ -789,6 +867,7 @@ function drFlowDelivery(t){
     + '<div class="dr-delivery-head"><h3>' + (signed ? '交付已签字' : '交付批阅单') + '</h3>'
     + (stateLabel ? '<span class="dr-outcome-state ' + stateTone + '">' + esc(stateLabel) + '</span>' : '')
     + '</div>'
+    + drDeliveryRealityBar(sheet, files, additions, deletions)
     + (signed || ['ready','changes_requested'].includes(sheet.state) ? drDeliveryMilestones(sheet,signed) + drRecoveredEvidence(sheet) : '')
     + drDeliveryNext(sheet, { t, signed, active, testFailed,
       reviewItems: review?.items || [], findingsHtml: findings, canResolveFindings, readyNote })
@@ -1020,7 +1099,8 @@ async function drFlowAction(btn){
         drFlowNotes.delete(id);
       }
     } else if (action === 'preview-recovery') {
-      const repositories = $('#drRecoveryRepos').value.split(/\r?\n/).filter(line=>line.trim()).map(line=>{
+      const previewedRange = $('#drRecoveryRepos').value;
+      const repositories = previewedRange.split(/\r?\n/).filter(line=>line.trim()).map(line=>{
         const parts=line.split('|').map(v=>v.trim());
         if (parts.length!==3 || parts.some(v=>!v)) throw new Error('每行格式：Git 根目录绝对路径 | 起始提交 | 结束提交');
         return {workspace:parts[0],base:parts[1],head:parts[2]};
@@ -1030,8 +1110,10 @@ async function drFlowAction(btn){
       const committedOnly=btn.dataset.committedOnly==='true';
       const host=$('#drRecoveryPreview');
       if (!host || drTaskId!==id) return;
+      if ($('#drRecoveryRepos')?.value !== previewedRange) { toast('范围已修改，请重新核对后继续'); return; }
       host.innerHTML=drRecoveryPreviewSummary(preview,committedOnly);
       $('#drRegisterRecovery').addEventListener('click',async e=>{
+        if ($('#drRecoveryRepos')?.value !== previewedRange) { toast('范围已修改，请重新核对后继续'); host.innerHTML = ''; return; }
         e.currentTarget.disabled=true;
         try {
           const registered=await api('POST',base+'/register-recovered-commits',{deliveryId:btn.dataset.sheetId,repositories,token:preview.token,acknowledged:true,allRepositoriesConfirmed:true});

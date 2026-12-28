@@ -70,7 +70,7 @@ const WATCH_FILES = [
   'core.mjs', 'core-feishu.mjs', 'core-sessions.mjs', 'core-decisions.mjs',
   'plan-rules.mjs', 'plan-material.mjs', 'collaboration-report.mjs',
   'storage.mjs', 'server.mjs', 'routes-feishu.mjs', 'routes-collaboration.mjs', 'board.html', 'classify.mjs', 'chat.mjs', 'brief.mjs', 'backend.mjs',
-  'feishu-bridge.mjs', 'feishu-transport.mjs',
+  'feishu-bridge.mjs', 'feishu-transport.mjs', 'feishu-image.mjs',
   'verification.mjs', 'readonly-analysis.mjs', 'readonly-workspace.mjs', 'opencode-agent.mjs',
   'agent.mjs', 'workspace-version.mjs', 'project-tests.mjs', 'review.mjs', 'backup.mjs',
   'models.mjs', 'autopilot.mjs'

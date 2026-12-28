@@ -250,6 +250,7 @@ export function createOpenCodeAdapter(opts = {}) {
     let sawError = false;
     let errorMessage = '';
     let usage = null;
+    let lastStepInputTokens = null;
     const steps = [];
     let current = [];
 
@@ -282,6 +283,7 @@ export function createOpenCodeAdapter(opts = {}) {
         const write = reportedNumber(tokens?.cache?.write);
         // OpenCode reports uncached input separately from cache reads and writes.
         const input = sumKnown(reportedNumber(tokens?.input), read, write);
+        if (input !== null) lastStepInputTokens = input;
         const output = reportedNumber(tokens?.output);
         const reasoning = reportedNumber(tokens?.reasoning);
         usage = mergeUsageStep(usage, {
@@ -342,6 +344,7 @@ export function createOpenCodeAdapter(opts = {}) {
           finalReason: finalReason || (sawError ? 'error' : null),
           error: errorMessage,
           usage: knownUsage(usage),
+          contextTokens: lastStepInputTokens,
           stderr,
           stdinError: stdinError ? stdinError.message : null,
           aborted

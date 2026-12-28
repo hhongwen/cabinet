@@ -2432,7 +2432,7 @@ export function createCore(dataDir) {
     resetFeishuSession, saveFeishuSession, removeFeishuBinding,
     getFeishuThread, bindFeishuThread, listFeishuThreads, setFeishuTaskCard,
     claimFeishuEvent, setFeishuEventTask, releaseFeishuEvent, pruneFeishuEvents,
-    recordFeishuUsage, summarizeFeishuUsage
+    recordFeishuUsage, summarizeFeishuUsage, countFeishuImageUsageToday
   } = feishuStore;
 
   let decisionStore;
@@ -2690,9 +2690,11 @@ export function createCore(dataDir) {
           [k, JSON.stringify(next[k])]
         );
       }
-      if (next.feishu.chat_agent !== previousFeishu.chat_agent) {
+      const scopeChanged = ['app_id', 'domain', 'owner_open_id', 'dm_enabled'].some(k => next.feishu[k] !== previousFeishu[k])
+        || JSON.stringify([...next.feishu.allowed_open_ids].sort()) !== JSON.stringify([...previousFeishu.allowed_open_ids].sort());
+      if (scopeChanged || next.feishu.chat_agent !== previousFeishu.chat_agent) {
         for (const binding of listFeishuBindings()) {
-          if (!binding.chat_agent) resetFeishuSession(binding.chat_id);
+          if (scopeChanged || !binding.chat_agent) resetFeishuSession(binding.chat_id);
         }
       }
     });
@@ -2979,7 +2981,7 @@ export function createCore(dataDir) {
     loadSettings, saveSettings, resolveRoleDefaults,
     getFeishuBinding, listFeishuBindings, listFeishuChatBindings, saveFeishuBinding, removeFeishuBinding,
     feishuSessionDir, getFeishuAgentsMd, saveFeishuAgentsMd, markFeishuAgentsMdInjected,
-    recordFeishuUsage, summarizeFeishuUsage,
+    recordFeishuUsage, summarizeFeishuUsage, countFeishuImageUsageToday,
     getFeishuStyle, saveFeishuStyle, updateFeishuStyle,
     resetFeishuSession, saveFeishuSession,
     getFeishuThread, bindFeishuThread, listFeishuThreads, setFeishuTaskCard,

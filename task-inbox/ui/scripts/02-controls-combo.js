@@ -630,7 +630,7 @@ document.querySelectorAll('#navMenu .nav-link[data-filter]').forEach(el => {
     const next = el.dataset.filter;
     navFilter = (next !== 'all' && navFilter === next) ? 'all' : next;
     navView = 'board';
-    if (navFilter === 'all') navProject = '';
+    if (navFilter === 'all') { navProject = ''; dockProjectOverride = null; }
     syncFilterUI();
     render();
     renderSidebar();

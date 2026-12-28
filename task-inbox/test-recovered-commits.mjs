@@ -132,8 +132,8 @@ try {
   await call('POST',base+'/test-evidence',{diffArtifactId:sheet.diff_id,command:'node check.mjs pass',exitCode:0,log:'manual'});
   await run();assert.ok(!sheet.recovered.testsOk);assert.equal(reviews,0);
   assert.ok(sheet.recovered.tests[0].ok);assert.ok(!sheet.recovered.tests[1].ok);
-  const incomplete=await preview([entries[0]]);
-  await register(incomplete.token,true,[entries[0]],400);
+  await preview([entries[0]],400);
+  await register(selected.token,true,[entries[0]],400);
   await call('PATCH','/api/projects/'+project.id,{test_targets:testTargets([[a,'node check.mjs pass'],[b,'node check.mjs fail']])});
   await run();assert.ok(!sheet.recovered.testsOk);assert.equal(sheet.recovered.tests[1].exit_code,1);assert.equal(reviews,0);
   await call('PATCH','/api/projects/'+project.id,{test_targets:testTargets([[a,'node check.mjs pass'],[b,'node check.mjs pass']])});
@@ -171,8 +171,8 @@ try {
   const unchanged=await call('POST',base+'/preview-recovered-commits',{deliveryId:sheet.id,repositories:entries},400);
   rejectReview=false;
   const shortened=[entries[0],{...entries[1],base:b.head,head:nextHead}];
-  const cropped=await preview(shortened);
-  await register(cropped.token,true,shortened,400);
+  await preview(shortened,400);
+  await register(selected.token,true,shortened,400);
   const extended=[entries[0],{...entries[1],head:nextHead}];
   assert.equal(sheet.recovery_committed_only,true);
   assert.deepEqual(sheet.recovery_required,extended);

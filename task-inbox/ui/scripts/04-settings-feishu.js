@@ -52,6 +52,18 @@ const ROLE_DEFAULT_LABELS = {
 const CFG_CORE_ROLES = ['plan', 'dev', 'design_review', 'impl_review'];
 let roleDefaultCombos = [];
 
+const ROLE_QUICK_GROUPS = [
+  { key: 'build', label: '规划与开发主力', roles: ['plan', 'dev'], hint: '同步设置「规划」与「开发」' },
+  { key: 'review', label: '独立审阅把关', roles: ['design_review', 'impl_review'], hint: '同步设置「方案审阅」与「实现审阅」' }
+];
+
+function syncRoleExtraVisibility(){
+  const host = $('#roleDefaults');
+  const toggle = $('#cfgRoleShowExtra');
+  if (!host || !toggle) return;
+  host.classList.toggle('role-compact', !toggle.checked);
+}
+
 function renderRoleDefaults(settings){
   const host = $('#roleDefaults');
   const rd = settings.role_defaults || {};
@@ -67,7 +79,21 @@ function renderRoleDefaults(settings){
   advancedDetails.querySelector('summary').textContent = `进阶与兜底角色（${advanced.length} 个，已自定义 ${customized} 个）`;
   if (customized) advancedDetails.open = true;
 
-  const head = '<div class="role-default-line role-default-head" aria-hidden="true"><span>角色</span><span>Agent</span><span>模型</span><span>推理档位</span><span>技能</span></div>';
+  const hasCoreExtra = CFG_CORE_ROLES.some(role => {
+    const v = rd[role] || {};
+    return !!(v.effort || v.skill);
+  });
+  const extraToggle = $('#cfgRoleShowExtra');
+  if (extraToggle) {
+    extraToggle.checked = hasCoreExtra;
+    if (!extraToggle.dataset.wired) {
+      extraToggle.dataset.wired = '1';
+      extraToggle.addEventListener('change', syncRoleExtraVisibility);
+    }
+    syncRoleExtraVisibility();
+  }
+
+  const head = '<div class="role-default-line role-default-head" aria-hidden="true"><span>角色</span><span>Agent</span><span>模型</span><span class="role-extra-col">推理档位</span><span class="role-extra-col">技能</span></div>';
   const rowMarkup = role => {
     const label = ROLE_DEFAULT_LABELS[role];
     const v = rd[role] || {};
@@ -82,16 +108,29 @@ function renderRoleDefaults(settings){
       <div><span class="cfg-label" aria-hidden="true">Agent</span>
         <select class="sel-native" data-sel="inline" aria-label="${esc(label)} Agent">${agentOpts}</select></div>
       <div><label class="cfg-label" for="c-rd-${role}">模型</label>${comboMarkup('c-rd-' + role, '留空 = 不指定')}</div>
-      <div><span class="cfg-label" aria-hidden="true">推理档位</span>
+      <div class="role-extra-col"><span class="cfg-label" aria-hidden="true">推理档位</span>
         <select class="sel-native" data-sel="inline" data-role-effort aria-label="${esc(label)} 推理档位">${effortOpts}</select></div>
-      <div><span class="cfg-label" aria-hidden="true">技能</span>
+      <div class="role-extra-col"><span class="cfg-label" aria-hidden="true">技能</span>
         <input data-role-skill aria-label="${esc(label)} 技能" placeholder="留空 = 内置默认" value="${esc(v.skill || '')}"></div>
     </div>`;
   };
+  const quickHost = $('#cfg-role-quick');
+  if (quickHost) {
+    quickHost.innerHTML = '<h3>常用快捷配置</h3>' + ROLE_QUICK_GROUPS.map(g => {
+      const agentOpts = '<option value="">默认</option><option value="opencode">OpenCode</option><option value="codex">Codex</option>';
+      return `<div class="role-quick-row" data-quick-group="${g.key}">
+        <div class="role-quick-label"><b>${esc(g.label)}</b><small data-quick-status="${g.key}">${esc(g.hint)}</small></div>
+        <select class="sel-native" data-sel="inline" data-quick-agent="${g.key}" aria-label="${esc(g.label)} Agent">${agentOpts}</select>
+        ${comboMarkup('c-rq-' + g.key, '留空 = 不指定')}
+        <button type="button" class="btn" data-quick-apply="${g.key}">应用到两个角色</button>
+      </div>`;
+    }).join('');
+  }
   $('#cfg-role-core').innerHTML = head + CFG_CORE_ROLES.map(rowMarkup).join('');
   $('#cfg-role-advanced').innerHTML = head + advanced.map(rowMarkup).join('');
   buildSels(host);
   selSync();
+  let syncRoleQuickDisplay = () => {};
   roleDefaultCombos = roles.map(role => {
     const row = host.querySelector('.role-default-row[data-role="' + role + '"]');
     const agentSel = row.querySelector('select');
@@ -114,6 +153,7 @@ function renderRoleDefaults(settings){
         beforeMax = null;
       }
       selSync();
+      syncRoleQuickDisplay();
     }
     row.querySelector('#c-rd-' + role).addEventListener('change', modelChanged);
     combo.refresh();
@@ -129,6 +169,66 @@ function renderRoleDefaults(settings){
       skillInput: row.querySelector('[data-role-skill]')
     };
   });
+
+  if (quickHost) {
+    const byRole = new Map(roleDefaultCombos.map(item => [item.role, item]));
+    let applyingGroup = false;
+    const syncQuickDisplay = () => {
+      if (applyingGroup) return;
+      for (const g of ROLE_QUICK_GROUPS) {
+        const items = g.roles.map(r => byRole.get(r)).filter(Boolean);
+        const agents = new Set(items.map(x => x.agentSel.value || ''));
+        const models = new Set(items.map(x => x.combo.value() || ''));
+        const status = quickHost.querySelector('[data-quick-status="' + g.key + '"]');
+        const qAgent = quickHost.querySelector('[data-quick-agent="' + g.key + '"]');
+        const qCombo = g._combo;
+        if (agents.size === 1 && models.size === 1) {
+          if (qAgent) qAgent.value = [...agents][0];
+          qCombo?.setValue([...models][0]);
+          qCombo?.refresh();
+          if (status) status.textContent = g.hint;
+        } else {
+          qAgent.value = '';
+          qCombo?.setValue('');
+          qCombo?.refresh();
+          if (status) status.textContent = '各角色独立配置；点击应用才会同步覆盖 Agent 和模型';
+        }
+      }
+      selSync();
+    };
+    for (const g of ROLE_QUICK_GROUPS) {
+      const qAgent = quickHost.querySelector('[data-quick-agent="' + g.key + '"]');
+      const applyGroup = () => {
+        const ag = qAgent.value || '';
+        const md = g._combo.value() || '';
+        applyingGroup = true;
+        for (const r of g.roles) {
+          const item = byRole.get(r);
+          if (!item) continue;
+          item.agentSel.value = ag;
+          item.combo.setValue(md);
+          item.combo.refresh();
+          item.agentSel.closest('.role-default-row')?.querySelector('#c-rd-' + r)?.dispatchEvent(new Event('change', { bubbles: true }));
+        }
+        applyingGroup = false;
+        selSync();
+        syncQuickDisplay();
+      };
+      g._combo = comboFrom('c-rq-' + g.key, () => qAgent.value || 'opencode', undefined, () => {});
+      quickHost.querySelector('#c-rq-' + g.key)?.setAttribute('aria-label', g.label + ' 模型');
+      quickHost.querySelector('[data-quick-apply="' + g.key + '"]')?.addEventListener('click', applyGroup);
+      qAgent.addEventListener('change', () => {
+        g._combo.setValue('');
+        g._combo.refresh();
+      });
+    }
+    syncRoleQuickDisplay = syncQuickDisplay;
+    for (const item of roleDefaultCombos) {
+      item.agentSel.addEventListener('change', syncQuickDisplay);
+      item.agentSel.closest('.role-default-row')?.querySelector('#c-rd-' + item.role)?.addEventListener('change', syncQuickDisplay);
+    }
+    syncQuickDisplay();
+  }
 }
 
 function collectRoleDefaults(){

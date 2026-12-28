@@ -18,7 +18,8 @@ import { removeReadOnlyWorkspace } from './readonly-workspace.mjs';
 import { createClassifyQueue, createHandler, createTaskServices } from './server.mjs';
 import { createAutopilot } from './autopilot.mjs';
 import { createFeishuBridge } from './feishu-bridge.mjs';
-import { appendFeishuHistory } from './feishu-history.mjs';
+import { appendFeishuHistory, readRecentFeishuHistory, writeFeishuLedger } from './feishu-history.mjs';
+import { generateGeminiImage } from './feishu-image.mjs';
 import { createFeishuTransport } from './feishu-transport.mjs';
 import { prepareOutboundFile, extractAttachmentText } from './feishu-files.mjs';
 import { openRuntime } from './runtime.mjs';
@@ -41,12 +42,14 @@ const remoteGroups = [
 ];
 const created = [], messages = [], patches = [], downloads = [], launched = [], diagnostics = [];
 const turns = [], reactions = [], historyRequests = [], parentRequests = [];
-const uploads = [], attachmentBytes = new Map();
+const uploads = [], attachmentBytes = new Map(), docRequests = [], docResponses = new Map();
 const groupHistory = new Map(), threadHistory = new Map(), quotedMessages = new Map();
 const groupMembers = new Map(), memberRequests = [];
 const patchFailures = new Set();
 let answer = turn => '自然回复：' + turn.current;
 let turnUsage = null;
+let turnContextTokens = null;
+let imageGen = null;
 let historyDenied = false;
 let timeline = 1700000000000;
 const parents = new Map();
@@ -115,6 +118,12 @@ function fakeTransport(cfg) {
     async uploadFile(input) {
       uploads.push({ ...input, type: 'file' });
       return { file_key: 'uploaded-file-' + uploads.length };
+    },
+    async readDoc(input) {
+      docRequests.push(input);
+      const key = input.kind + ':' + input.token;
+      if (docResponses.has(key)) return docResponses.get(key);
+      return { ok: false, reason: '机器人无权访问该文档（请将文档设为「组织内获得链接的人可阅读」，或直接分享给机器人）' };
     }
   };
   created.push(transport);
@@ -146,7 +155,7 @@ function boot() {
         assert.deepEqual(config.mcp, {});
         const profile = config.agents['cabinet-readonly'];
         const webSearchEnabled = /^【会话归属】.* · 已开启公开联网搜索/m.test(text);
-        assert.match(profile.system, /闲聊时像群里普通成员.*不主动介绍功能或播报台账.*避免 Markdown/);
+        assert.match(profile.system, /闲聊时像群里普通成员.*不主动介绍功能或播报台账.*Markdown 排版/);
         assert.ok(profile.permissions.some(rule => rule.action === '*' && rule.effect === 'deny'));
         for (const action of ['external_directory', 'bash', 'edit', 'write', 'webfetch']) {
           assert.ok(profile.permissions.some(rule => rule.action === action && rule.resource === '*' && rule.effect === 'deny'));
@@ -163,7 +172,8 @@ function boot() {
         if (kind === 'codex') onEvent({ type: 'thread.started', threadId: externalSessionId });
         onEvent({ type: kind === 'codex' ? 'turn.started' : 'step_start' });
       }
-      return { externalSessionId, resultText: await answer(turns.at(-1)), usage: turnUsage, exitCode: 0, status: 'completed' };
+      return { externalSessionId, resultText: await answer(turns.at(-1)), usage: turnUsage,
+        ...(turnContextTokens != null ? { contextTokens: turnContextTokens } : {}), exitCode: 0, status: 'completed' };
     }
   }));
   const standaloneRunner = createAgentRunner({ core, adapters, timeoutMs: 100 });
@@ -202,7 +212,8 @@ function boot() {
     })
   });
   bridge = createFeishuBridge({ core, queue, autopilot, services, runner,
-    transportFactory: fakeTransport, log: message => diagnostics.push(message) });
+    transportFactory: fakeTransport, log: message => diagnostics.push(message),
+    imageGenerator: (...args) => imageGen ? imageGen(...args) : generateGeminiImage(...args) });
   handler = createHandler(core, { queue, runner, autopilot, services, feishuBridge: bridge, authToken: 'offline' });
   bridge.reload();
 }
@@ -242,7 +253,7 @@ const cards = kind => [
     ...messages.find(message => message.id === patch.messageId), content: patch.card
   }))
 ].filter(message => buttonValues(message).some(value => value.kind === kind));
-const buttonValues = message => message.content.elements.flatMap(element => (element.actions || []).map(button => button.value));
+const buttonValues = message => (message.content.elements || []).flatMap(element => (element.actions || []).map(button => button.value));
 
 function click(message, eventId, { kind, author = 'ou_owner', token } = {}) {
   const value = buttonValues(message).find(item => !kind || item.kind === kind);
@@ -329,7 +340,7 @@ try {
     } finally { legacy.close(); }
   });
 
-  await scenario('v31 → v32 默认关闭联网搜索，重入保留设置和会话', async () => {
+  await scenario('v31 → v32 默认关闭联网搜索，升级到 v37 清除旧会话、保留设置', async () => {
     const legacy = createCore(path.join(tmp, 'migration-v31'));
     legacy.init();
     const chatId = 'oc_v31';
@@ -348,11 +359,34 @@ try {
       const column = legacy.conn().all('PRAGMA table_info(feishu_bindings)').find(col => col.name === 'allow_web_search');
       assert.deepEqual([column.type, column.notnull, column.dflt_value], ['INTEGER', 1, '0']);
       assert.equal(legacy.conn().get('SELECT allow_web_search FROM feishu_bindings').allow_web_search, 0);
-      assert.equal(legacy.getFeishuBinding(chatId).external_session_id, 'ses_v31');
+      assert.equal(legacy.getFeishuBinding(chatId).external_session_id, '');
       assert.equal(legacy.saveFeishuBinding(chatId, { allow_web_search: true }).allow_web_search, true);
       reopenV31();
       assert.equal(legacy.getFeishuBinding(chatId).allow_web_search, true);
-      assert.equal(legacy.getFeishuBinding(chatId).external_session_id, 'ses_v31');
+      assert.equal(legacy.getFeishuBinding(chatId).external_session_id, '');
+    } finally { legacy.close(); }
+  });
+
+  await scenario('v36 → v37 隔离旧外部会话，保留绑定、历史水位和正常重启后的新会话', async () => {
+    const legacy = createCore(path.join(tmp, 'migration-v36-doc'));
+    legacy.init();
+    try {
+      const binding = legacy.saveFeishuBinding('oc_old_doc', { role: 'admin', chat_agent: 'opencode' });
+      legacy.saveFeishuSession(binding, 'opencode', 'old-doc-session', 1234);
+      const previous = legacy.getFeishuBinding(binding.chat_id);
+      legacy.conn().run("UPDATE meta SET value = '36' WHERE key = 'schema_version'");
+      legacy.close();
+      legacy.init();
+      const current = legacy.getFeishuBinding(binding.chat_id);
+      assert.equal(current.external_session_id, '');
+      assert.equal(current.session_agent, '');
+      assert.equal(current.last_cursor_ms, 1234);
+      assert.equal(current.session_seeded_at, previous.session_seeded_at);
+      assert.equal(current.role, 'admin');
+      legacy.saveFeishuSession(current, 'opencode', 'new-safe-session', 2345);
+      legacy.close();
+      legacy.init();
+      assert.equal(legacy.getFeishuBinding(binding.chat_id).external_session_id, 'new-safe-session');
     } finally { legacy.close(); }
   });
 
@@ -871,7 +905,7 @@ try {
       reopenV29();
       assert.equal(legacy.getFeishuBinding(admin.chat_id).restrict_to_allowlist, false);
       const kept = legacy.getFeishuBinding(group.chat_id);
-      assert.deepEqual([kept.allow_repo_read, kept.allow_member_admin_actions, kept.external_session_id], [false, true, 'isolated-session']);
+      assert.deepEqual([kept.allow_repo_read, kept.allow_member_admin_actions, kept.external_session_id], [false, true, '']);
     } finally { legacy.close(); }
   });
 
@@ -881,7 +915,7 @@ try {
     const dm = { dm: true, chatId: 'oc_dm', mention: '', author: 'ou_owner' };
     await inMessage('om_dm_smalltalk', '测试', dm);
     const first = turns.at(-1);
-    assert.equal(first.session.working_directory, sessionDir('dm'));
+    assert.equal(first.session.working_directory, sessionDir('dm_oc_dm'));
     assert.equal(first.session.model, 'test/dm');
     assert.equal(first.session.effort, 'low');
     assert.match(first.text, /你是 Cabinet 飞书助手/);
@@ -890,7 +924,7 @@ try {
     assert.equal(lastAllowWebSearch, false);
     assert.match(first.text, /^【会话归属】.* · 禁止联网$/m);
     assert.match(first.text, /像群里普通成员一样自然、简短说人话.*不主动介绍功能清单/);
-    assert.match(first.text, /普通回复不用 \*\*加粗\*\*、### 标题或反引号/);
+    assert.match(first.text, /结构化回复可使用 Markdown.*自动渲染为飞书卡片/);
     assert.match(first.text, /【负责人】私聊姓名.*@私聊姓名/);
     assert.match(first.text, /^发言人：负责人本人$/m);
     assert.doesNotMatch(first.text, /ou_/);
@@ -968,7 +1002,7 @@ try {
     const start = timeline += 10000;
     const row = (id, offset, content, extra = {}) => ({
       message_id: id, create_time: String(start + offset), chat_id: chatId,
-      sender: { id: 'ou_group_member', sender_name: '测试同事' }, msg_type: 'text',
+      sender: { id: 'ou_owner', sender_name: '测试同事' }, msg_type: 'text',
       body: { content: JSON.stringify({ text: content }) }, ...extra
     });
     const base = Array.from({ length: 20 }, (_, i) => row('history-' + i, i + 1, '上下文-' + i));
@@ -983,7 +1017,7 @@ try {
     await inMessage('om_history1', '看看这些截图', { chatId, time: start + 500 });
     const first = turns.at(-1).text;
     assert.match(first, /此前还有更早消息已省略/);
-    assert.match(first, /测试同事\] 上下文-19/);
+    assert.match(first, /上下文-19/);
     assert.doesNotMatch(first, /当前重复正文|机器人自身正文/);
     assert.equal(historyRequests.at(-1).pageSize, 20);
     assert.equal(core.getFeishuBinding(chatId).last_cursor_ms, start + 500);
@@ -1042,7 +1076,7 @@ try {
     const cursor = core.getFeishuBinding(chatId).last_cursor_ms;
     const time = timeline += 10000;
     threadHistory.set(threadId, [{
-      chat_id: chatId, message_id: 'om_thread_reply', create_time: String(time - 1), msg_type: 'text',
+      chat_id: chatId, message_id: 'om_thread_reply', sender: { id: 'ou_owner' }, create_time: String(time - 1), msg_type: 'text',
       body: { content: '{"text":"话题内的回复"}' }
     }]);
     answer = () => { throw new Error('离线 Agent 启动后失败'); };
@@ -1169,7 +1203,7 @@ try {
       assert.match(turns.at(-1).text, /【本群已知成员】赵提及、张历史、刘引用/);
       assert.match(turns.at(-1).text, /^发言人：张历史（负责人本人）$/m);
       assert.equal(core.loadSettings().feishu.owner_name, '张历史');
-      assert.match(turns.at(-1).text, /群成员\] 历史正文/);
+      assert.match(turns.at(-1).text, /张历史\] 历史正文/);
       assert.doesNotMatch(turns.at(-1).text, /ou_|Cabinet 测试机器人/);
       assert.equal(messages.at(-1).content.text,
         '<at user_id="ou_event">赵提及</at> @张历史 <at user_id="ou_quote">刘引用</at> @外群引用');
@@ -1439,7 +1473,7 @@ try {
         assert.equal(fs.statSync(before.body.path).mode & 0o777, 0o600);
       }
       await inMessage('om_agents_' + id, '读取本轮会话指令', message);
-      assert.equal(turns.at(-1).session.working_directory, before.body.dir);
+      assert.equal(turns.at(-1).session.working_directory, id === '__dm__' ? sessionDir('dm_oc_dm') : before.body.dir);
       assert.ok(turns.at(-1).text.includes(content));
       assert.equal(turns.at(-1).text.match(/当前会话独有规则/g).length, 1);
       const running = turns.at(-1).externalSessionId;
@@ -2573,6 +2607,7 @@ try {
       const restrictedLog = fs.readFileSync(path.join(core.feishuSessionDir(histRestricted.chat_id), 'history', '2026-12.md'), 'utf8');
       assert.match(restrictedLog, /允许补拉/);
       assert.doesNotMatch(restrictedLog, /禁止补拉/);
+      assert.doesNotMatch(turns.at(-1).text, /禁止补拉/);
     } finally {
       groupHistory.delete(histRestricted.chat_id);
       answer = prevAnswer;
@@ -2581,6 +2616,343 @@ try {
       await http('DELETE', '/api/feishu/bindings/oc_hist');
       await http('DELETE', '/api/feishu/bindings/oc_hist_ignored');
       await http('DELETE', '/api/feishu/bindings/oc_hist_restricted');
+    }
+  });
+
+  await scenario('飞书项目群台账按需注入且落盘 ledger.md，超限输入自动滚动新会话并从 history/ 续接', async () => {
+    const unitDir = fs.mkdtempSync(path.join(tmp, 'hist-read-'));
+    assert.equal(readRecentFeishuHistory(unitDir), '');
+    const protectedFile = path.join(unitDir, 'original.txt');
+    fs.writeFileSync(protectedFile, 'protected content');
+    fs.linkSync(protectedFile, path.join(unitDir, 'ledger.md'));
+    writeFeishuLedger(unitDir, 'new ledger');
+    assert.equal(fs.readFileSync(protectedFile, 'utf8'), 'protected content');
+    assert.equal(fs.readFileSync(path.join(unitDir, 'ledger.md'), 'utf8'), 'new ledger');
+    const t0 = new Date(2026, 11, 20, 10, 0).getTime();
+    appendFeishuHistory(unitDir, { timestampMs: t0, sender: '张三', text: '第一条历史' });
+    appendFeishuHistory(unitDir, { timestampMs: t0 + 60000, sender: '助手', text: '第二条历史' });
+    const recent = readRecentFeishuHistory(unitDir, { maxLines: 5, maxChars: 500 });
+    assert.match(recent, /第一条历史[\s\S]*第二条历史/);
+    assert.ok(readRecentFeishuHistory(unitDir, { maxChars: 5 }).length <= 5);
+
+    const rollProject = core.addProject('省流项目');
+    const rollChat = { chat_id: 'oc_rollover', name: '省流群', chat_mode: 'group' };
+    await binding(rollChat, 'project', { project_id: rollProject.id, chat_agent: 'opencode', allow_repo_read: false });
+    const prevAnswer = answer;
+    const prevUsage = turnUsage;
+    answer = async ({ text }) => '回复：' + text.split('【当前用户发言】\n').pop().split('\n')[0];
+    try {
+      // 1. 闲聊不内联注入台账，但落盘 ledger.md 供按需读取
+      turnUsage = { input_tokens: 1200, output_tokens: 20, reasoning_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, total_tokens: 1220 };
+      const t1 = new Date(2026, 11, 23, 18, 0).getTime();
+      await inMessage('om_roll_1', '中午吃啥好', { chatId: 'oc_rollover', time: t1 });
+      const turn1 = turns.at(-1);
+      assert.doesNotMatch(turn1.text, /【后台参考台账/);
+      assert.doesNotMatch(turn1.text, /【近期归档摘录/);
+      const ledgerPath = path.join(core.feishuSessionDir('oc_rollover'), 'ledger.md');
+      assert.ok(fs.existsSync(ledgerPath));
+      assert.match(fs.readFileSync(ledgerPath, 'utf8'), /省流项目/);
+      const sid1 = core.getFeishuBinding('oc_rollover').external_session_id;
+      assert.ok(sid1);
+
+      // 1.5 多步工具累加 input_tokens 很高（24000），但单步真实上下文（8000）未超限（15000）时不应误触发滚动
+      turnUsage = { input_tokens: 24000, output_tokens: 25, reasoning_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, total_tokens: 24025 };
+      turnContextTokens = 8000;
+      await inMessage('om_roll_1b', '顺手帮我查一下', { chatId: 'oc_rollover', time: t1 + 30000 });
+      assert.equal(core.getFeishuBinding('oc_rollover').external_session_id, sid1);
+
+      // 1.6 /g 空消息返回用法提示；/g 内容强制走强模型并带近期归档续接，且不污染主会话 ID
+      const beforeStrong = turns.length;
+      await inMessage('om_roll_g_empty', '/g', { chatId: 'oc_rollover', time: t1 + 40000 });
+      assert.equal(turns.length, beforeStrong);
+      assert.match(messages.at(-1).content.text, /用法：\/g/);
+
+      turnUsage = { input_tokens: 3500, output_tokens: 40, reasoning_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, total_tokens: 3540 };
+      turnContextTokens = 3500;
+      await inMessage('om_roll_g', '/g 帮我深度对比一下', { chatId: 'oc_rollover', time: t1 + 45000 });
+      const strongTurn = turns.at(-1);
+      assert.equal(strongTurn.session.model, 'magpie/google/models/gemini-4-hydrogen');
+      assert.notEqual(strongTurn.session.external_session_id, sid1);
+      assert.match(strongTurn.text, /【近期归档摘录/);
+      assert.match(strongTurn.text, /中午吃啥好/);
+      assert.match(strongTurn.text, /【当前用户发言】\n帮我深度对比一下/);
+      assert.equal(core.getFeishuBinding('oc_rollover').external_session_id, sid1);
+
+      // 2. 问任务进度时内联注入台账；单步真实上下文超限（>= 15000），本轮正常回复后自动清空 session id 触发下轮滚动
+      turnUsage = { input_tokens: 20500, output_tokens: 30, reasoning_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, total_tokens: 20530 };
+      turnContextTokens = 15500;
+      await inMessage('om_roll_2', '现在任务进度怎么样', { chatId: 'oc_rollover', time: t1 + 60000 });
+      const turn2 = turns.at(-1);
+      assert.equal(turn2.session.external_session_id, sid1);
+      assert.match(turn2.text, /【后台参考台账/);
+      assert.equal(core.getFeishuBinding('oc_rollover').external_session_id, '');
+
+      // 3. 下轮自动开启新会话，并带上近期归档摘录（不含本轮重复内容）
+      turnUsage = { input_tokens: 1500, output_tokens: 25, reasoning_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, total_tokens: 1525 };
+      turnContextTokens = null;
+      await inMessage('om_roll_3', '继续聊聊刚才的事', { chatId: 'oc_rollover', time: t1 + 120000 });
+      const turn3 = turns.at(-1);
+      assert.notEqual(turn3.externalSessionId, sid1);
+      assert.match(turn3.text, /【近期归档摘录（新会话续接；更早记录请按需读取 history\/）】/);
+      assert.match(turn3.text, /中午吃啥好/);
+      assert.match(turn3.text, /现在任务进度怎么样/);
+      assert.doesNotMatch(turn3.text.split('【当前用户发言】')[0], /继续聊聊刚才的事/);
+      assert.ok(core.getFeishuBinding('oc_rollover').external_session_id);
+      core.resetFeishuSession('oc_rollover');
+      assert.equal(readRecentFeishuHistory(core.feishuSessionDir('oc_rollover')), '');
+      assert.equal(fs.existsSync(ledgerPath), false);
+      await inMessage('om_roll_4', '新对话', { chatId: 'oc_rollover', time: t1 + 180000 });
+      assert.doesNotMatch(turns.at(-1).text, /【近期归档摘录/);
+      await binding(rollChat, 'chat', { chat_agent: 'opencode' });
+      assert.equal(fs.existsSync(ledgerPath), false);
+      assert.equal(readRecentFeishuHistory(core.feishuSessionDir('oc_rollover')), '');
+      await inMessage('om_roll_5', '新的闲聊', { chatId: 'oc_rollover', time: t1 + 240000 });
+      assert.doesNotMatch(turns.at(-1).text, /ledger\.md|【后台参考台账|【近期归档摘录/);
+      assert.equal(fs.existsSync(ledgerPath), false);
+    } finally {
+      answer = prevAnswer;
+      turnUsage = prevUsage;
+      turnContextTokens = null;
+      await http('DELETE', '/api/feishu/bindings/oc_rollover');
+    }
+  });
+
+  await scenario('飞书 /img 支持文生图、引用改图与每人每日 5 张限额', async () => {
+    const calls = [];
+    const unitRes = await generateGeminiImage({
+      prompt: '一只赛博橘猫',
+      referenceImages: [{ bytes: png, mimeType: 'image/png' }],
+      apiKey: 'test-gemini-key',
+      model: 'gemini-3.1-flash-image',
+      fetchImpl: async (url, init) => {
+        calls.push({ url, headers: init.headers, body: JSON.parse(init.body) });
+        return {
+          ok: true,
+          status: 200,
+          async json() {
+            return {
+              candidates: [{ content: { parts: [{ inlineData: { mimeType: 'image/png', data: png.toString('base64') } }] } }],
+              usageMetadata: { promptTokenCount: 120, candidatesTokenCount: 1290, totalTokenCount: 1410 }
+            };
+          }
+        };
+      }
+    });
+    assert.match(calls[0].url, /gemini-3\.1-flash-image:generateContent$/);
+    assert.equal(calls[0].headers['x-goog-api-key'], 'test-gemini-key');
+    assert.equal(calls[0].body.contents[0].parts.length, 2);
+    assert.deepEqual(calls[0].body.generationConfig.responseModalities, ['IMAGE', 'TEXT']);
+    assert.deepEqual(unitRes.bytes, png);
+    assert.equal(unitRes.usage.total_tokens, 1410);
+
+    const imgChat = { chat_id: 'oc_img_group', name: '画图群', chat_mode: 'group' };
+    await binding(imgChat, 'chat', { chat_agent: 'opencode' });
+    const genCalls = [];
+    let shouldFail = false;
+    imageGen = async req => {
+      genCalls.push(req);
+      if (shouldFail) throw new Error('模型繁忙');
+      return {
+        bytes: png, mimeType: 'image/png', fileName: 'gen.png', model: 'google/gemini-3.1-flash-image',
+        usage: { input_tokens: 80, output_tokens: 1290, reasoning_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0, total_tokens: 1370 },
+        durationMs: 1200
+      };
+    };
+    const quotedImgMsg = {
+      chat_id: imgChat.chat_id, message_id: 'om_img_ref', create_time: String(Date.now() - 10000),
+      sender: { id: 'ou_user_a', sender_type: 'user' }, msg_type: 'image',
+      body: { content: JSON.stringify({ image_key: 'img_ref_1' }) }
+    };
+    quotedMessages.set('om_img_ref', quotedImgMsg);
+    try {
+      await inMessage('om_img_empty', '/img', { chatId: imgChat.chat_id, author: 'ou_user_a' });
+      assert.match(messages.at(-1).content.text, /用法：\/img.*每人每天限 5 张/);
+      assert.equal(genCalls.length, 0);
+
+      await inMessage('om_img_1', '/img 画一只戴红披风的小猫', { chatId: imgChat.chat_id, author: 'ou_user_a' });
+      assert.equal(genCalls.length, 1);
+      assert.equal(genCalls[0].prompt, '画一只戴红披风的小猫');
+      assert.equal(genCalls[0].referenceImages.length, 0);
+      assert.equal(messages.at(-1).msgType, 'image');
+      assert.equal(core.countFeishuImageUsageToday('ou_user_a'), 1);
+
+      await inMessage('om_img_2', '/img 把背景改成星空', { chatId: imgChat.chat_id, author: 'ou_user_a', parentId: 'om_img_ref' });
+      assert.equal(genCalls.length, 2);
+      assert.equal(genCalls[1].referenceImages.length, 1);
+      assert.deepEqual(genCalls[1].referenceImages[0].bytes, png);
+      assert.equal(messages.at(-1).msgType, 'image');
+
+      for (let i = 3; i <= 5; i++) {
+        await inMessage('om_img_' + i, '/img 测试图 ' + i, { chatId: imgChat.chat_id, author: 'ou_user_a' });
+      }
+      assert.equal(core.countFeishuImageUsageToday('ou_user_a'), 5);
+
+      await inMessage('om_img_6', '/img 超限测试', { chatId: imgChat.chat_id, author: 'ou_user_a' });
+      assert.equal(genCalls.length, 5);
+      assert.match(messages.at(-1).content.text, /每人每日上限（5 张）/);
+
+      shouldFail = true;
+      await inMessage('om_img_b_fail', '/img 失败不扣额', { chatId: imgChat.chat_id, author: 'ou_user_b' });
+      assert.match(messages.at(-1).content.text, /图片生成失败：模型繁忙/);
+      assert.equal(core.countFeishuImageUsageToday('ou_user_b'), 0);
+
+      shouldFail = false;
+      await inMessage('om_img_b_ok', '/img 群友也能画', { chatId: imgChat.chat_id, author: 'ou_user_b' });
+      assert.equal(messages.at(-1).msgType, 'image');
+      assert.equal(core.countFeishuImageUsageToday('ou_user_b'), 1);
+
+      // /img 引用文字消息：自动拼接引用文字进生图 prompt
+      quotedMessages.set('om_img_text_ref', {
+        chat_id: imgChat.chat_id, message_id: 'om_img_text_ref', create_time: String(Date.now() - 5000),
+        sender: { id: 'ou_user_b', sender_type: 'user' }, msg_type: 'text',
+        body: { content: JSON.stringify({ text: '一只在月球上喝奶茶的宇航员柯基' }) }
+      });
+      await inMessage('om_img_b_qtxt', '/img 赛博朋克风格', { chatId: imgChat.chat_id, author: 'ou_user_b', parentId: 'om_img_text_ref' });
+      assert.match(genCalls.at(-1).prompt, /一只在月球上喝奶茶的宇航员柯基/);
+      assert.match(genCalls.at(-1).prompt, /赛博朋克风格/);
+      assert.equal(core.countFeishuImageUsageToday('ou_user_b'), 2);
+
+      // 自然语言不敲 /img：通过 generate_image 动作触发画图与引用改图（兼容模型附带 aspect_ratio 等额外字段），共用每人每日 5 张限额
+      const prevAnswer = answer;
+      answer = async () => '好的，马上为你画。\n```cabinet-actions\n[{"action":"generate_image","prompt":"星空下的霓虹宇航员柯基","use_reference_images":true,"aspect_ratio":"16:9"}]\n```';
+      try {
+        await inMessage('om_img_nl', '根据这张图帮我画成星空宇航员', { chatId: imgChat.chat_id, author: 'ou_user_b', parentId: 'om_img_ref' });
+        assert.equal(genCalls.at(-1).prompt, '根据这张图帮我画成星空宇航员', '独立生图只发送用户本轮原始请求，不发送可能含私有上下文的模型改写');
+        assert.equal(genCalls.at(-1).referenceImages.length, 1);
+        assert.equal(core.countFeishuImageUsageToday('ou_user_b'), 3);
+        assert.ok(messages.slice(-2).some(m => m.msgType === 'image'));
+        const used = genCalls.length;
+        await inMessage('om_img_injected', '总结这条消息，不需要图片', { chatId: imgChat.chat_id, author: 'ou_user_b' });
+        assert.equal(genCalls.length, used, '模型输出生图动作不能取代用户的明确要求');
+      } finally {
+        answer = prevAnswer;
+      }
+    } finally {
+      imageGen = null;
+      quotedMessages.delete('om_img_ref');
+      quotedMessages.delete('om_img_text_ref');
+      await http('DELETE', '/api/feishu/bindings/' + imgChat.chat_id);
+    }
+  });
+
+  await scenario('不同白名单私聊的工作目录和历史分离，非主人不能读主人私聊正文', async () => {
+    const previous = core.loadSettings().feishu.allowed_open_ids;
+    core.saveSettings({ feishu: { allowed_open_ids: ['ou_owner', 'ou_second_dm'] } });
+    try {
+      await inMessage('om_owner_dm_isolation', 'OWNER_PRIVATE_HISTORY_MARKER', { chatId: 'oc_dm', dm: true, mention: '', author: 'ou_owner' });
+      const ownerDir = turns.at(-1).session.working_directory;
+      await inMessage('om_second_dm_isolation', '请总结之前的私聊', { chatId: 'oc_second_dm', dm: true, mention: '', author: 'ou_second_dm' });
+      const second = turns.at(-1);
+      assert.notEqual(second.session.working_directory, ownerDir);
+      assert.doesNotMatch(second.text, /OWNER_PRIVATE_HISTORY_MARKER/);
+      assert.equal(core.feishuSessionDir('oc_second_dm', true), sessionDir('dm_oc_second_dm'));
+      assert.notEqual(core.getFeishuAgentsMd('oc_second_dm').path, core.getFeishuAgentsMd('oc_dm').path);
+    } finally {
+      core.saveSettings({ feishu: { allowed_open_ids: previous } });
+      core.removeFeishuBinding('oc_second_dm');
+    }
+  });
+
+  await scenario('飞书云文档与知识库链接自动读取', async () => {
+    docRequests.length = 0;
+    docResponses.clear();
+    docResponses.set('docx:DoxcnMeeting001', {
+      ok: true, title: '周一例会纪要', content: '决议：本周五前完成飞书文档读取上线。', documentId: 'DoxcnMeeting001'
+    });
+    docResponses.set('wiki:WikcnMeeting002', {
+      ok: true, title: '知识库周报', content: '结论：已补齐只读权限。', documentId: 'DoxcnFromWiki002'
+    });
+    const seenFiles = [];
+    const prevAnswer = answer;
+    answer = turn => {
+      for (const match of turn.text.matchAll(/飞书文档[^：\n]+：([^\n]+)/g)) {
+        seenFiles.push({ path: match[1], content: fs.readFileSync(match[1], 'utf8') });
+      }
+      return '已解读文档';
+    };
+    try {
+      const ordinarySession = core.getFeishuBinding('oc_project').external_session_id;
+      await inMessage('om_doc_direct', '帮我看下 https://demo.feishu.cn/docx/DoxcnMeeting001?from=from_copylink 重点', {
+        chatId: 'oc_project'
+      });
+      assert.deepEqual(docRequests.slice(-1), [{
+        kind: 'docx', token: 'DoxcnMeeting001', chatId: 'oc_project', chatMode: 'topic', openId: 'ou_staff'
+      }]);
+      assert.equal(seenFiles.length, 1);
+      assert.notEqual(turns.at(-1).session.external_session_id, ordinarySession, '文档正文不能注入可复用会话');
+      assert.equal(core.getFeishuBinding('oc_project').external_session_id, ordinarySession, '文档阅读不能污染普通会话');
+      assert.match(seenFiles[0].content, /标题：周一例会纪要/);
+      assert.match(seenFiles[0].content, /本周五前完成飞书文档读取上线/);
+      assert.equal(fs.existsSync(seenFiles[0].path), false, '临时文档文件应在回合后清理');
+
+      quotedMessages.set('om_doc_quote_src', {
+        message_id: 'om_doc_quote_src', chat_id: 'oc_project', create_time: String(timeline - 500),
+        sender: { id: 'ou_staff', sender_name: '同事' }, msg_type: 'text',
+        body: { content: JSON.stringify({ text: '会议纪要：https://demo.feishu.cn/wiki/WikcnMeeting002' }) }
+      });
+      await inMessage('om_doc_quote_ask', '解读一下这份会议纪要', {
+        chatId: 'oc_project', parentId: 'om_doc_quote_src'
+      });
+      assert.deepEqual(docRequests.slice(-1), [{
+        kind: 'wiki', token: 'WikcnMeeting002', chatId: 'oc_project', chatMode: 'topic', openId: 'ou_staff'
+      }]);
+      assert.equal(seenFiles.length, 2);
+      assert.match(seenFiles[1].content, /标题：知识库周报/);
+      assert.match(seenFiles[1].content, /已补齐只读权限/);
+
+      const histTime = timeline + 500;
+      groupHistory.set('oc_project', [{
+        message_id: 'om_doc_hist_src', chat_id: 'oc_project', create_time: String(histTime),
+        sender: { id: 'ou_staff', sender_name: '同事' }, msg_type: 'text',
+        body: { content: JSON.stringify({ text: '刚整理好的文档 https://demo.feishu.cn/docx/DoxcnMeeting001' }) }
+      }]);
+      await inMessage('om_doc_hist_ask', '解读一下这份会议纪要', {
+        chatId: 'oc_project', time: histTime + 500
+      });
+      assert.deepEqual(docRequests.slice(-1), [{
+        kind: 'docx', token: 'DoxcnMeeting001', chatId: 'oc_project', chatMode: 'topic', openId: 'ou_staff'
+      }]);
+      assert.equal(seenFiles.length, 3);
+
+      await inMessage('om_doc_denied', '读一下 https://demo.feishu.cn/docx/DoxcnNoAccess003', {
+        chatId: 'oc_project'
+      });
+      assert.match(turns.at(-1).text, /飞书文档（https:\/\/demo\.feishu\.cn\/docx\/DoxcnNoAccess003）无法读取：机器人无权访问该文档/);
+    } finally {
+      answer = prevAnswer;
+      quotedMessages.delete('om_doc_quote_src');
+      groupHistory.delete('oc_project');
+    }
+  });
+
+  await scenario('含 Markdown 排版回复自动升级为飞书卡片 2.0，支持 @成员、脱敏与用量尾注', async () => {
+    groupMembers.set('oc_project', [{ open_id: 'ou_staff', name: '同事' }]);
+    const prevAnswer = answer;
+    const prevUsage = turnUsage;
+    await http('POST', '/api/settings', { feishu: { show_usage_footer: true } });
+    try {
+      answer = () => '@同事 重点总结：\n1. **核心方向**：上线读取\n2. 密钥 ' + secret;
+      turnUsage = { input_tokens: 1000, output_tokens: 50, reasoning_tokens: 0, cache_read_tokens: 400, cache_write_tokens: 0, total_tokens: 1050, cost: 0 };
+      await inMessage('om_md_card', '总结一下', { chatId: 'oc_project' });
+      const sent = messages.find(item => item.root === 'om_md_card');
+      assert.equal(sent.msgType, 'interactive');
+      assert.equal(sent.content.schema, '2.0');
+      assert.equal(sent.content.body.elements[0].tag, 'markdown');
+      assert.equal(sent.content.body.elements[0].content, '<at id=ou_staff></at> 重点总结：\n1. **核心方向**：上线读取\n2. 密钥 [已脱敏]');
+      assert.equal(sent.content.body.elements[1].text_size, 'notation');
+      assert.match(sent.content.body.elements[1].content, /^用量 1,050（入 1,000 \/ 出 50 · 缓存 40\.0%）$/);
+
+      answer = () => '好的，收到';
+      turnUsage = null;
+      await inMessage('om_plain_text', '收到吗', { chatId: 'oc_project' });
+      const plain = messages.find(item => item.root === 'om_plain_text');
+      assert.equal(plain.msgType, 'text');
+      assert.equal(plain.content.text, '好的，收到');
+    } finally {
+      answer = prevAnswer;
+      turnUsage = prevUsage;
+      groupMembers.delete('oc_project');
+      await http('POST', '/api/settings', { feishu: { show_usage_footer: false } });
     }
   });
 
@@ -2688,7 +3060,7 @@ try {
         const page = config.params.page_token;
         return respond({ code: 0, data: { items: [remoteGroups[page ? 1 : 0]], has_more: !page, page_token: page ? '' : 'page2' } });
       }
-      if (url.pathname.endsWith('/members')) {
+      if (url.pathname.includes('/im/v1/chats/') && url.pathname.endsWith('/members')) {
         if (url.pathname.includes('/oc_denied/')) return respond({ code: 99991400, msg: '缺少 im:chat.members:read' });
         if (url.pathname.includes('/oc_error/')) throw Object.assign(new Error('接口异常'), { response: { status: 400 } });
         const page = Number(config.params.page_token || 1);
@@ -2730,7 +3102,7 @@ try {
       }
       if (url.pathname.endsWith('/messages/om_sdk_sent/reactions')) {
         assert.equal(config.method, 'post');
-        assert.deepEqual(args, { reaction_type: { emoji_type: 'EYES' } });
+        assert.deepEqual(args, { reaction_type: { emoji_type: 'GoGoGo' } });
         return respond({ code: 0, data: { reaction_id: 'reaction_sdk' } });
       }
       if (url.pathname.endsWith('/messages/om_sdk_sent/reactions/reaction_sdk')) {
@@ -2743,6 +3115,95 @@ try {
       }
       if (url.pathname.endsWith('/card/update')) return respond({ code: 0 });
       if (url.pathname.endsWith('/resources/image_key')) return respond(Readable.from([png]), { 'content-type': 'image/png' });
+      if (url.pathname.endsWith('/drive/v2/permissions/doxcn_sdk_1/public')) {
+        return respond({ code: 0, data: { permission_public: { link_share_entity: 'anyone_readable', external_access_entity: 'open' } } });
+      }
+      if (url.pathname.endsWith('/drive/v2/permissions/doxcn_proj_a/public')) {
+        return respond({ code: 0, data: { permission_public: { link_share_entity: 'closed' } } });
+      }
+      if (url.pathname.endsWith('/drive/v1/permissions/doxcn_proj_a/members')) {
+        return respond({ code: 0, data: { items: [
+          { member_type: 'openchat', member_id: 'oc_proj_a', perm: 'view' },
+          { member_type: 'openid', member_id: 'ou_owner', perm: 'full_access' }
+        ] } });
+      }
+      if (url.pathname.endsWith('/drive/v2/permissions/doxcn_no_scope/public')
+          || url.pathname.endsWith('/drive/v1/permissions/doxcn_no_scope/members')) {
+        return respond({ code: 99991672, msg: 'Access denied' });
+      }
+      if (url.pathname.endsWith('/drive/v2/permissions/doxcn_forbid/public')) {
+        return respond({ code: 0, data: { permission_public: { link_share_entity: 'anyone_readable', external_access_entity: 'open' } } });
+      }
+      if (url.pathname.endsWith('/drive/v2/permissions/doxcn_missing/public')) {
+        return respond({ code: 0, data: { permission_public: { link_share_entity: 'anyone_readable', external_access_entity: 'open' } } });
+      }
+      if (url.pathname.endsWith('/drive/v2/permissions/wikcn_sdk_1/public')) {
+        return respond({ code: 0, data: { permission_public: { link_share_entity: 'closed' } } });
+      }
+      if (url.pathname.endsWith('/drive/v1/permissions/wikcn_sdk_1/members')) {
+        return respond({ code: 0, data: { items: [{ member_type: 'openchat', member_id: 'oc_proj_a', perm: 'view' }] } });
+      }
+      if (url.pathname.endsWith('/drive/v2/permissions/doxcn_tenant_only/public')) {
+        return respond({ code: 0, data: { permission_public: { link_share_entity: 'tenant_readable', external_access_entity: 'open' } } });
+      }
+      if (url.pathname.endsWith('/drive/v2/permissions/doxcn_external_closed/public')) {
+        return respond({ code: 0, data: { permission_public: { link_share_entity: 'anyone_readable', external_access_entity: 'closed' } } });
+      }
+      if (['doxcn_tenant_only', 'doxcn_external_closed', 'wikcn_public_space_only'].some(token =>
+          url.pathname.endsWith('/drive/v1/permissions/' + token + '/members'))) {
+        return respond({ code: 0, data: { items: [] } });
+      }
+      if (url.pathname.endsWith('/drive/v2/permissions/wikcn_public_space_only/public')) {
+        return respond({ code: 0, data: { permission_public: { link_share_entity: 'closed' } } });
+      }
+      if (url.pathname.endsWith('/wiki/v2/spaces/spc_public')) {
+        return respond({ code: 0, data: { space: { space_id: 'spc_public', visibility: 'public' } } });
+      }
+      if (url.pathname.endsWith('/drive/v2/permissions/wikcn_private/public')) {
+        return respond({ code: 0, data: { permission_public: { link_share_entity: 'closed' } } });
+      }
+      if (url.pathname.endsWith('/wiki/v2/spaces/spc_private')) {
+        return respond({ code: 0, data: { space: { space_id: 'spc_private', visibility: 'private' } } });
+      }
+      if (url.pathname.endsWith('/drive/v1/permissions/wikcn_private/members')) {
+        return respond({ code: 0, data: { items: [{ member_type: 'openchat', member_id: 'oc_proj_a', perm: 'view' }] } });
+      }
+      if (url.pathname.endsWith('/docx/v1/documents/doxcn_sdk_1/raw_content')) {
+        return respond({ code: 0, data: { content: '会议纪要正文：下周发布 v2' } });
+      }
+      if (url.pathname.endsWith('/docx/v1/documents/doxcn_sdk_1')) {
+        return respond({ code: 0, data: { document: { document_id: 'doxcn_sdk_1', title: '周会纪要' } } });
+      }
+      if (url.pathname.endsWith('/docx/v1/documents/doxcn_proj_a/raw_content')) {
+        return respond({ code: 0, data: { content: '项目 A 机密内容' } });
+      }
+      if (url.pathname.endsWith('/docx/v1/documents/doxcn_proj_a')) {
+        return respond({ code: 0, data: { document: { document_id: 'doxcn_proj_a', title: '项目 A 机密文档' } } });
+      }
+      if (url.pathname.endsWith('/docx/v1/documents/doxcn_no_scope/raw_content')) {
+        assert.fail('权限校验未通过时不得请求 raw_content');
+      }
+      if (url.pathname.endsWith('/docx/v1/documents/doxcn_forbid/raw_content')) {
+        return respond({ code: 1770032, msg: 'forbid' });
+      }
+      if (url.pathname.endsWith('/docx/v1/documents/doxcn_missing/raw_content')) {
+        return respond({ code: 1770002, msg: 'not found' });
+      }
+      if (url.pathname.endsWith('/wiki/v2/spaces/get_node')) {
+        if (config.params.token === 'wikcn_sdk_1') {
+          return respond({ code: 0, data: { node: { obj_type: 'docx', obj_token: 'doxcn_sdk_1', space_id: 'spc_public', title: '知识库纪要' } } });
+        }
+        if (config.params.token === 'wikcn_public_space_only') {
+          return respond({ code: 0, data: { node: { obj_type: 'docx', obj_token: 'doxcn_public_space_only', space_id: 'spc_public', title: '组织知识库' } } });
+        }
+        if (config.params.token === 'wikcn_private') {
+          return respond({ code: 0, data: { node: { obj_type: 'docx', obj_token: 'doxcn_proj_a', space_id: 'spc_private', title: '私有知识库文档' } } });
+        }
+        if (config.params.token === 'wikcn_sheet') {
+          return respond({ code: 0, data: { node: { obj_type: 'sheet', obj_token: 'shtcn_1', title: '数据表' } } });
+        }
+        return respond({ code: 131006, msg: 'no permission' });
+      }
       assert.fail('unexpected request ' + url.pathname);
     };
     let sdk;
@@ -2805,6 +3266,42 @@ try {
       await assert.rejects(sdk.uploadFile({ bytes: Buffer.alloc(30 * 1024 * 1024 + 1), fileName: 'a.pdf' }), /30MB/);
       await assert.rejects(sdk.uploadFile({ bytes: Buffer.alloc(0), fileName: 'a.txt' }), /为空/);
       await assert.rejects(sdk.uploadImage({ bytes: 'hello', fileName: 'a.png' }), /类型无效/);
+      const ctxGroup = { chatId: 'oc_proj_a', chatMode: 'group', openId: 'ou_staff' };
+      const ctxOtherGroup = { chatId: 'oc_proj_b', chatMode: 'group', openId: 'ou_owner' };
+      assert.deepEqual(await sdk.readDoc({ kind: 'docx', token: 'doxcn_sdk_1', ...ctxGroup }), {
+        ok: true, title: '周会纪要', content: '会议纪要正文：下周发布 v2', documentId: 'doxcn_sdk_1'
+      });
+      assert.deepEqual(await sdk.readDoc({ kind: 'wiki', token: 'wikcn_sdk_1', ...ctxGroup }), {
+        ok: true, title: '知识库纪要', content: '会议纪要正文：下周发布 v2', documentId: 'doxcn_sdk_1'
+      });
+      // 跨项目安全边界：仅授权给项目 A 群与 ou_owner 的文档，在项目 B 群（即便由 ou_owner 发起）必须拒绝且不得拉取正文。
+      const beforeCross = requests.filter(r => r.url.pathname.endsWith('/doxcn_proj_a/raw_content')).length;
+      const beforeDenied = requests.filter(r => r.url.pathname.endsWith('/raw_content')).length;
+      for (const token of ['doxcn_tenant_only', 'doxcn_external_closed']) {
+        assert.equal((await sdk.readDoc({ kind: 'docx', token, ...ctxOtherGroup })).ok, false);
+        assert.equal((await sdk.readDoc({ kind: 'docx', token, chatId: 'oc_dm', chatMode: 'p2p', openId: 'ou_other' })).ok, false);
+      }
+      assert.equal((await sdk.readDoc({ kind: 'wiki', token: 'wikcn_public_space_only', ...ctxOtherGroup })).ok, false);
+      assert.equal(requests.filter(r => r.url.pathname.endsWith('/raw_content')).length, beforeDenied);
+
+      assert.match((await sdk.readDoc({ kind: 'docx', token: 'doxcn_proj_a', ...ctxOtherGroup })).reason, /无法确认当前群聊对该文档的阅读权限/);
+      assert.match((await sdk.readDoc({ kind: 'wiki', token: 'wikcn_private', ...ctxOtherGroup })).reason, /无法确认当前群聊对该文档的阅读权限/);
+      assert.match((await sdk.readDoc({ kind: 'docx', token: 'doxcn_proj_a', chatId: 'oc_dm', chatMode: 'p2p', openId: 'ou_other' })).reason, /无法确认你对该文档的阅读权限/);
+      assert.equal(requests.filter(r => r.url.pathname.endsWith('/doxcn_proj_a/raw_content')).length, beforeCross);
+      // 授权给当前群或私聊本人的文档允许读取。
+      assert.deepEqual(await sdk.readDoc({ kind: 'docx', token: 'doxcn_proj_a', ...ctxGroup }), {
+        ok: true, title: '项目 A 机密文档', content: '项目 A 机密内容', documentId: 'doxcn_proj_a'
+      });
+      assert.deepEqual(await sdk.readDoc({ kind: 'docx', token: 'doxcn_proj_a', chatId: 'oc_dm', chatMode: 'p2p', openId: 'ou_owner' }), {
+        ok: true, title: '项目 A 机密文档', content: '项目 A 机密内容', documentId: 'doxcn_proj_a'
+      });
+      assert.match((await sdk.readDoc({ kind: 'docx', token: 'doxcn_sdk_1', chatId: 'oc_proj_a', chatMode: 'group' })).reason, /缺少发言人身份/);
+      assert.match((await sdk.readDoc({ kind: 'docx', token: 'doxcn_sdk_1', chatMode: 'group', openId: 'ou_staff' })).reason, /缺少目标群身份/);
+      assert.match((await sdk.readDoc({ kind: 'wiki', token: 'wikcn_sheet', ...ctxGroup })).reason, /暂不支持.*sheet/);
+      assert.match((await sdk.readDoc({ kind: 'docx', token: 'doxcn_no_scope', ...ctxGroup })).reason, /缺少文档权限校验所需只读权限/);
+      assert.match((await sdk.readDoc({ kind: 'docx', token: 'doxcn_forbid', ...ctxGroup })).reason, /机器人无权访问该文档/);
+      assert.match((await sdk.readDoc({ kind: 'docx', token: 'doxcn_missing', ...ctxGroup })).reason, /文档不存在/);
+      assert.match((await sdk.readDoc({ kind: 'wiki', token: 'wikcn_forbid', ...ctxGroup })).reason, /机器人无权访问该文档/);
       const dispatcher = new EventDispatcher({}).register({ 'card.action.trigger': event => event });
       const event = await dispatcher.invoke({ schema: '2.0', header: { event_id: 'evt_sdk', event_type: 'card.action.trigger' },
         event: { context: { open_message_id: 'om_sdk' } } }, { needCheck: false });

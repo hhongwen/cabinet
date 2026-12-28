@@ -326,6 +326,9 @@ async function drRunProjectTest(button){
 
 $('#drClose')?.addEventListener('click', drClose);
 $('#drUnmerge')?.addEventListener('click', () => drUnmerge(drTask));
+$('#drOverview').addEventListener('input', e => {
+  if (e.target.id === 'drRecoveryRepos') { const preview = $('#drRecoveryPreview'); if (preview) preview.innerHTML = ''; }
+});
 $('#drOverview').addEventListener('change', e => {
   const input = e.target;
   if (input.dataset.flowModel) drFlowModels[input.dataset.flowModel] = input.value;
@@ -369,6 +372,11 @@ $('#drawer').addEventListener('click', async e => {
     await openSettings();
     if (!$('#cfg').open) return;
     showCfgTab($('#cfg-tab-roles'));
+    const extraToggle = $('#cfgRoleShowExtra');
+    if (extraToggle && !extraToggle.checked) {
+      extraToggle.checked = true;
+      if (typeof syncRoleExtraVisibility === 'function') syncRoleExtraVisibility();
+    }
     const role = btn.dataset.reviewSettings;
     if (role === 'design_review_strong') $('#roleDefaults .cfg-role-more').open = true;
     const row = $('#roleDefaults [data-role="' + role + '"]');
@@ -957,6 +965,7 @@ function openProjectEditor(id){
   projModelCombo.refresh();
   $('#p-test-command').value = p?.test_command || '';
   $('#p-test-targets').value = (p?.test_targets || []).map(t => t.workspace + ' | ' + t.command).join('\n');
+  renderProjectTestRows();
   $('#p-discover-tests').disabled=!p;$('#p-discover-result').textContent=p?'':'先保存项目目录，再自动识别仓库。';
   $('#p-verify').checked = !!p?.verify_enabled;
   projVerifyModelCombo.setValue(p?.verify_model || '');
@@ -981,6 +990,53 @@ function openProjectEditor(id){
   $('#projDlg').showModal();
 }
 
+function parseProjectTestTargetLines(raw){
+  return String(raw || '').split(/\r?\n/).map(line => line.trim()).filter(Boolean).map(line => {
+    const at = line.indexOf('|');
+    if (at <= 0) return { workspace: line, command: '' };
+    return { workspace: line.slice(0, at).trim(), command: line.slice(at + 1).trim() };
+  });
+}
+
+function syncProjectTestTargetsFromRows(){
+  const host = $('#p-test-rows');
+  if (!host) return;
+  const lines = [...host.querySelectorAll('.test-target-row')].map(row => {
+    const ws = row.dataset.workspace || '';
+    const cmd = row.querySelector('input')?.value.trim() || '';
+    return ws ? (cmd ? ws + ' | ' + cmd : ws) : '';
+  }).filter(Boolean);
+  $('#p-test-targets').value = lines.join('\n');
+}
+
+function renderProjectTestRows(){
+  const host = $('#p-test-rows');
+  if (!host) return;
+  const items = parseProjectTestTargetLines($('#p-test-targets').value);
+  if (!items.length) {
+    host.innerHTML = '';
+    return;
+  }
+  host.innerHTML = items.map((item, idx) => {
+    const name = item.workspace.split(/[\\/]/).filter(Boolean).pop() || item.workspace;
+    return '<div class="test-target-row" data-workspace="' + esc(item.workspace) + '">'
+      + '<span class="test-target-name" title="' + esc(item.workspace) + '">' + esc(name) + '</span>'
+      + '<input type="text" class="test-target-cmd" aria-label="' + esc(name + ' 测试命令') + '" value="'
+      + esc(item.command) + '" placeholder="npm test" spellcheck="false">'
+      + '<button type="button" class="icon-btn test-target-del" data-del-idx="' + idx + '" title="移除该仓库" aria-label="移除 ' + esc(name) + '">✕</button>'
+      + '</div>';
+  }).join('');
+}
+
+$('#p-test-rows')?.addEventListener('input', syncProjectTestTargetsFromRows);
+$('#p-test-rows')?.addEventListener('click', e => {
+  const btn = e.target.closest('.test-target-del');
+  if (!btn) return;
+  btn.closest('.test-target-row')?.remove();
+  syncProjectTestTargetsFromRows();
+});
+$('#p-test-targets')?.addEventListener('input', renderProjectTestRows);
+
 $('#p-discover-tests').addEventListener('click',async()=>{
   const editor=projectEditor;if(!editor?.id)return;
   const btn=$('#p-discover-tests');btn.disabled=true;
@@ -991,6 +1047,7 @@ $('#p-discover-tests').addEventListener('click',async()=>{
     const seen=new Set(lines.map(line=>line.split('|')[0].trim()));
     for(const r of result.repositories||[])if(r.command&&!seen.has(r.workspace))lines.push(r.workspace+' | '+r.command);
     $('#p-test-targets').value=lines.join('\n');
+    renderProjectTestRows();
     const missing=(result.repositories||[]).filter(r=>!r.command).map(r=>r.workspace);
     $('#p-discover-result').textContent='发现 '+(result.repositories||[]).length+' 个仓库。请核对建议命令后保存；不会自动执行。'+(missing.length?' 无法推断命令：'+missing.join('、'):'');
   }catch(e){if(projectEditor===editor)$('#p-discover-result').textContent='识别失败：'+e.message;}
@@ -1200,6 +1257,7 @@ $('#project').addEventListener('change', e => {
   // 顶部筛选条的项目下拉和侧栏项目行是同一个状态（navProject），
   // 两处各存一份的话会出现「侧栏高亮着 A、下拉写着 B」
   navProject = e.target.value;
+  dockProjectOverride = null;
   navFilter = 'all';
   navView = 'board';       // 筛选项目就等于回看板：待澄清/归档没有「项目」这一维
   syncFilterUI();
@@ -1212,6 +1270,7 @@ $('#fltSearch')?.addEventListener('input', e => { filters.q = e.target.value.tri
 $('#fltReset').addEventListener('click', () => {
   filters = { project:'', priority:'', category:'', q:'' };
   navProject = '';
+  dockProjectOverride = null;
   $('#priority').value = '';
   $('#category').value = '';
   if ($('#fltSearch')) $('#fltSearch').value = '';

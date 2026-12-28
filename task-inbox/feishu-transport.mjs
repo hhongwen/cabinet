@@ -10,9 +10,34 @@ const NETWORK_ERRORS = new Set([
 
 function checked(result) {
   if (result?.code !== undefined && result.code !== 0) {
-    throw new Error(`飞书接口返回 ${result.code}：${result.msg || '请求失败'}`);
+    const error = new Error(`飞书接口返回 ${result.code}：${result.msg || '请求失败'}`);
+    error.feishuCode = result.code;
+    throw error;
   }
   return result;
+}
+
+const PUBLIC_READ_SHARE = new Set(['anyone_readable', 'anyone_editable']);
+const READ_PERMS = new Set(['view', 'edit', 'full_access']);
+
+function formatDocError(error) {
+  const data = error?.response?.data;
+  const code = Number(data?.code ?? error?.feishuCode);
+  const status = Number(error?.response?.status);
+  if (code === 99991672) {
+    return '应用缺少飞书文档只读权限（请确认已开通 docx:document:readonly / wiki:wiki:readonly / docs:permission.setting:readonly / docs:permission.member:readonly 并发布版本）';
+  }
+  if (code === 1770032 || code === 131006 || status === 403) {
+    return '机器人无权访问该文档（请由文档所有者核对当前会话及机器人的阅读权限）';
+  }
+  if (code === 1770002 || code === 131005 || status === 404) {
+    return '文档不存在或已被删除';
+  }
+  return String(data?.msg || error?.message || '无法读取飞书文档');
+}
+
+function isMissingScopeError(error) {
+  return Number(error?.response?.data?.code ?? error?.feishuCode) === 99991672;
 }
 
 export async function createFeishuTransport(settings) {
@@ -191,7 +216,7 @@ export async function createFeishuTransport(settings) {
     return data?.items?.find(item => item.message_id === messageId) || null;
   }
 
-  async function addReaction({ messageId, emojiType = 'EYES' }) {
+  async function addReaction({ messageId, emojiType = 'GoGoGo' }) {
     const { data } = await api(() => messageReaction.create({
       path: { message_id: messageId }, data: { reaction_type: { emoji_type: emojiType } }
     }));
@@ -234,6 +259,78 @@ export async function createFeishuTransport(settings) {
     });
   }
 
+  async function verifyDocAccess({ type, token, chatId, chatMode, openId }) {
+    if (!openId) return { ok: false, reason: '缺少发言人身份，已拒绝读取飞书文档' };
+    const isDm = chatMode === 'p2p';
+    if (!isDm && !chatId) return { ok: false, reason: '缺少目标群身份，已拒绝读取飞书文档' };
+    let missingScope = false;
+    try {
+      const pub = await api(() => client.drive.v2.permissionPublic.get({ path: { token }, params: { type } }));
+      const permission = pub?.data?.permission_public;
+      // Tenant-only links and public wiki spaces do not prove that the recipient
+      // (especially an external group or a document owned by another tenant) can read.
+      // Accept genuinely public links only when external access is explicitly open.
+      if (PUBLIC_READ_SHARE.has(permission?.link_share_entity)
+          && permission.external_access_entity === 'open') return { ok: true };
+    } catch (e) {
+      if (isMissingScopeError(e)) missingScope = true;
+    }
+    try {
+      const members = await api(() => client.drive.v1.permissionMember.list({ path: { token }, params: { type } }));
+      const items = Array.isArray(members?.data?.items) ? members.data.items : [];
+      const matched = items.some(item => READ_PERMS.has(item?.perm) && (isDm
+        ? (item?.member_type === 'openid' && item?.member_id === openId)
+        : (item?.member_type === 'openchat' && item?.member_id === chatId)));
+      if (matched) return { ok: true };
+    } catch (e) {
+      if (isMissingScopeError(e)) missingScope = true;
+    }
+    if (missingScope) {
+      return {
+        ok: false,
+        reason: '应用缺少文档权限校验所需只读权限（请开通 docs:permission.setting:readonly / docs:permission.member:readonly 并发布版本）'
+      };
+    }
+    return {
+      ok: false,
+      reason: isDm
+        ? '无法确认你对该文档的阅读权限，已拒绝读取（请联系文档所有者确认并授予你本人的阅读权限）'
+        : '无法确认当前群聊对该文档的阅读权限，已拒绝读取（请联系文档所有者确认并授予当前群聊的阅读权限）'
+    };
+  }
+
+  async function readDoc({ kind, token, chatId, chatMode, openId }) {
+    try {
+      let docToken = token;
+      let title = '';
+      if (kind === 'wiki') {
+        const { data } = await api(() => client.wiki.v2.space.getNode({ params: { token } }));
+        const node = data?.node;
+        if (!node?.obj_token) return { ok: false, reason: '无法解析知识库节点' };
+        title = String(node.title || '');
+        if (node.obj_type !== 'docx') {
+          return { ok: false, reason: `暂不支持读取知识库中的 ${node.obj_type || '未知'} 类型文档（目前仅支持云文档 docx）` };
+        }
+        docToken = node.obj_token;
+      }
+      const access = await verifyDocAccess({
+        type: kind === 'wiki' ? 'wiki' : 'docx',
+        token: kind === 'wiki' ? token : docToken,
+        chatId, chatMode, openId
+      });
+      if (!access.ok) return access;
+      const raw = await api(() => client.docx.v1.document.rawContent({ path: { document_id: docToken } }));
+      if (!title) {
+        const meta = await api(() => client.docx.v1.document.get({ path: { document_id: docToken } })).catch(() => null);
+        title = String(meta?.data?.document?.title || '');
+      }
+      return { ok: true, title, content: String(raw?.data?.content || ''), documentId: docToken };
+    } catch (e) {
+      return { ok: false, reason: formatDocError(e) };
+    }
+  }
+
   return { start, stop, testConnection, listChats, sendMessage, replyMessage, patchCard, updateCardByToken,
-    listChatMembers, listMessages, getMessage, addReaction, deleteReaction, downloadMessageResource, uploadImage, uploadFile };
+    listChatMembers, listMessages, getMessage, addReaction, deleteReaction, downloadMessageResource,
+    uploadImage, uploadFile, readDoc };
 }

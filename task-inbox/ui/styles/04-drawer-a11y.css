@@ -803,3 +803,43 @@ body.solo #collapseBtn{display:none}
 }
 .flt-search:focus{outline:none;border-color:var(--focus);box-shadow:var(--ctl-inset-shadow),var(--ctl-focus-ring)}
 .flt-search.on{border-color:var(--orange-soft-edge)}
+
+.flow-steps{list-style:none;margin:6px 0 4px;padding:0;display:flex;flex-wrap:wrap;gap:6px 12px}
+.flow-step{display:inline-flex;align-items:center;gap:5px;font-size:12px;color:var(--text-3)}
+.flow-step.is-done{color:var(--ok-text)}
+.flow-step.is-active{color:var(--text-1);font-weight:600}
+.flow-step-mark{font:11px var(--font-mono)}
+.dr-reality-bar{display:flex;flex-wrap:wrap;gap:6px;margin:4px 0 8px}
+.dr-recovery-list{display:grid;gap:6px;margin:6px 0}
+.dr-recovery-item{padding:6px 8px;border:1px solid var(--hair);border-radius:var(--radius-sm);background:var(--table-bg)}
+.dr-signoff-hint{margin:6px 0 0;color:var(--text-2)}
+
+.role-quick{display:grid;gap:8px;margin-bottom:12px}
+.role-quick h3{margin:0;font-size:12px}
+.role-quick-row{
+  display:grid;grid-template-columns:minmax(110px,1fr) 92px minmax(0,1.4fr) auto;
+  gap:8px;align-items:center;
+}
+.role-quick-label{display:grid;gap:2px;min-width:0}
+.role-quick-label b{font-size:12px;color:var(--text-1);font-weight:600}
+.role-quick-label small{font-size:11px;color:var(--text-3)}
+.role-quick-row .sel-btn,.role-quick-row input{width:100%;min-width:0;height:32px;font-size:11.5px}
+.role-core-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin:8px 0 6px}
+.role-core-head h3{margin:0}
+.role-extra-toggle{font-size:11.5px;color:var(--text-2)}
+.role-compact .role-default-line{grid-template-columns:96px 96px minmax(0,1fr)}
+.role-compact .role-extra-col{display:none}
+@media (max-width:639px){
+  .role-quick-row{grid-template-columns:1fr;gap:6px;padding-bottom:8px;border-bottom:1px solid var(--line)}
+  .role-quick-row:last-child{border-bottom:0;padding-bottom:0}
+  .role-compact .role-default-line{grid-template-columns:96px minmax(0,1fr) minmax(0,1.6fr)}
+}
+
+.side-more{margin-top:2px}
+.side-more-sum{list-style:none;color:var(--text-3)}
+.side-more-sum::-webkit-details-marker{display:none}
+.side-more-sum::after{content:'▸';font-size:10px;color:var(--text-4);transition:transform .14s ease}
+.side-more[open] > .side-more-sum::after{transform:rotate(90deg)}
+.side-more-body{display:grid;gap:1px;padding-left:10px;margin-top:2px}
+.sidebar.collapsed .side-more-sum::after{display:none}
+.sidebar.collapsed .side-more-body{padding-left:0}

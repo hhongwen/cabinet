@@ -995,6 +995,22 @@ function say(t, cls){
   }, SAY_TTL);
 }
 
+let dockProjectOverride = null;
+
+function syncDockProject(){
+  const sel = $('#dockProject');
+  if (!sel) return;
+  const projects = (store.projects || []).filter(p => !p.archived_at && !isInbox(p.name));
+  if (dockProjectOverride && !projects.some(p => p.name === dockProjectOverride)) dockProjectOverride = '';
+  const target = dockProjectOverride !== null ? dockProjectOverride : (navProject && !isInbox(navProject) ? navProject : '');
+  const opts = ['<option value="">自动归类</option>'].concat(
+    projects.map(p => '<option value="' + esc(p.name) + '"' + (p.name === target ? ' selected' : '') + '>' + esc(p.name) + '</option>')
+  ).join('');
+  if (sel.innerHTML !== opts) sel.innerHTML = opts;
+  sel.value = projects.some(p => p.name === target) ? target : '';
+  refreshGo();
+}
+
 function refreshGo(){
   const empty = !$('#text').value.trim() && !images.length && !files.length;
   $('#go').disabled = empty || captureSubmitting;
@@ -1003,7 +1019,8 @@ function refreshGo(){
 }
 
 function captureProject(){
-  return (store.projects || []).find(p => p.name === navProject && !p.archived_at);
+  const name = dockProjectOverride !== null ? dockProjectOverride : navProject;
+  return (store.projects || []).find(p => p.name === name && !p.archived_at);
 }
 
 function humanSize(n){
@@ -1177,4 +1194,8 @@ $('#text').addEventListener('paste', async e => {
 });
 $('#go').addEventListener('click', () => submit());
 $('#fastGo').addEventListener('click', () => submit(true));
+$('#dockProject')?.addEventListener('change', e => {
+  dockProjectOverride = e.target.value || '';
+  refreshGo();
+});
 

@@ -605,12 +605,16 @@ function renderSidebar(){
 
   // 状态高亮。以前 `&& !navProject` 让「选了项目就谁都不高亮」——
   // 项目行自己有一份高亮，状态行不该因为项目被选中就集体熄灭。
-  document.querySelectorAll('#navMenu .nav-link').forEach(el => {
+  document.querySelectorAll('#navMenu .nav-link[data-view], #navMenu .nav-link[data-filter]').forEach(el => {
     const isView = !!el.dataset.view;
     el.classList.toggle('active',
       isView ? navView === el.dataset.view
              : navView === 'board' && el.dataset.filter === navFilter);
   });
+  const statusMore = $('#navStatusMore');
+  if (statusMore && navView === 'board' && ['todo', 'doing', 'done'].includes(navFilter)) {
+    statusMore.open = true;
+  }
   const archive = $('#cntArch');
   archive.classList.toggle('active', navView === 'archived');
   archive.setAttribute('aria-pressed', String(navView === 'archived'));
@@ -649,6 +653,7 @@ function renderSidebar(){
     el.addEventListener('click', () => {
       const name = el.dataset.proj;
       navProject = navProject === name ? '' : name;
+      if (typeof dockProjectOverride !== 'undefined') dockProjectOverride = null;
       navView = 'board';
       navFilter = navProject ? 'all' : navFilter;
       syncFilterUI();
@@ -658,6 +663,7 @@ function renderSidebar(){
   });
 
   bindProjectDrag();
+  if (typeof syncDockProject === 'function') syncDockProject();
 }
 
 /* ---------------- 侧栏项目拖拽排序 ----------------
@@ -1007,7 +1013,7 @@ function bindNavViews(){
     el.addEventListener('click', () => {
       navView = el.dataset.view;
       if (navView === 'home') navFilter = 'all';
-      navProject = '';                  // 视图切换退出项目筛选，否则会看到空列表
+      navProject = ''; dockProjectOverride = null; // 视图切换退出项目筛选，否则会看到空列表
       syncFilterUI();
       render();
       renderSidebar();
@@ -1015,7 +1021,7 @@ function bindNavViews(){
   });
   $('#cntArch')?.addEventListener('click', () => {
     navView = navView === 'archived' ? 'board' : 'archived';
-    navProject = '';
+    navProject = ''; dockProjectOverride = null;
     syncFilterUI();
     render();
     renderSidebar();

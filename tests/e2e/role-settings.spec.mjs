@@ -88,3 +88,33 @@ test('设置：飞书页签加载群绑定并在离开或关闭时停止轮询',
   await page.clock.runFor(3000);
   expect(statusRequests).toBe(3);
 });
+
+test('快捷配置仅在点击应用时覆盖角色，单独修改后同步提示', async ({ page, request }) => {
+  const before = (await (await request.get('/api/settings')).json()).role_defaults;
+  try {
+    await request.post('/api/settings', { data: { role_defaults: {
+      ...before, plan: { agent: 'opencode', model: 'test/plan' }, dev: { agent: 'codex', model: 'test/dev' }
+    } } });
+    await page.goto('/');
+    await page.click('#settingsBtn');
+    await page.getByRole('tab', { name: '角色与 Prompt' }).click();
+    const quick = page.locator('[data-quick-group="build"]');
+    const plan = page.locator('#c-rd-plan');
+    const dev = page.locator('#c-rd-dev');
+    await expect(quick).toContainText('各角色独立配置');
+    await quick.locator('select').evaluate(el => { el.value = 'opencode'; el.dispatchEvent(new Event('change', { bubbles:true })); });
+    await expect(plan).toHaveValue('test/plan');
+    await expect(dev).toHaveValue('test/dev');
+    await quick.locator('#c-rq-build').fill('test/common');
+    await expect(dev).toHaveValue('test/dev');
+    await quick.getByRole('button', { name:'应用到两个角色' }).click();
+    await expect(plan).toHaveValue('test/common');
+    await expect(dev).toHaveValue('test/common');
+    await plan.fill('test/individual');
+    await plan.dispatchEvent('change');
+    await expect(quick).toContainText('各角色独立配置');
+    await expect(dev).toHaveValue('test/common');
+  } finally {
+    await request.post('/api/settings', { data:{ role_defaults:before } });
+  }
+});

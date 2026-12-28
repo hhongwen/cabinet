@@ -113,6 +113,15 @@ function drSyncLiveClock(){
     const clock = formatLiveClock(node.dataset.started, node.dataset.last);
     if (node.textContent !== clock.text) node.textContent = clock.text;
     node.classList.toggle('is-warn', clock.stale);
+    const section = node.closest('.flow-detail');
+    const pill = section?.querySelector('[data-live-human]');
+    if (pill) {
+      pill.classList.toggle('is-warn', clock.stale);
+      pill.classList.toggle('is-ok', !clock.stale);
+      pill.textContent = clock.stale ? '等待状态核实' : '当前无需人工操作';
+    }
+    const note = section?.querySelector('[data-live-stale]');
+    if (note) note.hidden = !clock.stale;
     return true;
   };
   if (update() && !drLiveClockTimer) drLiveClockTimer = setInterval(update, 5000);

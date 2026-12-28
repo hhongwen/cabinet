@@ -75,3 +75,20 @@ test('证据与当前共识：可回查且版本追加', async ({ page, request 
   await expect(page.locator('.sect[data-k="materials"]')).toContainText('hash');
   await expect(page.locator('.sect[data-k="materials"]')).toContainText('开发职责');
 });
+
+test('交付证据区分隔离快照、真实提交与未知测试状态，阶段不推断完成', async ({ page }) => {
+  await page.goto('/');
+  const result = await page.evaluate(() => ({
+    snapshot: drDeliveryRealityBar({ recovered:{ testsOk:false, repos:[{snapshot_artifact:true}] } }, [], 0, 0),
+    commit: drDeliveryRealityBar({ recovered:{ testsOk:true, repos:[{workspace:'a'}] } }, [{file:'a'}], 1, 0),
+    stale: drDeliveryRealityBar({ recovered:{ testsOk:true, repos:[{}] }, version_stale:true }, [], 0, 0),
+    steps: drFlowChecklist({stage:'reviewing'})
+  }));
+  expect(result.snapshot).toContain('隔离快照（原仓未提交）');
+  expect(result.snapshot).toContain('尚未核实');
+  expect(result.snapshot).not.toContain('已核对实际提交');
+  expect(result.commit).toContain('已核对实际提交');
+  expect(result.stale).toContain('待重新核对');
+  expect(result.steps).not.toContain('is-done');
+  expect(result.steps).toContain('待核对');
+});
