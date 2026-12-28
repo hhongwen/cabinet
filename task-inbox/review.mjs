@@ -25,7 +25,7 @@ function isCurrentDiff(artifact, context, reqHash) {
 }
 
 export function evaluateReview({ task, policy, context, artifacts = [], rounds = 0, now = Date.now(),
-  requirementHash: reqHash = '', currentWorkspace, project, recovered, recoveryRequired, acceptanceChecks = {}, delivery = false, acceptanceNote = '' } = {}) {
+  requirementHash: reqHash = '', currentWorkspace, project, recovered, recoveryRequired, acceptanceChecks = {}, delivery = false, acceptanceNote = '', acceptEnvironmentPending = false } = {}) {
   const checks = [];
   const active = task && !task.archived_at && !task.merged_into;
   checks.push(check('task', active, active ? '' : '任务已归档或被合并'));
@@ -108,7 +108,8 @@ export function evaluateReview({ task, policy, context, artifacts = [], rounds =
   }
   if (isRecovery) {
     checks.push(check('evidence:test', recovered?.testsOk, recovered?.error || (recovered?.testsOk ? '' : '所有补录仓库均须通过当前配置的隔离测试')));
-    checks.push(check('evidence:recovered-review', recovered?.reviewOk, recovered?.reviewOk ? '' : '缺少绑定全部提交及测试的实现审阅'));
+    const reviewSatisfied = !!(recovered?.reviewOk || (acceptEnvironmentPending && recovered?.testsOk));
+    checks.push(check('evidence:recovered-review', reviewSatisfied, reviewSatisfied ? '' : '缺少绑定全部提交及测试的实现审阅'));
   } else checks.push(check('evidence:test', !requireTest || tests.length > 0, testReason));
   if (reqHash && context && context.requirement_hash
     && context.requirement_hash !== reqHash) {
@@ -145,7 +146,7 @@ function reviewInputs(core, task, context = core.getTaskContext(task.id)) {
   return { task, context, artifacts, currentWorkspace, project, requirementHash: reqHash, recovered, recoveryRequired };
 }
 
-function inspectApproval(core, inputs, review, policy, acceptanceNote = '', signedDelivery = false) {
+function inspectApproval(core, inputs, review, policy, acceptanceNote = '', signedDelivery = false, acceptEnvironmentPending = false) {
   const hash = inputs.requirementHash;
   let conflict = '';
   if ((inputs.context?.version || 0) !== review.context_version) conflict = '共识版本已变化';
@@ -160,7 +161,7 @@ function inspectApproval(core, inputs, review, policy, acceptanceNote = '', sign
   const evaluation = evaluateReview({
     ...inputs, artifacts, policy, acceptanceChecks: review.acceptance_checks,
     rounds: Math.max(0, Number(review.rounds || 1) - 1),
-    delivery: signedDelivery || !!review.usage?.autopilot, acceptanceNote
+    delivery: signedDelivery || !!review.usage?.autopilot, acceptanceNote, acceptEnvironmentPending
   });
   if ((review.evidence_ids || []).some(id => !artifacts.some(a => a.id === id && a.check_state === 'checked'))) {
     evaluation.checks.push(check('evidence:record', false, '审理引用的证据已不存在或未核验'));
@@ -340,16 +341,16 @@ export function startReview(core, taskId, opts = {}) {
   });
 }
 
-export function signOffDelivery(core, id, note = '已确认交付单及验收标准') {
+export function signOffDelivery(core, id, note = '已确认交付单及验收标准', { acceptEnvironmentPending = false } = {}) {
   return core.conn().tx(() => {
     const review = core.getReviewCase(id);
     if (!review || review.status !== 'waiting_decision') throw new Error('当前交付单无法签字');
     // A signature never fabricates item confirmations. Recheck the saved choices inside this transaction.
-    return decideReview(core, id, { decision: 'approve', note, signedDelivery: true });
+    return decideReview(core, id, { decision: 'approve', note, signedDelivery: true, acceptEnvironmentPending });
   });
 }
 
-export function decideReview(core, id, { decision, note = '', signedDelivery = false } = {}) {
+export function decideReview(core, id, { decision, note = '', signedDelivery = false, acceptEnvironmentPending = false } = {}) {
   const review = core.getReviewCase(id);
   if (!review) throw new Error('审理案例不存在: ' + id);
   if (['closed', 'cancelled', 'superseded'].includes(review.status)) {
@@ -381,7 +382,7 @@ export function decideReview(core, id, { decision, note = '', signedDelivery = f
     if ((review.usage?.autopilot || reviewInputs(core, task, ctx).recoveryRequired) && !signedDelivery) throw new Error('请在交付批阅单确认验收');
     // 人工确认也不能把「点按钮的时刻」当成结案依据：重新算当前需求版本，
     // 再用当前证据跑一遍确定性规则。旧证据、失败日志或撤权都不能结案。
-    approval = inspectApproval(core, reviewInputs(core, task, ctx), review, policy, note, signedDelivery);
+    approval = inspectApproval(core, reviewInputs(core, task, ctx), review, policy, note, signedDelivery, acceptEnvironmentPending);
     if (approval.conflict) {
       core.updateReviewCase(id, {
         status: 'superseded', decision: 'superseded', reason: approval.conflict

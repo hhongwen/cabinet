@@ -516,6 +516,8 @@ function drDeliveryRealityBar(sheet, files, additions, deletions){
 
 function drDeliveryNext(sheet, { t, signed, active, testFailed, reviewItems, findingsHtml, canResolveFindings, readyNote }){
   const reworkVersion = ' data-sheet-id="' + esc(sheet.id) + '" data-flow-diff="' + esc(sheet.diff_id || '') + '"';
+  const editTests = sheet.config_issue && !sheet.config_changed
+    ? '<button type="button" class="mini-btn primary" data-flow-action="edit-test-config">修改项目测试配置</button>' : '';
   const signoffReason = drSignoffDisabledReason(sheet);
   const disabled = signoffReason ? ' disabled' : '';
   const signoffHint = signoffReason ? '<p class="hint dr-signoff-hint" data-signoff-hint>' + esc(signoffReason) + '</p>' : '';
@@ -554,30 +556,51 @@ function drDeliveryNext(sheet, { t, signed, active, testFailed, reviewItems, fin
       + (sheet.dev_session_id ? drViewButton('查看开发会话', 'agents', '', sheet.dev_session_id) : '')
       + '</div></section>';
   }
-  if (sheet.recovered_rework_required && active && canResolveFindings) {
-    const envBlockers=reviewItems.filter(item=>item.severity==='blocker');
-    const environmentOnly = envBlockers.length > 0 && envBlockers.every(item=>/^\[环境\]/.test(item.summary)) && !sheet.review?.need_decision?.length;
-    return '<section class="dr-next dr-priority alert" aria-label="补录交付待返工">'
-      + '<div class="dr-priority-label">下一步 · '+(environmentOnly?'等待真实验证':'审阅退回')+'</div><h4>'+(environmentOnly?'真实环境验收尚未完成':'按审阅意见退回原开发会话')+'</h4>'
-      + '<p>代码问题由原开发会话修复，真实环境验证需另行进行。正常返工完成后自动采集交付版本，无需复制 Git 记录。</p>'
+  if (active && canResolveFindings && sheet.recovered) {
+    const retry = sheet.recovery_retryable;
+    const env = sheet.environment_pending;
+    const rerun = sheet.config_changed;
+    const config = sheet.config_issue;
+    const suggested = Array.isArray(sheet.suggested_test_updates) ? sheet.suggested_test_updates : [];
+    const fixable = reviewItems.some(i=>i.severity==='blocker' && !/^\[(环境|配置)\]/.test(i.summary));
+    const title = retry ? '测试或审阅中断，可直接重试' : rerun ? '测试配置已更新' : env ? '代码已过，待环境验证' : config ? '待调整测试配置' : '按审阅意见退回原开发会话';
+    const desc = retry ? (sheet.message || '上次执行意外中断，可直接重试当前版本，无需退回开发。')
+      : rerun ? '可直接重跑当前补录版本，无需新提交。'
+      : env ? '代码与隔离测试已通过。你可以直接冻结代码进入真实环境实测，或先补充实测证据再审阅。'
+      : config ? (suggested.length
+        ? '检测到本轮新增/修改的测试文件未纳入测试命令（' + suggested.map(u => u.missing_files.join('、')).join('；') + '），可一键追加并重跑。'
+        : '测试命令与上次审阅相同。点击「修改项目测试配置」，修改对应仓库的命令并保存，即可启用重跑按钮。')
+      : sheet.message;
+    return '<section class="dr-next dr-priority alert" aria-label="交付待处理">'
+      + '<div class="dr-priority-label">下一步</div><h4>'+title+'</h4>'
+      + '<p>' + esc(desc) + '</p>'
       + drRecoveredEvidence(sheet)
-      + (sheet.review?.summary ? '<div class="dr-confirm-box"><div class="dr-outcome-k">审阅官结论</div><div class="doc-md">' + mdToHtml(sheet.review.summary) + '</div></div>' : '')
-      + (findingsHtml ? '<div class="dr-confirm-box"><div class="dr-outcome-k">具体问题清单（勾选要退回修复的项）</div>' + findingsHtml + '</div>' : '')
-      + (environmentOnly?'<label for="drEnvironmentEvidence">补充真实环境验收结果（环境、测试版本、时间、结果、可核对日志或记录）</label><textarea id="drEnvironmentEvidence" class="dec-note" rows="5" maxlength="12000" placeholder="仅填写已经真实执行的验收及证据，不需要重新填写 Git 哈希"></textarea>':'<textarea class="dec-note" id="drReworkNote" rows="3" maxlength="3000" aria-label="补充处理意见或原因" placeholder="补充修复范围，说明哪些环境验证需另行处理"></textarea>')
-      + '<div class="dr-cta">'+(environmentOnly?'<button type="button" class="mini-btn primary" data-flow-action="run-environment-review"'+reworkVersion+'>提交实测证据并继续审阅</button>':'<button type="button" class="mini-btn primary" data-flow-action="fix-review"'+reworkVersion+'>将选中项退回原开发会话</button>')
+      + (findingsHtml ? '<div class="dr-confirm-box"><div class="dr-outcome-k">具体问题清单</div>' + findingsHtml + '</div>' : '')
+      + (sheet.review?.summary ? '<details class="dr-confirm-box"><summary class="dr-outcome-k">审阅官结论（展开查看）</summary><div class="doc-md">' + mdToHtml(sheet.review.summary) + '</div></details>' : '')
+      + (env?'<label for="drEnvironmentEvidence">补充真实环境验收结果（可选：环境、测试版本、时间、结果、可核对日志或记录）</label><textarea id="drEnvironmentEvidence" class="dec-note" rows="4" maxlength="12000" placeholder="仅填写已经真实执行的验收及证据，不需要重新填写 Git 哈希"></textarea>':'')
+      + (fixable?'<textarea class="dec-note" id="drReworkNote" rows="3" maxlength="3000" aria-label="补充处理意见或原因" placeholder="补充修复范围"></textarea>':'')
+      + '<div class="dr-cta">'
+      + (retry ? '<button type="button" class="mini-btn primary" data-flow-action="run-recovery"' + reworkVersion + '>重试测试与审阅</button>' : '')
+      + (!retry && suggested.length && (config || !rerun) ? '<button type="button" class="mini-btn primary" data-flow-action="apply-suggested-tests"' + reworkVersion + '>一键追加缺失测试并重跑</button>' : '')
+      + (!retry ? editTests : '')
+      + (!retry && (rerun || config) ? '<button type="button" class="mini-btn' + (rerun ? ' primary"' : '" disabled')
+        + ' data-flow-action="run-recovery"' + reworkVersion + '>原版本重跑测试并审阅</button>' : '')
+      + (env ? '<button type="button" class="mini-btn primary" data-flow-action="sign-off-env" data-flow-ack="' + esc(sheet.id) + '">已知悉待环境项，冻结代码并进入实测</button>' : '')
+      + (env ? '<button type="button" class="mini-btn" data-flow-action="run-environment-review"'+reworkVersion+'>提交实测证据并继续审阅</button>' : '')
+      + (fixable?'<button type="button" class="mini-btn" data-flow-action="fix-review"'+reworkVersion+'>将选中项退回原开发会话</button>':'')
       + (sheet.dev_session_id ? drViewButton('查看开发会话','agents','',sheet.dev_session_id) : '')
       + '</div></section>';
   }
   if (sheet.state === 'changes_requested' && active && canResolveFindings) {
     const blockers = reviewItems.filter(item => item.severity === 'blocker').length;
     const optionals = reviewItems.length - blockers;
-    const fixable = reviewItems.length > 0;
-    const heading = blockers && optionals
+    const fixable = reviewItems.some(i=>!/^\[(环境|配置)\]/.test(i.summary));
+    const heading = sheet.config_issue ? '待调整测试配置' : blockers && optionals
       ? '需要你裁决：' + blockers + ' 项必改、' + optionals + ' 项建议'
       : blockers ? '需要你裁决：' + blockers + ' 项必改（已达自动修复上限）'
       : optionals ? '无必改项，有 ' + optionals + ' 项可选建议待你决定'
       : '核对审阅结论';
-    const detail = blockers
+    const detail = sheet.config_issue ? '请修改项目测试配置，展开下方「补充验证」重跑当前版本。' : blockers
       ? '已自动互搏 ' + Number(sheet.rounds || 0) + '/' + Number(sheet.max_rounds ?? 3) + ' 轮仍有以下未收敛问题。你可以勾选需要修的项并补充说明退回开发，或写明理由直接知悉验收：'
       : fixable
         ? '代码没有阻塞必改项，以下为可选优化建议。你可以勾选想改的项并补充说明退回，或直接知悉并验收：'
@@ -590,6 +613,7 @@ function drDeliveryNext(sheet, { t, signed, active, testFailed, reviewItems, fin
       + drAcceptanceBlock(sheet,{interactive:true})
       + '<textarea class="dec-note" id="drReworkNote" rows="2" maxlength="3000" aria-label="补充处理意见或原因" placeholder="补充你的意见、修复指令或不修改的原因（可选；不勾选条目也可直接写指令退回开发）"></textarea>'
       + '<div class="dr-cta">'
+      + editTests
       + (fixable ? '<button type="button" class="mini-btn primary" data-flow-action="fix-review"' + reworkVersion + '>'
         + '将选中项退回开发修复</button>' : '<button type="button" class="mini-btn" data-flow-action="fix-review"' + reworkVersion + '>按说明退回开发</button>')
       + '<button type="button" class="mini-btn' + (fixable && blockers ? '' : ' primary') + '" data-flow-action="sign-off"'
@@ -761,15 +785,17 @@ function drFlowDelivery(t){
   const completed = t.status === 'done';
   const signed = completed && drReviews.cases.some(r => r.id === sheet.review_id && r.status === 'closed' && r.decision === 'approved');
   const active = !completed && !t.archived_at && !t.merged_into && t.runtime_state === 'active';
-  const canResolveFindings = (sheet.state === 'changes_requested' || sheet.recovered_rework_required) && active;
+  const canResolveFindings = (sheet.state === 'changes_requested' || sheet.recovered_rework_required
+    || sheet.config_changed || sheet.config_issue || sheet.environment_pending || sheet.recovery_retryable) && active;
   const acceptanceBelow = (['ready','changes_requested'].includes(sheet.state) && active) ? '' : drAcceptanceBlock(sheet, { signed });
   const findings = (review?.items || []).map(item => {
     const isBlocker = item.severity === 'blocker';
     const isEnvironment = isBlocker && /^\[环境\]/.test(item.summary);
-    const kind = isEnvironment ? '真实环境待验证' : isBlocker ? '代码/待核对' : '可选';
+    const isConfig = isBlocker && /^\[配置\]/.test(item.summary);
+    const kind = isConfig ? '测试配置' : isEnvironment ? '真实环境待验证' : isBlocker ? '代码/待核对' : '可选';
     const text = esc([item.file, item.summary].filter(Boolean).join(' · '))
       + ' <small>(' + kind + ')</small>';
-    return canResolveFindings && !isEnvironment
+    return canResolveFindings && !isEnvironment && !isConfig
       ? '<label class="flow-check"><input type="checkbox" data-flow-issue="' + esc(item.id) + '"'
         + (isBlocker ? ' checked' : '') + '><span>' + text + '</span></label>'
       : '<div class="flow-check">' + text + '</div>';
@@ -817,8 +843,9 @@ function drFlowDelivery(t){
   if (review?.verdict === 'pass' && !review.parse_failed) readyBits.push('AI 只读审阅已通过');
   const readyNote = readyBits.length ? readyBits.join('，') + '。请逐项核对后签收，发现问题可点「不符合」退回开发，无需逐行读代码。'
     : '请逐项核对后签收，发现问题可点「不符合」退回开发。';
-  const stateLabel = signed ? '已签字' : completed ? '任务已完成' : ({
-    ready: '待签字', changes_requested: '有审阅意见', test_failed: '测试未通过', blocked: sheet.recovered_rework_required ? (sheet.environment_items?.length && sheet.environment_items.length===(sheet.review?.must_fix||[]).length ? '真实环境待验收' : '审阅退回 · 待返工') : '待核对'
+  const stateLabel = signed ? '已签字' : completed ? '任务已完成'
+    : sheet.recovery_retryable ? '可重试' : sheet.config_changed ? '可重跑' : sheet.config_issue ? '待调整配置' : sheet.environment_pending ? '待环境验证' : ({
+    ready: '待签字', changes_requested: '有审阅意见', test_failed: '测试未通过', blocked: sheet.recovered_rework_required ? '审阅退回 · 待返工' : '待核对'
   }[sheet.state] || sheet.state || '');
   const stateTone = signed ? 'is-ok' : sheet.state === 'ready' ? 'is-warn'
     : ['test_failed', 'blocked'].includes(sheet.state) ? 'is-bad' : 'is-warn';
@@ -867,6 +894,10 @@ function drFlowDelivery(t){
     + '<div class="dr-delivery-head"><h3>' + (signed ? '交付已签字' : '交付批阅单') + '</h3>'
     + (stateLabel ? '<span class="dr-outcome-state ' + stateTone + '">' + esc(stateLabel) + '</span>' : '')
     + '</div>'
+    + (active && (sheet.rework_count >= 3 || sheet.repeated_findings?.length)
+      ? '<p class="hint">收敛提醒 · 累计返工 ' + Number(sheet.rework_count) + ' 轮'
+        + (sheet.repeated_findings?.length ? '，连续两轮出现同类问题（' + esc(sheet.repeated_findings.slice(0,3).join('、')) + '）' : '')
+        + '。建议核查测试配置，评估是否冻结代码进入实测，或拆分延伸任务。</p>' : '')
     + drDeliveryRealityBar(sheet, files, additions, deletions)
     + (signed || ['ready','changes_requested'].includes(sheet.state) ? drDeliveryMilestones(sheet,signed) + drRecoveredEvidence(sheet) : '')
     + drDeliveryNext(sheet, { t, signed, active, testFailed,
@@ -1047,6 +1078,36 @@ async function drFlowAction(btn){
   btn.disabled = true;
   drBusy = true;
   try {
+    if (action === 'apply-suggested-tests') {
+      const project = (store.projects || []).find(p =>
+        drTask.project_id ? p.id === drTask.project_id : p.name === drTask.project);
+      const updates = drTask?.delivery?.suggested_test_updates || [];
+      if (!project || !updates.length) throw new Error('当前没有可一键追加的测试配置更新');
+      const payload = Array.isArray(project.test_targets) && project.test_targets.length
+        ? { test_targets: project.test_targets.map(t => {
+          const hit = updates.find(u => u.workspace === t.workspace);
+          return hit ? { ...t, command: hit.suggested_command } : t;
+        }) }
+        : { test_command: updates[0].suggested_command };
+      await api('PATCH', '/api/projects/' + encodeURIComponent(project.id), payload);
+      await api('POST', base + '/run-recovered-delivery', { deliveryId: btn.dataset.sheetId, diffId: btn.dataset.flowDiff || '' });
+      if (id === drTaskId) await drLoad();
+      await refresh();
+      return;
+    }
+    if (action === 'edit-test-config') {
+      const project = (store.projects || []).find(p =>
+        drTask.project_id ? p.id === drTask.project_id : p.name === drTask.project);
+      if (!project) throw new Error('找不到当前任务所属项目，请刷新后重试');
+      openProjectEditor(project.id);
+      const field = $('#p-test-rows .test-target-cmd') || $('#p-test-command');
+      field.focus();
+      field.scrollIntoView({block:'center'});
+      $('#projDlg').addEventListener('close', () => {
+        if (id === drTaskId) void drLoad();
+      }, {once:true});
+      return;
+    }
     if (btn.hasAttribute('data-flow-file')) {
       const file = btn.dataset.flowFile;
       const { delivery } = await api('GET', base + '/delivery?file=' + encodeURIComponent(file));
@@ -1145,6 +1206,13 @@ async function drFlowAction(btn){
         throw new Error('请先点某条验收标准的「不符合」，或在上方输入框写明需要修改的问题');
       }
       await api('POST', base + '/rework', { deliveryId: btn.dataset.sheetId, diffId: btn.dataset.flowDiff || null, includeTestFailure: action === 'fix-test', reviewItems, ...(note ? { note } : {}) });
+    } else if (action === 'sign-off-env') {
+      const note = String($('#drOverview').querySelector('#drEnvironmentEvidence')?.value || '').trim();
+      await api('POST', base + '/sign-off', {
+        acknowledgedDeliveryId: btn.dataset.flowAck || '',
+        acceptEnvironmentPending: true,
+        ...(note ? { note } : {})
+      });
     } else {
       const note = action === 'sign-off' ? String($('#drOverview').querySelector('#drReworkNote')?.value || '').trim() : '';
       if (action === 'sign-off' && !await confirmCompletion(id)) return;
@@ -1154,7 +1222,7 @@ async function drFlowAction(btn){
       await api('POST', base + '/' + action, body);
     }
     if (id === drTaskId) await drLoad();
-    if (action === 'sign-off') await syncAfterDecision();
+    if (action === 'sign-off' || action === 'sign-off-env') await syncAfterDecision();
     else await refresh();
   } catch (err) {
     toast(err.message);

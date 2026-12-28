@@ -50,6 +50,15 @@ for (const rejected of [false,true]) test('非 Git 父目录补录：'+(rejected
       await expect(ov.getByRole('button',{name:'逐仓库隔离测试并审阅'})).toHaveCount(0);
       await expect(ov.getByRole('button',{name:'确认验收完成'})).toHaveCount(0);
       await expect(ov.getByRole('checkbox',{name:/修复测试边界/})).toBeChecked();
+      const before=(await (await request.get(base+'/delivery')).json()).delivery;
+      expect((await request.patch('/api/projects/'+project.id,{data:{
+        test_targets:[a,b].map(r=>({workspace:r.workspace,command:'node check.mjs updated'}))
+      }})).ok()).toBeTruthy();
+      await page.reload();
+      if(!await ov.isVisible()) await page.locator('.card[data-id="'+task.id+'"]').click();
+      await ov.getByRole('button',{name:'原版本重跑测试并审阅'}).click();
+      await expect(ov).toContainText('连续两轮出现同类问题',{timeout:25000});
+      expect((await (await request.get(base+'/delivery')).json()).delivery.diff_id).toBe(before.diff_id);
       await ov.locator('#drReworkNote').fill('补充修复说明');
       const response=page.waitForResponse(r=>r.url().endsWith(base+'/rework')&&r.request().method()==='POST');
       await ov.getByRole('button',{name:'将选中项退回原开发会话'}).click();
@@ -132,10 +141,25 @@ for (const environmentOnly of [false,true]) test('自动多仓：'+(environmentO
     await dev.click();
     const dispatched=await dispatch; expect(dispatched.status(),await dispatched.text()).toBe(202);
     if(environmentOnly){
-      await expect(ov.getByRole('heading',{name:'真实环境验收尚未完成'})).toBeVisible({timeout:40000});
+      await expect(ov.getByRole('heading',{name:'待调整测试配置'})).toBeVisible({timeout:40000});
+      await expect(ov.getByRole('button',{name:'将选中项退回原开发会话'})).toHaveCount(0);
+      const rerun=ov.getByRole('button',{name:'原版本重跑测试并审阅'});
+      await expect(rerun).toBeVisible();
+      await expect(rerun).toBeDisabled();
+      await expect(ov).toContainText('测试命令与上次审阅相同');
+      const original=(await (await request.get(base+'/delivery')).json()).delivery;
+      await ov.getByRole('button',{name:'修改项目测试配置'}).click();
+      const command=page.getByRole('textbox',{name:'backend 测试命令'});
+      await expect(command).toHaveValue('npm test');
+      await command.fill('npm test --silent');
+      await page.locator('#projForm button[type="submit"]').click();
+      await expect(rerun).toBeEnabled();
+      await rerun.click();
+      await expect(ov.getByRole('heading',{name:'代码已过，待环境验证'})).toBeVisible({timeout:40000});
       await expect(ov.getByRole('button',{name:'将选中项退回原开发会话'})).toHaveCount(0);
       await expect(ov.getByRole('button',{name:'确认验收完成'})).toHaveCount(0);
       const before=(await (await request.get(base+'/delivery')).json()).delivery;
+      expect(before.diff_id).toBe(original.diff_id);
       await ov.locator('#drEnvironmentEvidence').fill('浏览器隔离模拟验收：测试环境、当前版本与测试报告均一致，所有测试断言正常。模拟记录 fixture。');
       await ov.getByRole('button',{name:'提交实测证据并继续审阅'}).click();
       await expect.poll(async()=> (await (await request.get(base+'/delivery')).json()).delivery?.state,{timeout:45000}).toBe('ready');

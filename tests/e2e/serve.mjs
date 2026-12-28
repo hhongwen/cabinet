@@ -99,7 +99,8 @@ const fakeCodex = {
       const auto=text.includes('自动双仓界面验收');
       const environment=text.includes('真实环境界面验收');
       const reject=environment?!text.includes('用户提供的真实环境验收证据'):auto?!fs.existsSync(path.join(session.working_directory,'repo-1','fix.txt')):text.includes('补录返工测试')&&!fs.existsSync(path.join(session.working_directory,'repo-1','fix.txt'));
-      resultText=JSON.stringify({verdict:reject?'changes_requested':'pass',items:reject?[{severity:'blocker',file:'repo-1/source.txt',summary:environment?'[环境] 需真实验证':(auto?'[代码] ':'')+'修复测试边界'}]:[],summary});
+      const missingConfig=environment && !text.includes('npm test --silent');
+      resultText=JSON.stringify({verdict:reject?'changes_requested':'pass',items:reject?[...(missingConfig?[{severity:'blocker',file:'repo-1',summary:'[配置] 请补齐测试命令'}]:[]),{severity:'blocker',file:'repo-1/source.txt',summary:environment?'[环境] 需真实验证':(auto?'[代码] ':'')+'修复测试边界'}]:[],summary});
     }
     if (session.slot === 'design_review' && text.includes('五项汇总口径')) {
       const decided = text.includes('## 方案审阅决定');

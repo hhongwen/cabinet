@@ -61,10 +61,14 @@ const fake=(kind)=>({
     }
     if(autoScenario){
       autoReview++;
+      if (autoReview===2) {
+        assert.match(text,/上轮未关闭 must_fix：.*(补齐边界|实际环境验证|漏跑).*\n本轮增量/);
+        assert.match(text,/新增阻断须说明/);
+      }
       const summary=autoRepos.map((r,i)=>'repo-'+(i+1)+':'+execFileSync('git',['-C',path.join(session.working_directory,'repo-'+(i+1)),'rev-parse','HEAD'],{encoding:'utf8'}).trim()+' 核对').join('；');
       const reject=autoReview===1&&autoMode!=='assertion';
       return {exitCode:0,finalReason:'completed',resultText:JSON.stringify({verdict:reject?'changes_requested':'pass',summary,
-        must_fix:reject?[{severity:'blocker',file:'repo-1/auto.txt',summary:autoMode==='environment'?'[环境] 实际环境验证尚未完成':'[代码] 补齐边界'}]:[],need_decision:[],optional:[]})};
+        must_fix:reject?[{severity:'blocker',file:'repo-1/auto.txt',summary:autoMode==='config'?'[配置] 漏跑测试':['environment','env-freeze'].includes(autoMode)?'[环境] 实际环境验证尚未完成':'[代码] 补齐边界'}]:[],need_decision:[],optional:[]})};
     }
     const summary = (incompleteReview ? ['repo-1'] : ['repo-1','repo-2']).map(name=>name+':'+execFileSync('git',['-C',path.join(session.working_directory,name),'rev-parse','HEAD'],{encoding:'utf8'}).trim()+' 核对通过').join('；');
     reviews++;return {exitCode:0,resultText:JSON.stringify({verdict:rejectReview?'changes_requested':'pass',items:rejectReview?[{severity:'blocker',file:'repo-2/source.txt',summary:'修复边界'}]:[],summary}),finalReason:'completed'};
@@ -160,11 +164,17 @@ try {
   await call('POST',base+'/sign-off',{acknowledgedDeliveryId:sheet.id},400);
   await call('POST',base+'/rework',{deliveryId:'stale',diffId:sheet.diff_id,reviewItems:['r1']},400);
   await call('POST',base+'/rework',{deliveryId:sheet.id,diffId:'stale',reviewItems:['r1']},400);
+  await call('PATCH','/api/projects/'+project.id,{test_targets:testTargets([[a,'node check.mjs pass extra'],[b,'node check.mjs pass']])});
+  await register((await preview()).token);
+  sheet=await wait(d=>d.diff_id!==registered.diff_id);
+  await run();
+  assert.ok(sheet.repeated_findings.length && !sheet.config_changed);
+  await call('POST',base+'/run-recovered-delivery',{deliveryId:sheet.id,diffId:sheet.diff_id},400);
   const oldSheet=sheet.id;
   b.write('notes.txt','preexisting dirty docs');
   await call('POST',base+'/rework',{deliveryId:sheet.id,diffId:sheet.diff_id,reviewItems:[sheet.review.items[0].id],note:'补充隔离验证'},202);
   sheet=await wait(d=>d.id!==oldSheet&&d.state==='blocked');
-  assert.equal(devs,2);assert.equal(sheet.dev_session_id,dev.id);
+  assert.equal(sheet.rework_count,1);assert.equal(devs,2);assert.equal(sheet.dev_session_id,dev.id);
   assert.match(reworkText,/repo-2.*web/);assert.match(reworkText,/修复边界/);assert.match(reworkText,/补充隔离验证/);
   const nextHead=b.git('rev-parse','HEAD');
   assert.notEqual(nextHead,b.head);
@@ -183,7 +193,7 @@ try {
   const next=await register(fresh.token,true,extended);
   sheet=await wait(d=>d.diff_id===next.diff_id);
   await run();assert.equal(sheet.state,'ready',JSON.stringify(sheet));
-  assert.ok(sheet.recovered.testsOk&&sheet.recovered.reviewOk);assert.equal(reviews,4);
+  assert.ok(sheet.recovered.testsOk&&sheet.recovered.reviewOk);assert.equal(reviews,5);
   const finalId=sheet.id;
   for(const item of sheet.acceptance) await call('POST','/api/reviews/'+sheet.review_id+'/acceptance',{
     itemId:item.id,deliveryId:sheet.id,mode:'manual'
@@ -196,7 +206,7 @@ try {
   console.log('✓ 已有多仓库提交补录、权限与版本校验、隔离测试、聚合审阅、签字，以及原仓库无修改');
   // A new parent-directory task uses real Git commands, attributed file-write events,
   // no manual recovery requests and one automatic same-session rework.
-  for(const scenario of ['committed','uncommitted','environment','assertion']) {
+  for(const scenario of ['committed','uncommitted','environment','env-freeze','assertion','config']) {
   const uncommitted=scenario==='uncommitted';
   autoUncommitted=uncommitted;autoMode=scenario;autoDev=0;autoReview=0;autoReworkText='';
   const parentAuto=path.join(root,scenario+'-project');fs.mkdirSync(parentAuto);
@@ -217,17 +227,47 @@ try {
   let autoSheet;
   for(let i=0;i<500;i++){
     autoSheet=(await call('GET','/api/tasks/'+autoTask.id+'/delivery')).delivery;
-    if(autoSheet?.state==='ready'||(scenario==='environment'&&autoSheet?.review?.verdict==='changes_requested'))break;
+    if(autoSheet?.state==='ready'||(['environment','env-freeze','config'].includes(scenario)&&autoSheet?.review?.verdict==='changes_requested'))break;
     await delay(60);
   }
+  if(scenario==='config'){
+    const url='/api/tasks/'+autoTask.id;
+    assert.equal(autoDev,1);assert.ok(autoSheet.config_issue&&!autoSheet.config_changed);
+    const input={deliveryId:autoSheet.id,diffId:autoSheet.diff_id};
+    await call('POST',url+'/run-recovered-delivery',input,400);
+    await call('PATCH','/api/projects/'+autoProject.id,{test_targets:autoRepos.map(r=>({workspace:r.workspace,command:'node check.mjs pass updated'}))});
+    assert.ok((await call('GET',url+'/delivery')).delivery.config_changed);
+    await call('POST',url+'/run-recovered-delivery',input,202);
+    for(let i=0;i<300;i++){
+      autoSheet=(await call('GET',url+'/delivery')).delivery;
+      if(autoSheet.id!==input.deliveryId)break;
+      await delay(60);
+    }
+    assert.equal(autoSheet.state,'ready',autoSheet.message);
+    assert.equal(autoSheet.diff_id,input.diffId);assert.equal(autoDev,1);assert.equal(autoReview,2);
+    console.log('✓ 配置退回不派工，同一补录版本可重跑');continue;
+  }
+  if(scenario==='env-freeze'){
+    assert.ok(autoSheet.environment_pending && !autoSheet.recovered_rework_required);
+    const envBase='/api/tasks/'+autoTask.id;
+    await call('POST',envBase+'/sign-off',{acknowledgedDeliveryId:autoSheet.id},400);
+    await call('POST',envBase+'/sign-off',{acknowledgedDeliveryId:autoSheet.id,acceptEnvironmentPending:true,note:'代码已冻，先去 UAT 实测'},200);
+    const doneTask=rt.core.getTask(autoTask.id);
+    assert.equal(doneTask.status,'done');
+    const afterSheet=(await call('GET',envBase+'/delivery')).delivery;
+    assert.ok(afterSheet.review_id);
+    assert.equal(afterSheet.state,'ready');
+    console.log('✓ 仅剩环境项时，人工知悉可直接冻结代码签收并绑定审理记录');continue;
+  }
   if(scenario==='environment'){
+    assert.ok(autoSheet.environment_pending && !autoSheet.recovered_rework_required);
     await delay(500);assert.equal(autoDev,1);assert.equal(autoReview,1);
     assert.equal(autoSheet.state,'blocked');assert.ok(autoSheet.recovered.testsOk&&!autoSheet.recovered.reviewOk);
     await call('POST','/api/tasks/'+autoTask.id+'/sign-off',{acknowledgedDeliveryId:autoSheet.id},400);
     const envBase='/api/tasks/'+autoTask.id;
     await call('POST',envBase+'/run-recovered-delivery',{deliveryId:autoSheet.id,diffId:autoSheet.diff_id},400);
     const envDiff=autoSheet.diff_id;
-    await call('POST',envBase+'/run-recovered-delivery',{deliveryId:autoSheet.id,diffId:envDiff,environmentEvidence:'隔离模拟验收：Windows 测试环境，当前交付版本，测试记录 fixture 2026-12-23，5 项断言通过。'},202);
+    await call('POST',envBase+'/uat',{deliveryId:autoSheet.id,diffId:envDiff,result:'passed',note:'隔离模拟验收：Windows 测试环境，当前交付版本，测试记录 fixture 2026-12-23，5 项断言通过。'},200);
     for(let i=0;i<500;i++){
       autoSheet=(await call('GET',envBase+'/delivery')).delivery;
       if(autoSheet?.state==='ready')break;

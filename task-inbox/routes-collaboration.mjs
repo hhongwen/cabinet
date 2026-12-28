@@ -751,7 +751,7 @@ export async function handleCollaborationRoutes(req, res, p, url, {
             } catch(e) { return json(res,400,{error:e.message}); }
           }
           if (action === 'uat') return json(res, 200, autopilot.recordUat(id,b));
-          if (action === 'sign-off') return json(res, 200, autopilot.signOff(id, b?.acknowledgedDeliveryId, b?.note));
+          if (action === 'sign-off') return json(res, 200, autopilot.signOff(id, b?.acknowledgedDeliveryId, b?.note, { acceptEnvironmentPending: b?.acceptEnvironmentPending === true }));
           if (action === 'review-plan') {
             try {
               autopilot.reviewPlan(id, b || {});

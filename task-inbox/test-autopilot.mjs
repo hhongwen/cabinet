@@ -72,6 +72,7 @@ const adapter = kind => ({
       } else if (text.includes('plan-broken') && session.slot === 'design_review') {
         resultText = '这不是 JSON，只给一句结论';
       } else if (text.includes('plan-auto') && session.slot === 'design_review') {
+        assert.match(text,/超出原始目标.*need_decision/);
         resultText = JSON.stringify(n === 1 ? {
           verdict: 'changes_requested', summary: '方案缺异常路径',
           must_fix: [{ severity: 'blocker', file: sourceFile, summary: '补充异常处理' }],
@@ -87,9 +88,13 @@ const adapter = kind => ({
         } : {
           verdict: 'pass', summary: '合成方案修订通过', must_fix: [], need_decision: [], optional: []
         });
+      } else if (text.includes('dev-config') && session.slot === 'impl_review') {
+        resultText = JSON.stringify({verdict:'changes_requested',summary:'缺少测试文件',
+          must_fix:[{file:'check.mjs',summary:'[配置] 调整测试命令'}],need_decision:[],optional:[]});
       } else if (text.includes('dev-auto') && session.slot === 'impl_review') {
         assert.match(text, /## 待核验的验收标准/);
         assert.match(text, /实现审阅硬规则/);
+        if (n===2) assert.match(text,/上轮未关闭 must_fix：.*补充校验.*\n本轮增量/);
         resultText = JSON.stringify(n === 1 ? {
           verdict: 'changes_requested', summary: '实现少一处校验',
           must_fix: [{ severity: 'blocker', file: sourceFile, summary: '补充校验' }],
@@ -785,12 +790,24 @@ try {
   await call('POST', devAuto.route + '/dispatch', { role: 'dev' });
   const devReady = await waitFor(devAuto, r => r.delivery?.state === 'ready');
   assert.equal(devReady.delivery.rounds, 2);
+  assert.equal(devReady.delivery.rework_count, 2);
   const devReport = (await call('GET', devAuto.route + '/sessions')).collaboration;
   assert.equal(devReport.rework_count, 2);
   assert.deepEqual(devReport.turns.map(t => t.rework_reason).filter(Boolean).sort(), ['自动测试退回','审阅退回'].sort());
   assert.equal(devReady.delivery.review.verdict, 'pass');
   assert.ok(devReady.delivery.history.some(item => item.stage === 'test' && item.state === 'failed'));
   assert.equal(launches.filter(x => x.session.task_id === devAuto.id && x.session.role === 'dev').length, 3);
+
+  await call('POST',devAuto.route+'/rework',{deliveryId:devReady.delivery.id,diffId:devReady.delivery.diff_id,note:'人工补充校验'});
+  const third = await waitFor(devAuto,r=>r.delivery?.state==='ready' && r.delivery.id!==devReady.delivery.id);
+  assert.equal(third.delivery.rework_count,3);
+
+  const configTask = await fixture('dev-config',{test:'console.log("ok")'});
+  await call('POST',configTask.route+'/dispatch',{role:'dev'});
+  const configResult = await waitFor(configTask,r=>r.delivery?.state==='changes_requested');
+  assert.ok(configResult.delivery.config_issue);
+  assert.equal(configResult.delivery.rework_count,0);
+  assert.match(configResult.delivery.message,/测试命令/);
 
   // 第二刀：只读 plan_peer 并发盲写 + 自动合成
   await call('POST', '/api/settings', { auto_rework_rounds: 2, role_defaults: {
