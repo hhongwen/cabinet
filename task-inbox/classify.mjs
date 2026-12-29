@@ -1,25 +1,8 @@
-// classify.mjs —— 判断一条记录的类型和优先级
-//
-// 模型怎么接是 backend.mjs 的事，这里只管：
-//   1. 把任务整理成一段话（+ 图片路径）
-//   2. 拼 prompt
-//   3. 解析模型返回的 JSON
-//
-// 两条通道（magpie / cli）自动探测，这里不用关心。
-
-import fs from 'node:fs';
-import path from 'node:path';
 import { createBackend } from './backend.mjs';
-import { attachmentName, resolveAttachment } from './attachment-paths.mjs';
+import { attachmentName, resolveAttachment, describeAttachments } from './attachment-paths.mjs';
 
 const PRIORITIES = ['p0', 'p1', 'p2', 'p3', 'p4'];
 const KINDS = ['text', 'image', 'image_text', 'link', 'file', 'mixed'];
-
-const PRIORITY_RUBRIC = `P0 灾难级/阻塞级：核心业务中断、线上重大故障、严重安全漏洞、大面积用户受影响。必须立刻停下其他事处理。
-P1 高（紧急且重要）：核心功能受限但有替代、即将到期的关键需求、高层重点关注的紧急项目。当天或 24 小时内解决。
-P2 中（常规）：常规功能迭代、一般体验优化、非核心流程的普通 bug。按正常排期推进。
-P3 低（不紧急）：锦上添花的小优化、技术债清理、长期探索。放 backlog，有空再做。
-P4 极低/待定观察：纯文案微调、极低频边缘 UI 瑕疵、可能永远不做的。`;
 
 const SYSTEM = `你是一个任务收件箱的分拣员。用户会把随手记下的一段内容丢给你，
 你要判断它是什么类型、多重要，并给一个能一眼看懂的标题。
@@ -33,7 +16,11 @@ const SYSTEM = `你是一个任务收件箱的分拣员。用户会把随手记�
 - mixed       多种混合
 
 优先级按这个标准判：
-${PRIORITY_RUBRIC}
+P0 灾难级/阻塞级：核心业务中断、线上重大故障、严重安全漏洞、大面积用户受影响。必须立刻停下其他事处理。
+P1 高（紧急且重要）：核心功能受限但有替代、即将到期的关键需求、高层重点关注的紧急项目。当天或 24 小时内解决。
+P2 中（常规）：常规功能迭代、一般体验优化、非核心流程的普通 bug。按正常排期推进。
+P3 低（不紧急）：锦上添花的小优化、技术债清理、长期探索。放 backlog，有空再做。
+P4 极低/待定观察：纯文案微调、极低频边缘 UI 瑕疵、可能永远不做的。
 
 判断优先级时看「这件事对用户的实际后果」，不要看语气。
 用户说"紧急"但事情本身是周报格式调整，那还是 P2/P3。
@@ -74,76 +61,27 @@ ${PRIORITY_RUBRIC}
 不要输出任何解释、不要说"好的"、不要 markdown 代码块。`;
 
 function jsonBlock(text) {
-  if (!text) return null;
-  const s = String(text).trim();
-  const m = s.match(/\{[\s\S]*\}/);
+  const m = String(text || '').trim().match(/\{[\s\S]*\}/);
   if (!m) return null;
   try { return JSON.parse(m[0]); } catch { return null; }
 }
 
-// 「还缺什么」：数组、非空串、最多 3 条。模型偶尔会返回一个字符串或嵌套对象，
-// 与其把它塞进界面，不如整条丢掉 —— 待澄清页签里显示一串 [object Object] 更糟。
-function parseGaps(raw) {
-  if (!Array.isArray(raw)) return [];
-  return raw
-    .filter((g) => typeof g === 'string')
-    .map((g) => g.trim())
-    .filter(Boolean)
-    .slice(0, 3);
-}
+const parseGaps = (raw) =>
+  (Array.isArray(raw) ? raw.filter((g) => typeof g === 'string').map((g) => g.trim()).filter(Boolean).slice(0, 3) : []);
 
-// 附件里的文本类内容，给模型当上下文
-function readTextPreview(filePath, maxChars = 1500) {
-  try {
-    const st = fs.statSync(filePath);
-    if (st.size > 2 * 1024 * 1024) return null;
-    const ext = path.extname(filePath).toLowerCase();
-    const textual = ['.txt', '.md', '.json', '.csv', '.log', '.yml', '.yaml',
-      '.js', '.mjs', '.ts', '.py', '.java', '.sql', '.html', '.css', '.xml'];
-    if (!textual.includes(ext)) return null;
-    return fs.readFileSync(filePath, 'utf8').slice(0, maxChars);
-  } catch { return null; }
-}
-
-function humanSize(n) {
-  if (n < 1024) return n + 'B';
-  if (n < 1024 * 1024) return Math.round(n / 1024) + 'KB';
-  return (n / 1024 / 1024).toFixed(1) + 'MB';
-}
-
-function describeFiles(files = [], resolve) {
-  return files.map((f) => {
-    const p = resolve(f);
-    const name = attachmentName(f);
-    const ext = path.extname(name).toLowerCase();
-    if (!p) return `- ${name}（附件不可用）`;
-    let size = 0;
-    try { size = fs.statSync(p).size; } catch { /* 忽略 */ }
-    const line = `- ${name}（${ext || '无扩展名'}，${humanSize(size)}）`;
-    const preview = readTextPreview(p);
-    return preview
-      ? `${line}\n  内容片段：${preview.replace(/\s+/g, ' ').slice(0, 800)}`
-      : line;
-  }).join('\n');
-}
-
-// 模型没给有效标题时的兜底
 function buildFallbackTitle(task, parsed) {
   const raw = String(task.title || '').trim();
-  const allNames = [...(task.images || []), ...(task.files || [])].map((x) => attachmentName(x));
-  const isFilename = allNames.some((n) => n === raw);
-  const generic = /^(截图|图片|附件|image|screenshot|file)$/i.test(raw) || isFilename;
-  if (raw && !generic) return raw.slice(0, 120);
+  const files = [...(task.images || []), ...(task.files || [])];
+  const isGeneric = /^(截图|图片|附件|image|screenshot|file)$/i.test(raw)
+    || files.some((x) => attachmentName(x) === raw);
+  if (raw && !isGeneric) return raw.slice(0, 120);
 
   const text = String(task.text || '').trim();
   if (text) return text.split(/\n/)[0].slice(0, 120);
 
   const r = String(parsed.reason || '').replace(/^(仅是|只是|这是|这只是|以上是)/, '').trim();
   if (r) return r.split(/[，。,.]/)[0].slice(0, 120);
-
-  const files = [...(task.images || []), ...(task.files || [])];
-  if (files.length) return '待整理：' + attachmentName(files[0]);
-  return '待整理';
+  return files.length ? '待整理：' + attachmentName(files[0]) : '待整理';
 }
 
 export function createClassifier(opts = {}) {
@@ -151,66 +89,52 @@ export function createClassifier(opts = {}) {
   const imagesDir = opts.imagesDir || '';
   const filesDir = opts.filesDir || '';
 
-  async function classify(task, opts = {}) {
+  async function classify(task, opts2 = {}) {
     const lines = [];
-
-    // 项目清单给模型参考：名字 + 别名 + 目录
-    const projects = opts.projects || [];
+    const projects = opts2.projects || [];
     if (projects.length) {
       const spec = projects.map((p) => {
         const bits = ['- ' + p.name];
-        if (p.aliases && p.aliases.length) bits.push('别名：' + p.aliases.join('、'));
-        if (p.dirs && p.dirs.length) {
+        if (p.aliases?.length) bits.push('别名：' + p.aliases.join('、'));
+        if (p.dirs?.length) {
           const ds = p.dirs.slice(0, 6).map((d) => {
             const base = String(d.path || '').split(/[\\/]/).filter(Boolean).pop() || d.path;
-            return d.note ? base + '（' + d.note + '）' : base;
+            return d.note ? `${base}（${d.note}）` : base;
           });
           bits.push('目录：' + ds.join('、'));
         }
-        return bits.join(''); 
+        return bits.join('');
       }).join('\n');
       lines.push('可选项目清单：\n' + spec);
     }
 
     if (task.text) lines.push('用户写的原文：\n' + String(task.text).slice(0, 4000));
-    if (task.title && task.title !== task.text) lines.push('（标题候选：' + task.title + '）');
-    if (task.urls && task.urls.length) lines.push('链接：\n' + task.urls.join('\n'));
-    if (task.files && task.files.length) {
-      lines.push('附件：\n' + describeFiles(task.files, (n) => resolveAttachment(n, filesDir)));
-    }
+    if (task.title && task.title !== task.text) lines.push(`（标题候选：${task.title}）`);
+    if (task.urls?.length) lines.push('链接：\n' + task.urls.join('\n'));
+    if (task.files?.length) lines.push('附件：\n' + describeAttachments(task.files, filesDir));
 
     const imgPaths = [];
     for (const img of (task.images || []).filter(Boolean).slice(0, 3)) {
       const local = resolveAttachment(img, imagesDir);
       if (local) imgPaths.push(local);
-      else lines.push('（一张图找不到：' + attachmentName(img) + '）');
+      else lines.push(`（一张图找不到：${attachmentName(img)}）`);
     }
-    if (imgPaths.length) lines.push('附带了 ' + imgPaths.length + ' 张图片，直接看图判断内容。');
+    if (imgPaths.length) lines.push(`附带了 ${imgPaths.length} 张图片，直接看图判断内容。`);
 
-    const r = await backend.chat({
-      system: SYSTEM,
-      text: lines.join('\n\n') || '（没有文字内容）',
-      images: imgPaths
-    });
-
+    const r = await backend.chat({ system: SYSTEM, text: lines.join('\n\n') || '（没有文字内容）', images: imgPaths });
     const parsed = jsonBlock(r.text);
     if (!parsed) throw new Error('模型没返回可解析的 JSON: ' + String(r.text).slice(0, 160));
 
-    const priority = PRIORITIES.includes(parsed.priority) ? parsed.priority : 'p3';
-    const kind = KINDS.includes(parsed.kind) ? parsed.kind : (task.kind || 'text');
     const guessedTitle = /^(截图|图片|附件|image|screenshot)$/i.test(String(parsed.title || '').trim());
-
     return {
-      priority,
-      kind,
+      priority: PRIORITIES.includes(parsed.priority) ? parsed.priority : 'p3',
+      kind: KINDS.includes(parsed.kind) ? parsed.kind : (task.kind || 'text'),
       title: (typeof parsed.title === 'string' && parsed.title.trim() && !guessedTitle)
         ? parsed.title.trim().slice(0, 120)
         : buildFallbackTitle(task, parsed),
       category: typeof parsed.category === 'string' ? parsed.category.trim().slice(0, 20) : '',
       project: typeof parsed.project === 'string' ? parsed.project.trim() : null,
       reason: typeof parsed.reason === 'string' ? parsed.reason.trim().slice(0, 200) : '',
-      // 只接受真正的布尔。模型爱写 "true" / 1 / "是"，这些一律当「没给」——
-      // 上层拿到 undefined 就不覆盖库里的值，也就不会把已经在看板上的任务误踢进待澄清。
       dev_ready: typeof parsed.dev_ready === 'boolean' ? parsed.dev_ready : undefined,
       dev_gaps: parseGaps(parsed.dev_gaps),
       gap_options: Array.isArray(parsed.gap_options) ? parsed.gap_options : [],

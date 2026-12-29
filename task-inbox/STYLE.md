@@ -21,7 +21,7 @@
 
 ### 任务抽屉的材质分配
 
-抽屉改造采用低强度的 Silver Circuit、Soft Neumorphism 和 Liquid Glass。沿用本文件的颜色、材质层级和控件规则，界面范围见[任务抽屉与待决定入口调整](../docs/plans/desktop-migration.md#任务抽屉与待决定入口调整)。
+抽屉改造采用低强度的 Silver Circuit、Soft Neumorphism 和 Liquid Glass，沿用本文件的颜色、材质层级和控件规则。
 
 | 设计来源 | 在 Cabinet 的用法 |
 |---|---|

@@ -1,6 +1,6 @@
 // main.mjs —— Electron 主进程：只负责桌面生命周期
 //
-// 边界（见 docs/plans/desktop-migration.md §3.3 / §5）：
+// 边界（见 docs/architecture/desktop-runtime-contracts.md）：
 //   主进程：单实例、窗口、托盘、退出协调
 //   UtilityProcess：业务 Runtime（锁、SQLite、Agent 子进程）
 //   不在这里实现任何任务规则或数据库操作。

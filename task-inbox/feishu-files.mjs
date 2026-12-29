@@ -8,11 +8,13 @@ const MB = 1024 * 1024;
 const TEXT = new Set(['.md', '.html', '.htm', '.txt', '.csv', '.json', '.xml', '.yaml', '.yml', '.svg']);
 const IMAGES = new Set(['.png', '.jpg', '.jpeg', '.gif', '.webp']);
 const BINARY = new Set(['.docx', '.pdf', '.xlsx', '.pptx', ...IMAGES]);
+const SENSITIVE_PART = /^(?:\.repo-sync\.json|AGENTS\.md|STYLE\.md|\.env.*|\.agents|\.codex|\.claude)$/i;
 const textutil = '/usr/bin/textutil';
 
 function fileName(name) {
+  const ext = typeof name === 'string' ? path.extname(name).toLowerCase() : '';
   if (typeof name !== 'string' || !name.trim() || name.length > 120 || /[/\\]|\.\.|[\x00-\x1f\x7f-\x9f]/.test(name)
-    || !(TEXT.has(path.extname(name).toLowerCase()) || BINARY.has(path.extname(name).toLowerCase()))) {
+    || !(TEXT.has(ext) || BINARY.has(ext))) {
     throw new Error('文件名无效或格式不支持');
   }
   return path.basename(name);
@@ -20,8 +22,7 @@ function fileName(name) {
 
 function repoFile(repoDir, relative, limit) {
   if (!repoDir) throw new Error('仅允许开启源码读取的项目群发送 repo/ 内文件');
-  const sensitive = rel => isSensitivePath(rel) || rel.split(/[\\/]/).some(part =>
-    /^(?:\.repo-sync\.json|AGENTS\.md|STYLE\.md|\.env.*|\.agents|\.codex|\.claude)$/i.test(part));
+  const sensitive = rel => isSensitivePath(rel) || rel.split(/[\\/]/).some(part => SENSITIVE_PART.test(part));
   if (typeof relative !== 'string' || !relative || path.isAbsolute(relative)
     || /[\\\x00-\x1f]/.test(relative) || relative.split('/').includes('..') || sensitive(relative)) {
     throw new Error('非法或敏感的 repo/ 文件路径');
@@ -42,7 +43,8 @@ function generateDocx(text) {
   if (!fs.existsSync(textutil)) throw new Error('当前环境不支持直接生成 .docx，请改发 .html 或 .md');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cabinet-docx-'));
   try {
-    const input = path.join(dir, 'input.html'), output = path.join(dir, 'output.docx');
+    const input = path.join(dir, 'input.html');
+    const output = path.join(dir, 'output.docx');
     const html = /^\s*<(?:!doctype\b|[a-z][\w:-]*(?:\s|\/?>))/i.test(text) ? text
       : '<pre>' + text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;') + '</pre>';
     fs.writeFileSync(input, '<meta charset="utf-8">' + html, { mode: 0o600 });
@@ -64,10 +66,9 @@ export function prepareOutboundFile(action, { repoDir, sanitize }) {
   const base64 = action.encoding === 'base64';
   if (fromPath === (action.content !== undefined)) throw new Error('content 和 path 必须二选一');
   if (action.encoding !== undefined && !['utf8', 'base64'].includes(action.encoding)) throw new Error('无效 encoding');
+  let limit = (fromPath ? (image ? 10 : 30) : (image || base64 ? 10 : 2)) * MB;
   let bytes;
-  let limit = (image || base64 ? 10 : fromPath ? 30 : 2) * MB;
   if (fromPath) {
-    limit = (image ? 10 : 30) * MB;
     bytes = repoFile(repoDir, action.path, limit);
   } else {
     const { content } = action;
@@ -97,9 +98,8 @@ export function prepareOutboundFile(action, { repoDir, sanitize }) {
   }
   if (!bytes.length || bytes.length > limit) throw new Error('文件内容为空或超过大小限制');
   if (BINARY.has(ext) && !image) {
-    const signature = ext === '.pdf' ? bytes.subarray(0, 5).toString() === '%PDF-'
-      : bytes.subarray(0, 4).toString('hex') === '504b0304';
-    if (!signature) throw new Error('文件内容与二进制格式不符');
+    const ok = ext === '.pdf' ? bytes.subarray(0, 5).toString() === '%PDF-' : bytes.subarray(0, 4).toString('hex') === '504b0304';
+    if (!ok) throw new Error('文件内容与二进制格式不符');
   }
   return { name, bytes, image };
 }
@@ -109,10 +109,10 @@ export function safeAttachmentExtension(name) {
   return /^\.[a-z0-9]{1,10}$/.test(ext) ? ext : '';
 }
 
-// Never extract archive entries to disk. Bound even the entries we do not read.
 const OFFICE_TEXT = String.raw`
 import re, sys, zipfile, xml.etree.ElementTree as ET
 from pathlib import PurePosixPath
+tag = lambda el: el.tag.rsplit('}', 1)[-1]
 with zipfile.ZipFile(sys.argv[1]) as z:
     entries = z.infolist()
     if len(entries) > 200 or len(set(z.namelist())) != len(entries) or sum(i.file_size for i in entries) > 15 * 1024**2:
@@ -122,64 +122,44 @@ with zipfile.ZipFile(sys.argv[1]) as z:
         if i.file_size > 5 * 1024**2 or p.is_absolute() or '..' in p.parts or '\\' in i.filename or ':' in i.filename or i.flag_bits & 1:
             raise ValueError('unsafe entry')
     def xml(name):
-        with z.open(name) as f:
-            data = f.read(5 * 1024**2 + 1)
-        if len(data) > 5 * 1024**2:
-            raise ValueError('entry limit')
+        with z.open(name) as f: data = f.read(5 * 1024**2 + 1)
+        if len(data) > 5 * 1024**2: raise ValueError('entry limit')
         text = data.decode('utf-8-sig')
-        if re.search(r'<!\s*(?:DOCTYPE|ENTITY)', text, re.I):
-            raise ValueError('unsafe XML')
+        if re.search(r'<!\s*(?:DOCTYPE|ENTITY)', text, re.I): raise ValueError('unsafe XML')
         return ET.fromstring(text)
-    def texts(node):
-        return ''.join(t.text or '' for t in node.iter() if t.tag.split('}')[-1] == 't')
-    def numbered(pattern):
-        return sorted((n for n in z.namelist() if re.fullmatch(pattern, n)), key=lambda n: int(re.search(r'(\d+)\.xml$', n)[1]))
-    remaining = 120 * 1024
+    texts = lambda node: ''.join(t.text or '' for t in node.iter() if tag(t) == 't')
+    numbered = lambda pat: sorted((n for n in z.namelist() if re.fullmatch(pat, n)), key=lambda n: int(re.search(r'(\d+)\.xml$', n)[1]))
+    rem = 120 * 1024
     def emit(line):
-        global remaining
-        if remaining <= 0:
-            return
-        data = (line + '\n').encode('utf-8')[:remaining]
+        global rem
+        if rem <= 0: return False
+        data = (line + '\n').encode('utf-8')[:rem]
         sys.stdout.buffer.write(data)
-        remaining -= len(data)
-    if sys.argv[2] == '.docx':
+        rem -= len(data)
+        return rem > 0
+    ext = sys.argv[2]
+    if ext == '.docx':
         for p in xml('word/document.xml').iter():
-            if remaining <= 0:
-                break
-            if p.tag.split('}')[-1] == 'p':
-                emit(texts(p))
-    elif sys.argv[2] == '.xlsx':
+            if tag(p) == 'p' and not emit(texts(p)): break
+    elif ext == '.xlsx':
         shared = [texts(si) for si in xml('xl/sharedStrings.xml')] if 'xl/sharedStrings.xml' in z.namelist() else []
         for sheet in numbered(r'xl/worksheets/sheet\d+\.xml'):
-            if remaining <= 0:
-                break
-            emit('Sheet ' + re.search(r'(\d+)\.xml$', sheet)[1])
+            if not emit('Sheet ' + re.search(r'(\d+)\.xml$', sheet)[1]): break
             for row in xml(sheet).iter():
-                if remaining <= 0:
-                    break
-                if row.tag.split('}')[-1] != 'row':
-                    continue
-                cells = []
-                budget = remaining
+                if tag(row) != 'row': continue
+                cells, budget = [], rem
                 for c in row:
-                    value = next((v.text or '' for v in c if v.tag.split('}')[-1] == 'v'), '')
-                    if c.get('t') == 's':
-                        value = shared[int(value)]
-                    elif c.get('t') == 'inlineStr':
-                        value = texts(c)
-                    cells.append(value[:budget])
-                    budget -= len(cells[-1]) + 1
-                    if budget <= 0:
-                        break
-                emit('\t'.join(cells))
+                    v = next((x.text or '' for x in c if tag(x) == 'v'), '')
+                    t = c.get('t')
+                    v = shared[int(v)] if t == 's' else texts(c) if t == 'inlineStr' else v
+                    cells.append(v[:budget]); budget -= len(cells[-1]) + 1
+                    if budget <= 0: break
+                if not emit('\t'.join(cells)): break
     else:
         for slide in numbered(r'ppt/slides/slide\d+\.xml'):
-            if remaining <= 0:
-                break
-            emit('Slide ' + re.search(r'(\d+)\.xml$', slide)[1])
+            if not emit('Slide ' + re.search(r'(\d+)\.xml$', slide)[1]): break
             for p in xml(slide).iter():
-                if p.tag.split('}')[-1] == 'p':
-                    emit(texts(p))
+                if tag(p) == 'p' and not emit(texts(p)): break
 `;
 
 export function extractAttachmentText(file, ext) {

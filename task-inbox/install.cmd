@@ -29,13 +29,24 @@ if !NODEMAJOR! EQU 22 (
 )
 
 if not exist "%DST%" mkdir "%DST%"
-for %%f in (manifest.json core.mjs storage.mjs server.mjs classify.mjs backend.mjs chat.mjs brief.mjs browse.mjs cli.mjs pickdir.ps1 stop-service.ps1 style-audit.mjs board.html) do (
+for %%f in (*.mjs) do (
+  set "FN=%%~nxf"
+  if /I not "!FN:~0,5!"=="test-" (
+    copy /Y "%%f" "%DST%" >nul
+    echo [OK] %%f
+  )
+)
+for %%f in (manifest.json pickdir.ps1 stop-service.ps1) do (
   if exist "%%f" (
     copy /Y "%%f" "%DST%" >nul
     echo [OK] %%f
   ) else (
     echo [!] missing %%f
   )
+)
+if exist "ui" (
+  xcopy /E /I /Y "ui" "%DST%\ui" >nul
+  echo [OK] ui\
 )
 
 rem --- 先把还在跑的旧服务停掉 ---

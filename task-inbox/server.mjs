@@ -47,6 +47,7 @@ const {
 
 const { handleFeishuRoutes } = await loadLocal('routes-feishu.mjs');
 const { handleCollaborationRoutes } = await loadLocal('routes-collaboration.mjs');
+const { assembleBoardHtml, UI_SOURCE_FILES } = await loadLocal('build-ui.mjs');
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
 /* 数据目录。以前挂在 ~/.config/alma/ 下面 —— 那只是因为它当初是个插件，
@@ -67,13 +68,10 @@ export const FALLBACK_PORTS = [46002, 46003, 46004, 46005];
 // 只 stat 不读内容，4 个文件的成本可以忽略。
 
 const WATCH_FILES = [
-  'core.mjs', 'core-feishu.mjs', 'core-sessions.mjs', 'core-decisions.mjs',
-  'plan-rules.mjs', 'plan-material.mjs', 'collaboration-report.mjs',
-  'storage.mjs', 'server.mjs', 'routes-feishu.mjs', 'routes-collaboration.mjs', 'board.html', 'classify.mjs', 'chat.mjs', 'brief.mjs', 'backend.mjs',
-  'feishu-bridge.mjs', 'feishu-transport.mjs', 'feishu-image.mjs',
-  'verification.mjs', 'readonly-analysis.mjs', 'readonly-workspace.mjs', 'opencode-agent.mjs',
-  'agent.mjs', 'workspace-version.mjs', 'project-tests.mjs', 'review.mjs', 'backup.mjs',
-  'models.mjs', 'autopilot.mjs'
+  ...fs.readdirSync(HERE)
+    .filter((f) => f.endsWith('.mjs') && !f.startsWith('test-') && f !== 'style-audit.mjs' && f !== 'cli.mjs')
+    .sort(),
+  ...UI_SOURCE_FILES
 ];
 
 function codeFingerprint() {
@@ -946,7 +944,6 @@ export function createTaskServices(core, { queue, runner, autopilot, chatFactory
 }
 
 export function createHandler(core, opts = {}) {
-  const webDir = opts.webDir || HERE;
   const queue = opts.queue || null;
   const verifyQueue = opts.verifyQueue || null;
   const summarizer = opts.summarizer || null;
@@ -1087,7 +1084,9 @@ export function createHandler(core, opts = {}) {
           "default-src 'self' data: blob:; img-src 'self' data: blob: https:; "
           + "style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; "
           + "connect-src 'self'; frame-ancestors 'none'; base-uri 'none'");
-        return serveFile(res, path.join(webDir, 'board.html'), 'text/html; charset=utf-8');
+        const html = assembleBoardHtml();
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+        return res.end(html);
       }
       if (p === '/quick' || p === '/quick.html') {
         // 同一个页面，solo 模式只留随手记那一栏

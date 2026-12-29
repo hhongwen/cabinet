@@ -31,31 +31,25 @@ fi
 
 mkdir -p "$DST" || { echo "[X] 建不了目录：$DST"; exit 1; }
 
-# 这张清单要和 install.cmd 里的 for %%f 完全一致 —— 少一个文件服务就起不来。
-FILES=(
-  manifest.json
-  core.mjs
-  storage.mjs
-  server.mjs
-  classify.mjs
-  backend.mjs
-  chat.mjs
-  brief.mjs
-  browse.mjs
-  cli.mjs
-  pickdir.ps1
-  stop-service.ps1
-  style-audit.mjs
-  board.html
-)
+# 复制所有运行时脚本（排除 test-*.mjs）及附属文件
+for f in *.mjs; do
+  case "$f" in
+    test-*) continue ;;
+  esac
+  cp -f "$f" "$DST/" && echo "[OK] $f"
+done
 
-for f in "${FILES[@]}"; do
+for f in manifest.json pickdir.ps1 stop-service.ps1; do
   if [ -f "$f" ]; then
     cp -f "$f" "$DST/" && echo "[OK] $f"
   else
     echo "[!] 缺 $f"
   fi
 done
+
+if [ -d ui ]; then
+  cp -Rf ui "$DST/" && echo "[OK] ui/"
+fi
 
 # icons 目录是可选的，有就一起带上（mac 用不上 .ico，但保留一致性）
 if [ -d icons ]; then

@@ -1,8 +1,7 @@
 # Cabinet 协作与事务审理架构
 
 > 日期：2026-12-02；评审基线：[97ca256](https://github.com/hhongwen/cabinet/commit/97ca256b53b95ab014e5e919c7290505b8629f85)。
-> 状态：经产品方向讨论确认的目标设计；除明确标注已有能力外，均为待实施或待验证。具体切片、验收和问题见[实施计划](../plans/2026-12-02-collaboration-delivery.md)、[问题清单](../../task-inbox/ISSUES.md#协作审理前置问题2026-12-02)。
-> 本文是协作协议、证据链、授权与审理的设计基线，不是已上线声明。阶段顺序以 [ROADMAP](../../ROADMAP.md) 为准；交互细节见 [Session 协作规划](../session-collaboration.md)，运行时见[桌面运行时契约](desktop-runtime-contracts.md)。
+> 本文是协作协议、证据链、授权与审理的设计基线；运行时契约见[桌面运行时契约](desktop-runtime-contracts.md)。
 
 ## 1. 核心使命与边界
 

@@ -1,7 +1,7 @@
 // build-ui.mjs — 零依赖拼接脚本：把 task-inbox/ui/ 源码模块按顺序拼回单文件 board.html。
 // 用法：
 //   node task-inbox/build-ui.mjs          生成 / 覆盖 task-inbox/board.html
-//   node task-inbox/build-ui.mjs --check  校验磁盘 board.html 与 ui/ 源码完全一致
+//   node task-inbox/build-ui.mjs --check  校验 ui/ 源码可无错组装（若磁盘存在 board.html 则同时校验一致）
 
 import { notedGaps } from './acceptance-report.mjs';
 import fs from 'node:fs';
@@ -30,10 +30,19 @@ const JS_PARTS = [
   'scripts/08-relations-projects-boot.js'
 ];
 
+export const UI_SOURCE_FILES = [
+  'ui/template.html',
+  ...CSS_PARTS.map((rel) => 'ui/' + rel),
+  ...JS_PARTS.map((rel) => 'ui/' + rel)
+];
+
 const readPart = (rel) => fs.readFileSync(path.join(UI_DIR, rel), 'utf8');
 
 export function assembleBoardHtml() {
   const template = readPart('template.html');
+  if (!template.includes('/* @INJECT_CSS */\n') || !template.includes('/* @INJECT_JS */\n')) {
+    throw new Error('ui/template.html 缺少注入占位符');
+  }
   const css = CSS_PARTS.map(readPart).join('');
   const js = JS_PARTS.map(readPart).join('') + '\n' + notedGaps.toString() + '\n';
   const out = template
@@ -49,12 +58,16 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const check = process.argv.includes('--check');
   const built = assembleBoardHtml();
   if (check) {
-    const current = fs.existsSync(TARGET) ? fs.readFileSync(TARGET, 'utf8') : '';
-    if (current !== built) {
-      console.error('✗ task-inbox/board.html 与 task-inbox/ui/ 源码不一致，请运行 npm run build:ui');
-      process.exit(1);
+    if (fs.existsSync(TARGET)) {
+      const current = fs.readFileSync(TARGET, 'utf8');
+      if (current !== built) {
+        console.error('✗ task-inbox/board.html 与 task-inbox/ui/ 源码不一致，请运行 npm run build:ui');
+        process.exit(1);
+      }
+      console.log('✓ UI 构建产物与 task-inbox/ui/ 一致');
+    } else {
+      console.log('✓ UI 源码组装校验通过 (' + Buffer.byteLength(built, 'utf8') + ' bytes)');
     }
-    console.log('✓ UI 构建产物与 task-inbox/ui/ 一致');
   } else {
     fs.writeFileSync(TARGET, built, 'utf8');
     console.log('✓ 已生成 task-inbox/board.html (' + Buffer.byteLength(built, 'utf8') + ' bytes)');

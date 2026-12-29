@@ -15,6 +15,7 @@ web-auth.token
 node_modules/
 release/
 dist/
+task-inbox/board.html
 test-results/
 playwright-report/
 .DS_Store

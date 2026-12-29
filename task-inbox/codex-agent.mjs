@@ -1,26 +1,13 @@
-// codex-agent.mjs —— Codex CLI 持久执行适配器
-//
-// 本机实测 codex-cli 0.171.0-alpha.13.2：
-//   codex exec --json -s read-only -o last.txt -        # 新会话
-//   codex exec --json -s read-only -o last.txt resume <thread_id> -
-// thread_id 从首行 thread.started 事件取得；不是事先生成。
-//
-// 不能确认的能力（导出、按 external messageID 核对）标 unknown，不假装支持。
-
 import fs from 'node:fs';
-import { createProcessTreeStopper } from './process-tree.mjs';
 import { randomUUID } from 'node:crypto';
 import os from 'node:os';
 import path from 'node:path';
-import { spawn, spawnSync } from 'node:child_process';
 import { reportedNumber, sumKnown, mergeUsageStep, knownUsage } from './usage-metrics.mjs';
+import { parseJsonObject, probeCliVersion, runJsonlProcess } from './cli-agent-common.mjs';
 
 export function parseCodexEventLine(line) {
-  const s = String(line || '').trim();
-  if (!s) return null;
-  let e;
-  try { e = JSON.parse(s); } catch { return null; }
-  if (!e || typeof e !== 'object') return null;
+  const e = parseJsonObject(line);
+  if (!e) return null;
   return {
     type: String(e.type || ''),
     threadId: e.thread_id || null,
@@ -55,7 +42,8 @@ export function summarizeCodex(events, exitCode) {
       const read = reportedNumber(cached_input_tokens);
       usage = mergeUsageStep(usage, {
         input_tokens: input, output_tokens: output,
-        reasoning_tokens: null, cache_read_tokens: input !== null && read !== null ? Math.min(read, input) : read,
+        reasoning_tokens: null,
+        cache_read_tokens: input !== null && read !== null ? Math.min(read, input) : read,
         cache_write_tokens: null, total_tokens: sumKnown(input, output), cost: null
       });
     }
@@ -63,9 +51,9 @@ export function summarizeCodex(events, exitCode) {
     if (e.type === 'item.completed' && e.item?.type === 'agent_message'
       && typeof e.item.text === 'string') resultText = e.item.text;
   }
-  let status = 'unknown';
-  if (failed || (exitCode !== null && exitCode !== 0)) status = 'failed';
-  else if (finalReason === 'completed') status = 'completed';
+  const status = failed || (exitCode !== null && exitCode !== 0)
+    ? 'failed'
+    : (finalReason === 'completed' ? 'completed' : 'unknown');
   return { externalSessionId, finalReason, resultText, status, usage: knownUsage(usage), contextTokens: lastStepInputTokens };
 }
 
@@ -76,24 +64,11 @@ export function createCodexAdapter(opts = {}) {
   const env = opts.env || process.env;
   const exitGraceMs = opts.exitGraceMs ?? 5000;
 
-  async function available() {
-    try {
-      const r = spawnSync(command, ['--version'], {
-        timeout: 5000, windowsHide: true, shell: useShell
-      });
-      return !r.error && r.status === 0;
-    } catch { return false; }
-  }
+  const probe = () => probeCliVersion(command, ['--version'], { shell: useShell });
+  async function available() { return probe().ok; }
 
   async function capabilityInfo() {
-    const ok = await available();
-    let version = '';
-    try {
-      const r = spawnSync(command, ['--version'], {
-        timeout: 5000, windowsHide: true, shell: useShell
-      });
-      if (!r.error && r.status === 0) version = String(r.stdout || '').trim().split('\n')[0].slice(0, 80);
-    } catch { /* unknown */ }
+    const { ok, version } = probe();
     return {
       adapter: 'codex',
       version,
@@ -118,10 +93,8 @@ export function createCodexAdapter(opts = {}) {
   }
 
   async function ensureSession({ session } = {}) {
-    return {
-      externalSessionId: session && session.external_session_id || null,
-      created: !(session && session.external_session_id)
-    };
+    const externalSessionId = session?.external_session_id || null;
+    return { externalSessionId, created: !externalSessionId };
   }
 
   function isolatedCodexHome(session) {
@@ -134,7 +107,7 @@ export function createCodexAdapter(opts = {}) {
       fs.chmodSync(dir, 0o700);
     }
     const readable = [session.working_directory, session.isolated_attachment_dir]
-      .filter(Boolean).map(dir => fs.realpathSync(dir));
+      .filter(Boolean).map((dir) => fs.realpathSync(dir));
     const policy = [
       'default_permissions = "cabinet_feishu"',
       'approval_policy = "never"',
@@ -145,13 +118,13 @@ export function createCodexAdapter(opts = {}) {
       ...(session.effort ? ['model_reasoning_effort = ' + JSON.stringify(codexReasoningEffort(session.effort))] : []),
       '[permissions.cabinet_feishu.filesystem]',
       '":minimal" = "read"',
-      ...[...new Set(readable)].map(dir => JSON.stringify(dir) + ' = "read"'),
+      ...[...new Set(readable)].map((dir) => JSON.stringify(dir) + ' = "read"'),
       '[permissions.cabinet_feishu.network]',
       'enabled = false',
       ''
     ].join('\n');
     fs.writeFileSync(path.join(codexHome, 'config.toml'), policy, { mode: 0o600 });
-    // 只从用户配置目录继承登录凭据。
+
     const auth = path.resolve(env.CODEX_HOME || path.join(os.homedir(), '.codex'), 'auth.json');
     const isolatedAuth = path.join(codexHome, 'auth.json');
     if (auth !== isolatedAuth && fs.existsSync(auth) && !fs.lstatSync(isolatedAuth, { throwIfNoEntry: false })) {
@@ -168,48 +141,30 @@ export function createCodexAdapter(opts = {}) {
   }
 
   async function runTurn({ session, text, onEvent, signal, outputSchemaPath = '' }) {
-    if (!session || !session.working_directory) throw new Error('会话没有工作目录');
+    if (!session?.working_directory) throw new Error('会话没有工作目录');
     const isolated = session.isolated_feishu === true;
     const readOnly = isolated || session.read_only === true || session.role === 'review';
     const lastFile = isolated ? '' : path.join(os.tmpdir(), 'codex-last-' + randomUUID() + '.txt');
+    const effort = codexReasoningEffort(session.effort);
     const args = [
       ...baseArgs,
-      'exec', '--json',
-      '--skip-git-repo-check',
+      'exec', '--json', '--skip-git-repo-check',
       ...(isolated ? ['--ignore-rules', '--strict-config'] : [
         '-s', readOnly ? 'read-only' : 'workspace-write',
         ...(session.read_only ? ['-c', 'approval_policy="never"'] : []),
         '-C', session.working_directory, '-o', lastFile
-      ])
+      ]),
+      ...(!isolated && effort ? ['-c', 'model_reasoning_effort=' + effort] : []),
+      ...(outputSchemaPath ? ['--output-schema', outputSchemaPath] : []),
+      ...(!isolated && session.model ? ['-m', session.model] : []),
+      ...(session.external_session_id ? ['resume', session.external_session_id] : []),
+      '-'
     ];
-    const effort = codexReasoningEffort(session.effort);
-    if (!isolated && effort) args.push('-c', 'model_reasoning_effort=' + effort);
-    if (outputSchemaPath) args.push('--output-schema', outputSchemaPath);
-    if (!isolated && session.model) args.push('-m', session.model);
-    if (session.external_session_id) {
-      args.push('resume', session.external_session_id);
-    }
-    args.push('-');
 
-    const child = spawn(command, args, {
-      cwd: session.working_directory,
-      env: { ...env, PWD: session.working_directory,
-        ...(isolated ? { CODEX_HOME: isolatedCodexHome(session) } : {}) },
-      detached: process.platform !== 'win32',
-      windowsHide: true,
-      shell: useShell,
-      stdio: ['pipe', 'pipe', 'pipe']
-    });
-
-    const stopTree = createProcessTreeStopper(child);
-    let stopped;
-    let err = '';
-    child.stdin.on('error', e => { err += 'stdin: ' + e.message + '\n'; });
     const events = [];
-    let buf = '';
     let exitTimer;
     let completedBeforeCleanup = false;
-    const flush = (line) => {
+    const onLine = (line, { child, stop }) => {
       const e = parseCodexEventLine(line);
       if (!e) return;
       events.push(e);
@@ -218,60 +173,48 @@ export function createCodexAdapter(opts = {}) {
         exitTimer = setTimeout(() => {
           const terminal = summarizeCodex(events, null);
           if (signal?.aborted || terminal.status !== 'completed' || !terminal.resultText || !terminal.externalSessionId) return;
-          // 有模型终态和正文，但 CLI 可能卡在 MCP 等进程退出清理阶段。
           completedBeforeCleanup = true;
-          stopped = stopTree();
+          stop();
           child.stdout.destroy();
           child.stderr.destroy();
         }, exitGraceMs);
       }
     };
-    child.stdout.setEncoding('utf8');
-    child.stdout.on('data', (chunk) => {
-      buf += chunk;
-      let i;
-      while ((i = buf.indexOf('\n')) >= 0) { flush(buf.slice(0, i)); buf = buf.slice(i + 1); }
-    });
-    child.stderr.setEncoding('utf8');
-    child.stderr.on('data', (c) => {
-      err += c;
-      if (typeof onEvent === 'function') for (const l of c.split('\n')) if (l.trim()) onEvent({ type: 'stderr', text: l });
-    });
-    let aborted = false;
-    const onAbort = () => { aborted = true; stopped = stopTree(); };
-    if (signal) {
-      if (signal.aborted) onAbort();
-      else signal.addEventListener('abort', onAbort, { once: true });
-    }
-    try { child.stdin.end(String(text || ''), 'utf8'); }
-    catch { /* early exit; close handler reports */ }
 
-    let childError;
-    const code = await new Promise(resolve => {
-      child.on('error', e => { childError = e; });
-      child.on('close', (c) => { if (buf.trim()) flush(buf); resolve(c); });
-    });
-    clearTimeout(exitTimer);
-    if (signal) signal.removeEventListener('abort', onAbort);
-    await stopped;
+    let proc;
+    try {
+      proc = await runJsonlProcess({
+        command,
+        args,
+        cwd: session.working_directory,
+        env: { ...env, PWD: session.working_directory, ...(isolated ? { CODEX_HOME: isolatedCodexHome(session) } : {}) },
+        shell: useShell,
+        text,
+        signal,
+        onEvent,
+        onLine
+      });
+    } finally {
+      clearTimeout(exitTimer);
+    }
+
     let last = '';
     if (lastFile) {
       try { last = fs.readFileSync(lastFile, 'utf8').trim(); } catch { /* no output file */ }
       try { fs.unlinkSync(lastFile); } catch { /* temp */ }
     }
-    if (childError) throw childError;
-    const sum = summarizeCodex(events, completedBeforeCleanup ? null : code);
+    const sum = summarizeCodex(events, completedBeforeCleanup ? null : proc.code);
     if (!sum.resultText && last) sum.resultText = last;
     return {
       externalSessionId: sum.externalSessionId,
       resultText: sum.resultText,
-      exitCode: code === null ? null : Number(code),
+      exitCode: proc.code,
       finalReason: sum.finalReason,
       completedBeforeCleanup: completedBeforeCleanup && sum.status === 'completed',
       status: sum.status,
       usage: sum.usage,
-      stderr: err,
-      aborted
+      stderr: proc.stderr,
+      aborted: proc.aborted
     };
   }
 

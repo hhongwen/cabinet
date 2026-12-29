@@ -6,12 +6,8 @@
 //
 // 退出码 1 = 有 error，提交前必须修。0 = 通过（warn 不算失败）。
 
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { assembleBoardHtml } from './build-ui.mjs';
 
-const HERE = path.dirname(fileURLToPath(import.meta.url));
-const FILE = path.join(HERE, 'board.html');
 const asJson = process.argv.includes('--json');
 
 const errors = [];
@@ -19,7 +15,7 @@ const warns = [];
 const err = (rule, msg, line) => errors.push({ rule, msg, line });
 const warn = (rule, msg, line) => warns.push({ rule, msg, line });
 
-const src = fs.readFileSync(FILE, 'utf8');
+const src = assembleBoardHtml();
 
 // ---------- 切出 <style> 与 body ----------
 

@@ -40,3 +40,31 @@ export function resolveAttachment(ref, dir) {
     return candidate;
   } catch { return null; }
 }
+
+const TEXT_EXTS = new Set([
+  '.txt', '.md', '.json', '.csv', '.log', '.yml', '.yaml',
+  '.js', '.mjs', '.ts', '.py', '.java', '.sql', '.html', '.css', '.xml'
+]);
+
+const humanSize = (n) => (n < 1024 ? n + 'B'
+  : n < 1024 * 1024 ? Math.round(n / 1024) + 'KB' : (n / 1024 / 1024).toFixed(1) + 'MB');
+
+export function describeAttachments(files = [], filesDir, { maxPreview = 800, compact = false } = {}) {
+  return files.map((f) => {
+    const p = resolveAttachment(f, filesDir);
+    const name = attachmentName(f);
+    if (!p) return `- ${name}（附件不可用）`;
+    let size = 0;
+    try { size = fs.statSync(p).size; } catch {}
+    const head = compact ? `- ${name}` : `- ${name}（${path.extname(name).toLowerCase() || '无扩展名'}，${humanSize(size)}）`;
+    let preview = null;
+    try {
+      if (size <= 2 * 1024 * 1024 && TEXT_EXTS.has(path.extname(p).toLowerCase())) {
+        preview = fs.readFileSync(p, 'utf8').slice(0, Math.max(maxPreview, 1500));
+      }
+    } catch {}
+    return preview
+      ? `${head}${compact ? '：' : '\n  内容片段：'}${preview.replace(/\s+/g, ' ').slice(0, maxPreview)}`
+      : head;
+  }).join('\n');
+}

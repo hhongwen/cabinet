@@ -25,8 +25,9 @@ import { prepareOutboundFile, extractAttachmentText } from './feishu-files.mjs';
 import { openRuntime } from './runtime.mjs';
 import { requirementHash } from './verification.mjs';
 import { SCHEMA_VERSION } from './storage.mjs';
+import { mkTmp, memHttp, waitFor, writeFiles } from './test-helpers.mjs';
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'cabinet-feishu-'));
+const tmp = mkTmp('cabinet-feishu-');
 const userConfigHome = process.env.XDG_CONFIG_HOME;
 process.env.XDG_CONFIG_HOME = path.join(tmp, 'xdg-config');
 const dataDir = path.join(tmp, 'data');
@@ -44,17 +45,11 @@ const created = [], messages = [], patches = [], downloads = [], launched = [], 
 const turns = [], reactions = [], historyRequests = [], parentRequests = [];
 const uploads = [], attachmentBytes = new Map(), docRequests = [], docResponses = new Map();
 const groupHistory = new Map(), threadHistory = new Map(), quotedMessages = new Map();
-const groupMembers = new Map(), memberRequests = [];
-const patchFailures = new Set();
-let answer = turn => '自然回复：' + turn.current;
-let turnUsage = null;
-let turnContextTokens = null;
-let imageGen = null;
-let historyDenied = false;
-let timeline = 1700000000000;
-const parents = new Map();
-let handler, core, bridge, autopilot, project, other, openCodeRunner, checks = 0;
-let lastAllowWebSearch;
+const groupMembers = new Map(), memberRequests = [], patchFailures = new Set(), parents = new Map();
+const defaultAnswer = turn => '自然回复：' + turn.current;
+let answer = defaultAnswer, turnUsage = null, turnContextTokens = null, imageGen = null;
+let historyDenied = false, timeline = 1700000000000;
+let handler, core, bridge, autopilot, project, other, openCodeRunner, checks = 0, lastAllowWebSearch;
 
 function fakeTransport(cfg) {
   const transport = {
@@ -95,35 +90,20 @@ function fakeTransport(cfg) {
         .filter(item => !input.endTimeSec || Number(item.create_time) <= input.endTimeSec * 1000);
       return { ok: true, items: items.slice(-input.pageSize), hasMore: items.length > input.pageSize };
     },
-    async getMessage({ messageId }) {
-      parentRequests.push(messageId);
-      return quotedMessages.get(messageId);
-    },
-    async addReaction({ messageId }) {
-      reactions.push(['add', messageId]);
-      return 'reaction:' + messageId;
-    },
-    async deleteReaction({ messageId, reactionId }) {
-      reactions.push(['delete', messageId, reactionId]);
-    },
+    async getMessage({ messageId }) { parentRequests.push(messageId); return quotedMessages.get(messageId); },
+    async addReaction({ messageId }) { reactions.push(['add', messageId]); return 'reaction:' + messageId; },
+    async deleteReaction({ messageId, reactionId }) { reactions.push(['delete', messageId, reactionId]); },
     async downloadMessageResource(input) {
       downloads.push(input);
       return input.type === 'image' ? { bytes: png, contentType: 'image/png' }
         : { bytes: attachmentBytes.get(input.fileKey) || Buffer.from('离线附件'), contentType: 'application/octet-stream' };
     },
-    async uploadImage(input) {
-      uploads.push({ ...input, type: 'image' });
-      return { image_key: 'uploaded-image-' + uploads.length };
-    },
-    async uploadFile(input) {
-      uploads.push({ ...input, type: 'file' });
-      return { file_key: 'uploaded-file-' + uploads.length };
-    },
+    async uploadImage(input) { uploads.push({ ...input, type: 'image' }); return { image_key: 'uploaded-image-' + uploads.length }; },
+    async uploadFile(input) { uploads.push({ ...input, type: 'file' }); return { file_key: 'uploaded-file-' + uploads.length }; },
     async readDoc(input) {
       docRequests.push(input);
-      const key = input.kind + ':' + input.token;
-      if (docResponses.has(key)) return docResponses.get(key);
-      return { ok: false, reason: '机器人无权访问该文档（请将文档设为「组织内获得链接的人可阅读」，或直接分享给机器人）' };
+      return docResponses.get(input.kind + ':' + input.token)
+        || { ok: false, reason: '机器人无权访问该文档（请将文档设为「组织内获得链接的人可阅读」，或直接分享给机器人）' };
     }
   };
   created.push(transport);
@@ -148,22 +128,21 @@ function boot() {
       return { externalSessionId: session.external_session_id || (kind === 'opencode' ? 'ses_' + (turns.length + 1) : '') };
     },
     async runTurn({ session, text, signal, onEvent }) {
-      assert.equal(session.read_only, true);
-      assert.equal(session.isolated_feishu, true);
+      assert.deepEqual([session.read_only, session.isolated_feishu], [true, true]);
       if (kind === 'opencode') {
         const config = JSON.parse(fs.readFileSync(session.readonly_config, 'utf8'));
         assert.deepEqual(config.mcp, {});
         const profile = config.agents['cabinet-readonly'];
         const webSearchEnabled = /^【会话归属】.* · 已开启公开联网搜索/m.test(text);
         assert.match(profile.system, /闲聊时像群里普通成员.*不主动介绍功能或播报台账.*Markdown 排版/);
-        assert.ok(profile.permissions.some(rule => rule.action === '*' && rule.effect === 'deny'));
+        assert.ok(profile.permissions.some(r => r.action === '*' && r.effect === 'deny'));
         for (const action of ['external_directory', 'bash', 'edit', 'write', 'webfetch']) {
-          assert.ok(profile.permissions.some(rule => rule.action === action && rule.resource === '*' && rule.effect === 'deny'));
+          assert.ok(profile.permissions.some(r => r.action === action && r.resource === '*' && r.effect === 'deny'));
         }
-        const granted = profile.permissions.filter(rule => rule.effect === 'allow');
-        assert.ok(granted.every(rule => ['read', 'glob', 'grep'].includes(rule.action)
-          || (rule.action === 'websearch' && webSearchEnabled)
-          || (rule.action === 'external_directory' && rule.resource.startsWith(path.join(dataDir, 'feishu-tmp', 'turn-')))));
+        assert.ok(profile.permissions.filter(r => r.effect === 'allow').every(r =>
+          ['read', 'glob', 'grep'].includes(r.action)
+          || (r.action === 'websearch' && webSearchEnabled)
+          || (r.action === 'external_directory' && r.resource.startsWith(path.join(dataDir, 'feishu-tmp', 'turn-')))));
       }
       const current = text.split('【当前用户发言】\n').at(-1).split('\n')[0];
       const externalSessionId = session.external_session_id || 'thread-' + (turns.length + 1);
@@ -172,8 +151,10 @@ function boot() {
         if (kind === 'codex') onEvent({ type: 'thread.started', threadId: externalSessionId });
         onEvent({ type: kind === 'codex' ? 'turn.started' : 'step_start' });
       }
-      return { externalSessionId, resultText: await answer(turns.at(-1)), usage: turnUsage,
-        ...(turnContextTokens != null ? { contextTokens: turnContextTokens } : {}), exitCode: 0, status: 'completed' };
+      return {
+        externalSessionId, resultText: await answer(turns.at(-1)), usage: turnUsage,
+        ...(turnContextTokens != null ? { contextTokens: turnContextTokens } : {}), exitCode: 0, status: 'completed'
+      };
     }
   }));
   const standaloneRunner = createAgentRunner({ core, adapters, timeoutMs: 100 });
@@ -186,9 +167,7 @@ function boot() {
       launched.push({ sessionId, text });
       const turn = core.startTurn(sessionId, text);
       core.markTurnRunning(turn.id);
-      const done = tick().then(() => core.finishTurn(turn.id, {
-        status: 'completed', resultText: '已处理', exitCode: 0
-      }));
+      const done = tick().then(() => core.finishTurn(turn.id, { status: 'completed', resultText: '已处理', exitCode: 0 }));
       return { turn, done };
     },
     interrupt() {}
@@ -196,39 +175,39 @@ function boot() {
   const queue = createClassifyQueue(core, {
     _classifyMod: { createClassifier: () => ({
       async classify({ title }) {
-        return { title, project: '其他项目', priority: 'p2', kind: 'text',
-          dev_ready: false, dev_gaps: ['验收标准？'] };
+        return { title, project: '其他项目', priority: 'p2', kind: 'text', dev_ready: false, dev_gaps: ['验收标准？'] };
       }
     }) }
   });
-  const currentVerification = () => ({ valid: null, verification: null });
-  autopilot = createAutopilot({ core, runner, currentVerification });
+  autopilot = createAutopilot({ core, runner, currentVerification: () => ({ valid: null, verification: null }) });
   const services = createTaskServices(core, {
     queue, runner, autopilot, chatFactory: () => ({
       async reply({ images, files, userText }) {
-        return { reply: '收到补充' + (userText ? '：' + userText : ''), gaps: ['还需发布时间'],
-          patch: { priority: 'p1', ...(images.length || files.length ? { project: '其他项目' } : {}) } };
+        return {
+          reply: '收到补充' + (userText ? '：' + userText : ''), gaps: ['还需发布时间'],
+          patch: { priority: 'p1', ...(images.length || files.length ? { project: '其他项目' } : {}) }
+        };
       }
     })
   });
-  bridge = createFeishuBridge({ core, queue, autopilot, services, runner,
-    transportFactory: fakeTransport, log: message => diagnostics.push(message),
-    imageGenerator: (...args) => imageGen ? imageGen(...args) : generateGeminiImage(...args) });
+  bridge = createFeishuBridge({
+    core, queue, autopilot, services, runner, transportFactory: fakeTransport,
+    log: message => diagnostics.push(message),
+    imageGenerator: (...args) => imageGen ? imageGen(...args) : generateGeminiImage(...args)
+  });
   handler = createHandler(core, { queue, runner, autopilot, services, feishuBridge: bridge, authToken: 'offline' });
   bridge.reload();
 }
 
-async function http(method, url, body, authorized = true, handle = handler) {
-  const req = Readable.from(body === undefined ? [] : [Buffer.from(JSON.stringify(body))]);
-  Object.assign(req, { method, url, headers: { host: '127.0.0.1:46542', ...(authorized ? { 'x-cabinet-token': 'offline' } : {}) } });
-  let status, result;
-  await handle(req, {
-    setHeader() {},
-    writeHead(value) { status = value; },
-    end(value) { result = JSON.parse(value); }
-  });
-  return { status, body: result };
-}
+const http = (method, url, body, authorized = true, handle = handler) => memHttp(
+  handle, method, url, body, { host: '127.0.0.1:46542', ...(authorized ? { 'x-cabinet-token': 'offline' } : {}) }
+);
+const setFeishu = feishu => http('POST', '/api/settings', { feishu });
+const putBinding = (chatId, patch) => http('PUT', '/api/feishu/bindings/' + chatId, patch);
+const delBinding = chatId => http('DELETE', '/api/feishu/bindings/' + chatId);
+const dmOpts = (author = 'ou_owner', chatId = 'oc_dm') => ({ chatId, dm: true, mention: '', author });
+const lastText = () => messages.at(-1).content.text;
+const replyText = root => messages.findLast(m => m.root === root)?.content.text;
 
 function inMessage(id, body, {
   chatId = 'oc_project', author = chatId === 'oc_admin' ? 'ou_owner' : 'ou_staff', dm = false,
@@ -236,24 +215,51 @@ function inMessage(id, body, {
   time = timeline += 1000
 } = {}) {
   parents.set(id, chatId);
-  const mentions = mention ? [{ key: '@_user_1', id: { open_id: mention } }] : [];
-  mentions.push(...extraMentions);
+  const mentions = mention ? [{ key: '@_user_1', id: { open_id: mention } }, ...extraMentions] : [...extraMentions];
   const content = type === 'text' ? { text: (mention ? '@_user_1 ' : '') + body } : body;
   return created.at(-1).callbacks.onMessage({
     sender: { sender_type: senderType, sender_id: { open_id: author } },
-    message: { message_id: id, chat_id: chatId, chat_type: dm ? 'p2p' : 'group',
+    message: {
+      message_id: id, chat_id: chatId, chat_type: dm ? 'p2p' : 'group',
       message_type: type, thread_id: threadId, root_id: rootId, parent_id: parentId,
-      content: JSON.stringify(content), mentions, create_time: String(time) }
+      content: JSON.stringify(content), mentions, create_time: String(time)
+    }
   });
 }
 
+async function say(id, body, opts) {
+  await inMessage(id, body, opts);
+  return lastText();
+}
+
+async function withAnswer(fn, run) {
+  const prev = answer;
+  answer = fn;
+  try { return await run(); } finally { answer = prev; }
+}
+
+const makeGate = () => {
+  let release;
+  return { promise: new Promise(resolve => { release = resolve; }), release };
+};
+
+const makeUsage = (input_tokens, output_tokens, extra = {}) => ({
+  input_tokens, output_tokens, reasoning_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0,
+  total_tokens: input_tokens + output_tokens + (extra.reasoning_tokens || 0), cost: 0, ...extra
+});
+
+const historyRow = (chatId, id, time, content, extra = {}) => ({
+  message_id: id, chat_id: chatId, create_time: String(time),
+  sender: { id: 'ou_owner', sender_type: 'user' }, msg_type: 'text',
+  body: { content: typeof content === 'string' ? JSON.stringify({ text: content }) : JSON.stringify(content) },
+  ...extra
+});
+
+const buttonValues = message => (message.content.elements || []).flatMap(e => (e.actions || []).map(b => b.value));
 const cards = kind => [
-  ...messages.filter(message => message.msgType === 'interactive'),
-  ...patches.filter(patch => patch.messageId).map(patch => ({
-    ...messages.find(message => message.id === patch.messageId), content: patch.card
-  }))
-].filter(message => buttonValues(message).some(value => value.kind === kind));
-const buttonValues = message => (message.content.elements || []).flatMap(element => (element.actions || []).map(button => button.value));
+  ...messages.filter(m => m.msgType === 'interactive'),
+  ...patches.filter(p => p.messageId).map(p => ({ ...messages.find(m => m.id === p.messageId), content: p.card }))
+].filter(m => buttonValues(m).some(v => v.kind === kind));
 
 function click(message, eventId, { kind, author = 'ou_owner', token } = {}) {
   const value = buttonValues(message).find(item => !kind || item.kind === kind);
@@ -266,12 +272,8 @@ function click(message, eventId, { kind, author = 'ou_owner', token } = {}) {
 }
 
 async function until(predicate, reason) {
-  for (let attempt = 0; attempt < 100; attempt++) {
-    const value = predicate();
-    if (value) return value;
-    await delay(5);
-  }
-  assert.fail(reason + ' · ' + diagnostics.join(' · '));
+  try { return await waitFor(predicate, { timeoutMs: 2000, intervalMs: 5, message: reason }); }
+  catch { assert.fail(reason + ' · ' + diagnostics.join(' · ')); }
 }
 
 async function scenario(name, run) {
@@ -280,19 +282,30 @@ async function scenario(name, run) {
   console.log('  ✓ ' + name);
 }
 
-async function binding(chat, role, more = {}) {
-  return http('PUT', '/api/feishu/bindings/' + chat.chat_id, {
-    role, chat_mode: chat.chat_mode, chat_name: chat.name, ...more
-  });
-}
+const binding = (chat, role, more = {}) => putBinding(chat.chat_id, {
+  role, chat_mode: chat.chat_mode, chat_name: chat.name, ...more
+});
 
 function artifact(task, kind, name, meta, sourceId) {
   const relative = 'artifacts/' + name;
-  fs.mkdirSync(path.join(dataDir, 'artifacts'), { recursive: true });
-  fs.writeFileSync(path.join(dataDir, relative), kind === 'diff'
-    ? 'diff --git a/app.js b/app.js\n--- a/app.js\n+++ b/app.js\n@@ -1 +1 @@\n-before\n+after\n' : JSON.stringify(meta));
-  return core.addArtifact({ taskId: task.id, kind, path: relative, sourceId,
-    sourceKind: 'turn', meta, checkState: 'checked' });
+  writeFiles(dataDir, {
+    [relative]: kind === 'diff'
+      ? 'diff --git a/app.js b/app.js\n--- a/app.js\n+++ b/app.js\n@@ -1 +1 @@\n-before\n+after\n'
+      : JSON.stringify(meta)
+  });
+  return core.addArtifact({ taskId: task.id, kind, path: relative, sourceId, sourceKind: 'turn', meta, checkState: 'checked' });
+}
+
+async function withMigrationCore(name, run) {
+  const legacy = createCore(path.join(tmp, name));
+  legacy.init();
+  const reopen = version => {
+    if (version != null) legacy.conn().run('UPDATE meta SET value = ? WHERE key = ?', [String(version), 'schema_version']);
+    legacy.close();
+    legacy.init();
+    assert.equal(legacy.conn().get("SELECT value FROM meta WHERE key = 'schema_version'").value, String(SCHEMA_VERSION));
+  };
+  try { return await run(legacy, reopen); } finally { legacy.close(); }
 }
 
 try {
@@ -314,151 +327,102 @@ try {
     assert.equal(core.conn().get("SELECT value FROM meta WHERE key = 'schema_version'").value, String(SCHEMA_VERSION));
   });
 
-  await scenario('v30 → v31 新建用量表和索引，重入后保留记录', async () => {
-    const legacy = createCore(path.join(tmp, 'migration-v30'));
-    legacy.init();
-    const reopenV30 = () => {
-      legacy.conn().run("UPDATE meta SET value = '30' WHERE key = 'schema_version'");
-      legacy.close();
-      legacy.init();
-      assert.equal(legacy.conn().get("SELECT value FROM meta WHERE key = 'schema_version'").value, String(SCHEMA_VERSION));
-    };
-    try {
-      legacy.saveFeishuBinding('oc_v30', { role: 'admin' });
-      legacy.conn().exec('DROP TABLE feishu_usage');
-      reopenV30();
-      assert.deepEqual(legacy.conn().all("SELECT name FROM sqlite_master WHERE tbl_name = 'feishu_usage' AND name LIKE 'idx_%' ORDER BY name")
-        .map(row => row.name), ['idx_feishu_usage_chat', 'idx_feishu_usage_created']);
-      assert.equal(legacy.getFeishuBinding('oc_v30').role, 'admin');
-      legacy.recordFeishuUsage({ chat_id: ' oc_v30 ', chat_name: '聊'.repeat(250), input_tokens: 10.5,
-        output_tokens: -1, cache_read_tokens: 100, total_tokens: 10, cost: Infinity, duration_ms: 5.9 });
-      reopenV30();
-      const row = legacy.conn().get('SELECT * FROM feishu_usage');
-      assert.deepEqual([row.chat_id, row.chat_name.length, row.input_tokens, row.output_tokens,
-        row.cache_read_tokens, row.total_tokens, row.cost, row.duration_ms], ['oc_v30', 200, 10, 0, 10, 10, 0, 5]);
-      assert.equal(legacy.summarizeFeishuUsage().totals.all.cache_hit_rate, 100);
-    } finally { legacy.close(); }
-  });
+  await scenario('v30 → v31 新建用量表和索引，重入后保留记录', () => withMigrationCore('migration-v30', (legacy, reopen) => {
+    legacy.saveFeishuBinding('oc_v30', { role: 'admin' });
+    legacy.conn().exec('DROP TABLE feishu_usage');
+    reopen(30);
+    assert.deepEqual(legacy.conn().all("SELECT name FROM sqlite_master WHERE tbl_name = 'feishu_usage' AND name LIKE 'idx_%' ORDER BY name")
+      .map(r => r.name), ['idx_feishu_usage_chat', 'idx_feishu_usage_created']);
+    assert.equal(legacy.getFeishuBinding('oc_v30').role, 'admin');
+    legacy.recordFeishuUsage({ chat_id: ' oc_v30 ', chat_name: '聊'.repeat(250), input_tokens: 10.5,
+      output_tokens: -1, cache_read_tokens: 100, total_tokens: 10, cost: Infinity, duration_ms: 5.9 });
+    reopen(30);
+    const row = legacy.conn().get('SELECT * FROM feishu_usage');
+    assert.deepEqual([row.chat_id, row.chat_name.length, row.input_tokens, row.output_tokens,
+      row.cache_read_tokens, row.total_tokens, row.cost, row.duration_ms], ['oc_v30', 200, 10, 0, 10, 10, 0, 5]);
+    assert.equal(legacy.summarizeFeishuUsage().totals.all.cache_hit_rate, 100);
+  }));
 
-  await scenario('v31 → v32 默认关闭联网搜索，升级到 v37 清除旧会话、保留设置', async () => {
-    const legacy = createCore(path.join(tmp, 'migration-v31'));
-    legacy.init();
-    const chatId = 'oc_v31';
-    const reopenV31 = () => {
-      legacy.conn().run("UPDATE meta SET value = '31' WHERE key = 'schema_version'");
-      legacy.close();
-      legacy.init();
-      assert.equal(legacy.conn().get("SELECT value FROM meta WHERE key = 'schema_version'").value, String(SCHEMA_VERSION));
-    };
-    try {
-      const binding = legacy.saveFeishuBinding(chatId, { role: 'admin', chat_agent: 'opencode' });
-      assert.equal(binding.allow_web_search, false);
-      assert.equal(legacy.saveFeishuSession(binding, 'opencode', 'ses_v31', 0), true);
-      legacy.conn().exec('ALTER TABLE feishu_bindings DROP COLUMN allow_web_search');
-      reopenV31();
-      const column = legacy.conn().all('PRAGMA table_info(feishu_bindings)').find(col => col.name === 'allow_web_search');
-      assert.deepEqual([column.type, column.notnull, column.dflt_value], ['INTEGER', 1, '0']);
-      assert.equal(legacy.conn().get('SELECT allow_web_search FROM feishu_bindings').allow_web_search, 0);
-      assert.equal(legacy.getFeishuBinding(chatId).external_session_id, '');
-      assert.equal(legacy.saveFeishuBinding(chatId, { allow_web_search: true }).allow_web_search, true);
-      reopenV31();
-      assert.equal(legacy.getFeishuBinding(chatId).allow_web_search, true);
-      assert.equal(legacy.getFeishuBinding(chatId).external_session_id, '');
-    } finally { legacy.close(); }
-  });
+  await scenario('v31 → v32 默认关闭联网搜索，升级到 v37 清除旧会话、保留设置', () => withMigrationCore('migration-v31', (legacy, reopen) => {
+    const b = legacy.saveFeishuBinding('oc_v31', { role: 'admin', chat_agent: 'opencode' });
+    assert.deepEqual([b.allow_web_search, legacy.saveFeishuSession(b, 'opencode', 'ses_v31', 0)], [false, true]);
+    legacy.conn().exec('ALTER TABLE feishu_bindings DROP COLUMN allow_web_search');
+    reopen(31);
+    const col = legacy.conn().all('PRAGMA table_info(feishu_bindings)').find(c => c.name === 'allow_web_search');
+    assert.deepEqual([col.type, col.notnull, col.dflt_value], ['INTEGER', 1, '0']);
+    assert.equal(legacy.conn().get('SELECT allow_web_search FROM feishu_bindings').allow_web_search, 0);
+    assert.equal(legacy.getFeishuBinding('oc_v31').external_session_id, '');
+    assert.equal(legacy.saveFeishuBinding('oc_v31', { allow_web_search: true }).allow_web_search, true);
+    reopen(31);
+    assert.deepEqual([legacy.getFeishuBinding('oc_v31').allow_web_search, legacy.getFeishuBinding('oc_v31').external_session_id], [true, '']);
+  }));
 
-  await scenario('v36 → v37 隔离旧外部会话，保留绑定、历史水位和正常重启后的新会话', async () => {
-    const legacy = createCore(path.join(tmp, 'migration-v36-doc'));
-    legacy.init();
-    try {
-      const binding = legacy.saveFeishuBinding('oc_old_doc', { role: 'admin', chat_agent: 'opencode' });
-      legacy.saveFeishuSession(binding, 'opencode', 'old-doc-session', 1234);
-      const previous = legacy.getFeishuBinding(binding.chat_id);
-      legacy.conn().run("UPDATE meta SET value = '36' WHERE key = 'schema_version'");
-      legacy.close();
-      legacy.init();
-      const current = legacy.getFeishuBinding(binding.chat_id);
-      assert.equal(current.external_session_id, '');
-      assert.equal(current.session_agent, '');
-      assert.equal(current.last_cursor_ms, 1234);
-      assert.equal(current.session_seeded_at, previous.session_seeded_at);
-      assert.equal(current.role, 'admin');
-      legacy.saveFeishuSession(current, 'opencode', 'new-safe-session', 2345);
-      legacy.close();
-      legacy.init();
-      assert.equal(legacy.getFeishuBinding(binding.chat_id).external_session_id, 'new-safe-session');
-    } finally { legacy.close(); }
-  });
+  await scenario('v36 → v37 隔离旧外部会话，保留绑定、历史水位和正常重启后的新会话', () => withMigrationCore('migration-v36-doc', (legacy, reopen) => {
+    const b = legacy.saveFeishuBinding('oc_old_doc', { role: 'admin', chat_agent: 'opencode' });
+    legacy.saveFeishuSession(b, 'opencode', 'old-doc-session', 1234);
+    const prev = legacy.getFeishuBinding(b.chat_id);
+    reopen(36);
+    const cur = legacy.getFeishuBinding(b.chat_id);
+    assert.deepEqual([cur.external_session_id, cur.session_agent, cur.last_cursor_ms, cur.session_seeded_at, cur.role],
+      ['', '', 1234, prev.session_seeded_at, 'admin']);
+    legacy.saveFeishuSession(cur, 'opencode', 'new-safe-session', 2345);
+    reopen();
+    assert.equal(legacy.getFeishuBinding(b.chat_id).external_session_id, 'new-safe-session');
+  }));
 
-  await scenario('v32 旧触发方式归一到 @，共享 Codex 和未核验私聊会话失效', async () => {
-    const legacy = createCore(path.join(tmp, 'migration-v32'));
-    legacy.init();
-    try {
-      const group = legacy.saveFeishuBinding('oc_old_group', { role: 'admin' });
-      const dm = legacy.saveFeishuBinding('oc_old_dm', { role: 'personal', chat_mode: 'p2p' });
-      legacy.saveFeishuSession(group, 'codex', 'old-codex', 1200);
-      legacy.saveFeishuSession(dm, 'opencode', 'old-dm', 0);
-      legacy.conn().run("UPDATE feishu_bindings SET trigger_mode = 'all' WHERE chat_id = ?", [group.chat_id]);
-      legacy.conn().run("UPDATE feishu_bindings SET trigger_mode = 'thread_auto' WHERE chat_id = ?", [dm.chat_id]);
-      legacy.conn().exec('ALTER TABLE feishu_bindings DROP COLUMN dm_open_id');
-      legacy.conn().run("UPDATE meta SET value = '32' WHERE key = 'schema_version'");
-      legacy.close();
-      legacy.init();
-      for (const row of legacy.listFeishuBindings()) {
-        assert.equal(row.trigger_mode, 'mention');
-        assert.equal(row.dm_open_id, '');
-        assert.equal(row.external_session_id, '');
-      }
-      assert.equal(legacy.getFeishuBinding(group.chat_id).last_cursor_ms, 1200);
-    } finally { legacy.close(); }
-  });
+  await scenario('v32 旧触发方式归一到 @，共享 Codex 和未核验私聊会话失效', () => withMigrationCore('migration-v32', (legacy, reopen) => {
+    const group = legacy.saveFeishuBinding('oc_old_group', { role: 'admin' });
+    const dm = legacy.saveFeishuBinding('oc_old_dm', { role: 'personal', chat_mode: 'p2p' });
+    legacy.saveFeishuSession(group, 'codex', 'old-codex', 1200);
+    legacy.saveFeishuSession(dm, 'opencode', 'old-dm', 0);
+    legacy.conn().run("UPDATE feishu_bindings SET trigger_mode = 'all' WHERE chat_id = ?", [group.chat_id]);
+    legacy.conn().run("UPDATE feishu_bindings SET trigger_mode = 'thread_auto' WHERE chat_id = ?", [dm.chat_id]);
+    legacy.conn().exec('ALTER TABLE feishu_bindings DROP COLUMN dm_open_id');
+    reopen(32);
+    for (const row of legacy.listFeishuBindings()) {
+      assert.deepEqual([row.trigger_mode, row.dm_open_id, row.external_session_id], ['mention', '', '']);
+    }
+    assert.equal(legacy.getFeishuBinding(group.chat_id).last_cursor_ms, 1200);
+  }));
 
   await scenario('默认关闭、接口鉴权、热开关及密钥保留', async () => {
-    assert.equal(created.length, 0);
-    assert.equal(bridge.status().state, 'disabled');
-    assert.equal((await http('GET', '/api/feishu/status', undefined, false)).status, 401);
-    assert.equal((await http('GET', '/api/feishu/usage', undefined, false)).status, 401);
+    assert.deepEqual([created.length, bridge.status().state], [0, 'disabled']);
+    for (const url of ['/api/feishu/status', '/api/feishu/usage']) {
+      assert.equal((await http('GET', url, undefined, false)).status, 401);
+    }
     const status = (await http('GET', '/api/feishu/status')).body;
-    assert.equal(status.show_usage_footer, false);
-    assert.equal(status.owner_name, '');
-    assert.equal(status.bindings.find(row => row.chat_id === '__dm__').allow_web_search, false);
-    const usage = (await http('GET', '/api/feishu/usage')).body;
+    assert.deepEqual([status.show_usage_footer, status.owner_name,
+      status.bindings.find(r => r.chat_id === '__dm__').allow_web_search], [false, '', false]);
     const zero = { turns: 0, input_tokens: 0, output_tokens: 0, reasoning_tokens: 0,
       cache_read_tokens: 0, cache_write_tokens: 0, total_tokens: 0, cost: 0, cache_hit_rate: 0 };
-    assert.deepEqual(usage, { totals: { all: zero, today: zero, week: zero }, by_chat: [], by_model: [], by_sender: [] });
+    assert.deepEqual((await http('GET', '/api/feishu/usage')).body,
+      { totals: { all: zero, today: zero, week: zero }, by_chat: [], by_model: [], by_sender: [] });
     assert.deepEqual((await http('GET', '/api/settings')).body.feishu.allowed_open_ids, []);
-    const dmSettings = await http('PUT', '/api/feishu/bindings/__dm__', { chat_model: 'dm-before-first-message' });
-    assert.equal(dmSettings.body.binding.chat_mode, 'p2p');
-    assert.equal(dmSettings.body.binding.allow_web_search, false);
-    const dmWebSearch = await http('PUT', '/api/feishu/bindings/__dm__', { allow_web_search: true });
-    assert.equal(dmWebSearch.status, 200);
-    assert.equal(dmWebSearch.body.binding.allow_web_search, true);
-    assert.equal((await http('GET', '/api/feishu/status')).body.bindings.find(row => row.chat_id === '__dm__').allow_web_search, true);
-    const saved = await http('POST', '/api/settings',
-      { feishu: { enabled: true, app_id: 'cli_test', app_secret: secret, chat_agent: 'opencode' } });
-    assert.equal(saved.status, 200);
-    assert.equal(saved.body.feishu.app_secret_set, true);
-    assert.equal(saved.body.feishu.app_secret, '****abcd');
+
+    const dmSettings = await putBinding('__dm__', { chat_model: 'dm-before-first-message' });
+    assert.deepEqual([dmSettings.body.binding.chat_mode, dmSettings.body.binding.allow_web_search], ['p2p', false]);
+    const dmWebSearch = await putBinding('__dm__', { allow_web_search: true });
+    assert.deepEqual([dmWebSearch.status, dmWebSearch.body.binding.allow_web_search,
+      (await http('GET', '/api/feishu/status')).body.bindings.find(r => r.chat_id === '__dm__').allow_web_search], [200, true, true]);
+
+    const saved = await setFeishu({ enabled: true, app_id: 'cli_test', app_secret: secret, chat_agent: 'opencode' });
+    assert.deepEqual([saved.status, saved.body.feishu.app_secret_set, saved.body.feishu.app_secret], [200, true, '****abcd']);
     await until(() => bridge.status().state === 'connected', '热开启成功');
     const first = created.at(-1);
     for (const app_secret of ['', '****abcd']) {
-      const res = await http('POST', '/api/settings', { feishu: { app_secret } });
-      assert.equal(res.body.feishu.app_secret, '****abcd');
-      assert.equal(core.loadSettings().feishu.app_secret, secret);
-      assert.equal(created.length, 1, '非凭据变更无需重连');
+      const res = await setFeishu({ app_secret });
+      assert.deepEqual([res.body.feishu.app_secret, core.loadSettings().feishu.app_secret, created.length], ['****abcd', secret, 1]);
     }
-    assert.equal((await http('GET', '/api/feishu/status')).body.app_secret, '****abcd');
-    assert.equal((await http('GET', '/api/settings')).body.feishu.app_secret, '****abcd');
+    assert.deepEqual([(await http('GET', '/api/feishu/status')).body.app_secret,
+      (await http('GET', '/api/settings')).body.feishu.app_secret], ['****abcd', '****abcd']);
     const tested = await http('POST', '/api/feishu/test', { app_secret: '', domain: 'lark' });
-    assert.deepEqual(tested.body.bot, bot);
-    assert.equal(created.at(-1).cfg.app_secret, secret);
-    assert.equal(created.at(-1).cfg.domain, 'lark');
-    assert.equal(created.at(-1).starts, 0);
-    await http('POST', '/api/settings', { feishu: { enabled: false } });
+    assert.deepEqual([tested.body.bot, created.at(-1).cfg.app_secret, created.at(-1).cfg.domain, created.at(-1).starts],
+      [bot, secret, 'lark', 0]);
+    await setFeishu({ enabled: false });
     assert.equal(bridge.status().state, 'disabled');
     await until(() => first.stops === 1, '热关闭停止连接');
     await first.callbacks.onMessage({ message: { message_id: 'om_old', chat_id: 'oc_old' } });
-    await http('POST', '/api/settings', { feishu: { enabled: true } });
+    await setFeishu({ enabled: true });
     await until(() => bridge.status().state === 'connected', '再次开启连接');
   });
 
@@ -467,161 +431,138 @@ try {
     fs.mkdirSync(sourceDir);
     project = core.addProject('项目甲', { dirs: [{ path: sourceDir, primary: true }] });
     other = core.addProject('其他项目');
-    assert.equal((await binding(remoteGroups[0], 'project', { project_id: project.id })).status, 200);
-    assert.equal((await binding(remoteGroups[1], 'admin')).status, 200);
-    assert.equal((await binding(remoteGroups[2], 'project', { project_id: project.id })).status, 409);
+    assert.deepEqual([
+      (await binding(remoteGroups[0], 'project', { project_id: project.id })).status,
+      (await binding(remoteGroups[1], 'admin')).status,
+      (await binding(remoteGroups[2], 'project', { project_id: project.id })).status
+    ], [200, 200, 409]);
     const chats = (await http('GET', '/api/feishu/chats')).body.chats;
-    assert.equal(chats.length, 4);
-    assert.equal(chats.at(-1).binding.role, 'personal');
-    assert.equal(chats[0].binding.role, 'project');
+    assert.deepEqual([chats.length, chats.at(-1).binding.role, chats[0].binding.role], [4, 'personal', 'project']);
     const count = core.count();
-    await inMessage('om_unbound', '忽略', { chatId: 'oc_unbound' });
-    await inMessage('om_unmentioned', '忽略', { mention: '' });
-    await inMessage('om_mention_other', '忽略', { mention: 'ou_other_bot' });
-    await inMessage('om_nonhuman', '忽略', { senderType: 'app' });
-    assert.equal(core.count(), count);
-    assert.equal(messages.length, 0);
+    for (const [id, opts] of [
+      ['om_unbound', { chatId: 'oc_unbound' }], ['om_unmentioned', { mention: '' }],
+      ['om_mention_other', { mention: 'ou_other_bot' }], ['om_nonhuman', { senderType: 'app' }]
+    ]) await inMessage(id, '忽略', opts);
+    assert.deepEqual([core.count(), messages.length], [count, 0]);
+
     await inMessage('om_project_root', '/task 群员提出需求', { author: 'ou_new_member', threadId: 'omt_project' });
     const linked = core.getFeishuThread('oc_project', ['om_project_root']);
     firstTask = core.getTask(linked.task_id);
-    assert.equal(firstTask.project_id, project.id);
-    assert.equal(firstTask.source, 'feishu:project');
-    assert.equal(firstTask.payload.source.open_id, 'ou_new_member');
+    assert.deepEqual([firstTask.project_id, firstTask.source, firstTask.payload.source.open_id, firstTask.classify_state, firstTask.dev_gaps],
+      [project.id, 'feishu:project', 'ou_new_member', 'done', ['验收标准？']]);
     assert.match(firstTask.note, /ou_new_member/);
-    assert.equal(firstTask.classify_state, 'done');
-    assert.deepEqual(firstTask.dev_gaps, ['验收标准？']);
     await until(() => patches.some(item => item.card.header.title.content.includes('待澄清')), '分类原地更新待澄清');
-    assert.equal(messages[0].root, 'om_project_root');
-    assert.equal(messages.length, 1);
-    assert.equal(linked.task_id, firstTask.id);
-    assert.equal(core.getFeishuThread('oc_project', [messages[0].id]).card_message_id, messages[0].id);
-    assert.equal(core.getFeishuThread('oc_project', [messages[0].id]).task_id, firstTask.id);
+    const cardThread = core.getFeishuThread('oc_project', [messages[0].id]);
+    assert.deepEqual([messages[0].root, messages.length, linked.task_id, cardThread.card_message_id, cardThread.task_id],
+      ['om_project_root', 1, firstTask.id, messages[0].id, firstTask.id]);
     await inMessage('om_project_root', '同一条重推');
     assert.equal(core.count(), count + 1);
   });
 
   await scenario('私聊要求预配置身份，管理群查询跨项目且支持显式项目', async () => {
-    await inMessage('om_admin_no_owner', '状态', { chatId: 'oc_admin', author: 'ou_staff' });
-    assert.match(messages.at(-1).content.text, /配置主人 open_id 或白名单/);
+    assert.match(await say('om_admin_no_owner', '状态', { chatId: 'oc_admin', author: 'ou_staff' }), /配置主人 open_id 或白名单/);
     assert.equal(normalizeFeishuSettings({ owner_name: '未绑定姓名' }).owner_name, '');
-    await inMessage('om_unconfigured_dm', '待办', { chatId: 'oc_dm', dm: true, mention: '', author: 'ou_owner' });
-    assert.match(messages.at(-1).content.text, /私聊仅限/);
-    assert.equal(core.getFeishuBinding('oc_dm'), null);
-    assert.equal(core.loadSettings().feishu.owner_open_id, '');
+    assert.match(await say('om_unconfigured_dm', '待办', dmOpts()), /私聊仅限/);
+    assert.deepEqual([core.getFeishuBinding('oc_dm'), core.loadSettings().feishu.owner_open_id], [null, '']);
+
     core.saveSettings({ feishu: { owner_open_id: 'ou_owner' } });
     quotedMessages.set('om_dm', { chat_id: 'oc_dm', sender: { id: 'ou_owner', sender_name: '私聊姓名' } });
-    await inMessage('om_dm', '/task 私聊建卡', { chatId: 'oc_dm', dm: true, mention: '', author: 'ou_owner' });
+    await inMessage('om_dm', '/task 私聊建卡', dmOpts());
     quotedMessages.delete('om_dm');
-    assert.equal(parentRequests.at(-1), 'om_dm');
-    assert.equal(core.loadSettings().feishu.owner_name, '私聊姓名');
     personal = core.getTask(core.getFeishuThread('oc_dm', ['om_dm']).task_id);
-    assert.equal(personal.source, 'feishu:personal');
-    assert.equal(core.getFeishuBinding('oc_dm').chat_model, 'dm-before-first-message');
-    assert.equal(core.getFeishuBinding('oc_dm').allow_web_search, true);
-    assert.equal((await http('PUT', '/api/feishu/bindings/oc_dm', { allow_web_search: false })).body.binding.allow_web_search, false);
-    assert.equal(core.getFeishuBinding('__dm__'), null);
-    assert.equal(core.loadSettings().feishu.owner_open_id, 'ou_owner');
+    assert.deepEqual([
+      parentRequests.at(-1), core.loadSettings().feishu.owner_name, personal.source,
+      core.getFeishuBinding('oc_dm').chat_model, core.getFeishuBinding('oc_dm').allow_web_search,
+      (await putBinding('oc_dm', { allow_web_search: false })).body.binding.allow_web_search,
+      core.getFeishuBinding('__dm__'), core.loadSettings().feishu.owner_open_id
+    ], ['om_dm', '私聊姓名', 'feishu:personal', 'dm-before-first-message', true, false, null, 'ou_owner']);
+
     const before = turns.length;
-    const secondDm = { chatId: 'oc_new_dm', dm: true, mention: '', author: 'ou_second' };
     for (const [i, text] of ['待办', '删除 ' + firstTask.no, '派工 ' + firstTask.no].entries()) {
-      await inMessage('om_other_dm_' + i, text, secondDm);
-      assert.match(messages.at(-1).content.text, /私聊仅限/);
-      assert.doesNotMatch(messages.at(-1).content.text, new RegExp(firstTask.no));
+      const reply = await say('om_other_dm_' + i, text, dmOpts('ou_second', 'oc_new_dm'));
+      assert.match(reply, /私聊仅限/);
+      assert.doesNotMatch(reply, new RegExp(firstTask.no));
     }
-    assert.equal(turns.length, before);
-    assert.equal(core.getFeishuBinding('oc_new_dm'), null);
-    assert.equal(core.loadSettings().feishu.owner_open_id, 'ou_owner');
-    await inMessage('om_admin_nonowner', '状态', { chatId: 'oc_admin', author: 'ou_staff' });
-    assert.match(messages.at(-1).content.text, /仅限主人\/白名单/);
+    assert.deepEqual([turns.length, core.getFeishuBinding('oc_new_dm'), core.loadSettings().feishu.owner_open_id], [before, null, 'ou_owner']);
+    assert.match(await say('om_admin_nonowner', '状态', { chatId: 'oc_admin', author: 'ou_staff' }), /仅限主人\/白名单/);
+
     await inMessage('om_admin_task', '#其他项目 管理群建卡', { chatId: 'oc_admin' });
     adminTask = core.getTask(core.getFeishuThread('oc_admin', ['om_admin_task']).task_id);
     assert.equal(adminTask.project_id, other.id);
-    await until(() => messages.some(message => message.chatId === 'oc_dm'
-      && message.content.header?.title.content.includes('待澄清') && message.content.header.title.content.includes(adminTask.no)),
+    await until(() => messages.some(m => m.chatId === 'oc_dm'
+      && m.content.header?.title.content.includes('待澄清') && m.content.header.title.content.includes(adminTask.no)),
       '管理群任务澄清同步主人');
     const count = core.count();
-    await inMessage('om_admin_status', '状态', { chatId: 'oc_admin' });
-    assert.match(messages.at(-1).content.text, /全局状态/);
-    assert.ok(messages.at(-1).content.text.includes(project.name) && messages.at(-1).content.text.includes(other.name));
-    await inMessage('om_admin_todo', '待办', { chatId: 'oc_admin' });
-    assert.ok(messages.at(-1).content.text.includes(firstTask.no) && messages.at(-1).content.text.includes(adminTask.no));
-    await inMessage('om_admin_decisions', '待决', { chatId: 'oc_admin' });
-    assert.match(messages.at(-1).content.text, /没有待决策/);
-    await inMessage('om_project_wrong', adminTask.no + ' 内容');
-    assert.match(messages.at(-1).content.text, /自然回复/);
+    const statusText = await say('om_admin_status', '状态', { chatId: 'oc_admin' });
+    assert.match(statusText, /全局状态/);
+    assert.ok(statusText.includes(project.name) && statusText.includes(other.name));
+    const todoText = await say('om_admin_todo', '待办', { chatId: 'oc_admin' });
+    assert.ok(todoText.includes(firstTask.no) && todoText.includes(adminTask.no));
+    assert.match(await say('om_admin_decisions', '待决', { chatId: 'oc_admin' }), /没有待决策/);
+    assert.match(await say('om_project_wrong', adminTask.no + ' 内容'), /自然回复/);
     assert.ok(!turns.at(-1).text.includes(adminTask.title));
     assert.equal(core.count(), count);
   });
 
   await scenario('群聊只响应 @，引用旧卡日常沟通走会话，显式 /dev 继续任务 Agent', async () => {
-    const count = core.count();
-    const before = turns.length;
+    const count = core.count(), before = turns.length;
     await binding(remoteGroups[0], 'project', { project_id: project.id, trigger_mode: 'thread_auto' });
     await inMessage('om_blocked_thread', '仍需 @', { mention: '', parentId: messages[0].id });
     assert.equal(turns.length, before);
 
     const imagesPost = { zh_cn: { title: '补充', content: [[{ tag: 'text', text: '截图说明' }, { tag: 'img', image_key: 'img_key' }]] } };
-    answer = turn => {
+    await withAnswer(turn => {
       const attachment = turn.text.match(/当前附件 .*：(.*)/)?.[1];
       if (turn.current === '补充') assert.deepEqual(fs.readFileSync(attachment), png);
       else assert.equal(fs.readFileSync(attachment, 'utf8'), '离线附件');
       return '我看到了附件。';
-    };
-    await inMessage('om_image', imagesPost, { type: 'post', parentId: messages[0].id });
-    await inMessage('om_file', { file_key: 'file_key', file_name: '验收.txt' }, { type: 'file', parentId: 'om_project_root' });
-    answer = turn => '自然回复：' + turn.current;
-    assert.equal(core.listMessages(firstTask.id).length, 0);
-    assert.equal(core.count(), count);
-    assert.deepEqual(downloads.map(item => item.type), ['image', 'file']);
+    }, async () => {
+      await inMessage('om_image', imagesPost, { type: 'post', parentId: messages[0].id });
+      await inMessage('om_file', { file_key: 'file_key', file_name: '验收.txt' }, { type: 'file', parentId: 'om_project_root' });
+    });
+    assert.deepEqual([core.listMessages(firstTask.id).length, core.count(), downloads.map(i => i.type)], [0, count, ['image', 'file']]);
     assert.match(turns.at(-1).text, new RegExp(firstTask.no));
 
     const session = core.createSession({ taskId: firstTask.id, role: 'dev', agent: 'opencode', workingDirectory: tmp });
-    const beforeForward = turns.length;
-    const beforeLaunch = launched.length;
-    await inMessage('om_dev_unprivileged', '/dev 增加日志', { parentId: messages[0].id });
-    assert.match(messages.at(-1).content.text, /仅限管理员\/主人/);
+    const beforeForward = turns.length, beforeLaunch = launched.length;
+    assert.match(await say('om_dev_unprivileged', '/dev 增加日志', { parentId: messages[0].id }), /仅限管理员\/主人/);
     assert.equal(launched.length, beforeLaunch);
-    await inMessage('om_dev', '/dev 增加日志', { parentId: messages[0].id, author: 'ou_owner' });
-    assert.deepEqual(launched.at(-1), { sessionId: session.id, text: '增加日志' });
-    assert.equal(turns.length, beforeForward);
-    assert.match(messages.at(-1).content.text, /已转交/);
+    assert.match(await say('om_dev', '/dev 增加日志', { parentId: messages[0].id, author: 'ou_owner' }), /已转交/);
+    assert.deepEqual([launched.at(-1), turns.length], [{ sessionId: session.id, text: '增加日志' }, beforeForward]);
     await tick();
 
     const standalone = await http('POST', '/api/chat', { taskId: personal.id, text: '桌面续聊' });
-    assert.equal(standalone.status, 200);
+    assert.deepEqual([standalone.status, standalone.body.dev_gaps], [200, ['还需发布时间']]);
     assert.match(standalone.body.reply, /桌面续聊/);
-    assert.deepEqual(standalone.body.dev_gaps, ['还需发布时间']);
   });
 
   let handled, stale, unused, originalCount, handledCard;
   await scenario('决策卡路由去重，原地刷新且同事件与连点只续办一次', async () => {
-    const target = core.listSessions(firstTask.id).find(session => session.role === 'dev');
-    const decision = core.createDecision({ taskId: firstTask.id, question: '选择方案？',
-      options: ['甲', '乙'], recommendation: '建议甲', targetSessionId: target.id });
-    handled = decision.id;
-    await until(() => cards('decision_resolve').filter(item => buttonValues(item)[0].decisionId === handled).length === 3, '项目群、管理群与主人私聊收到决策');
-    const sent = cards('decision_resolve').filter(item => buttonValues(item)[0].decisionId === handled);
-    assert.deepEqual(new Set(sent.map(item => item.chatId)), new Set(['oc_project', 'oc_admin', 'oc_dm']));
-    handledCard = sent.find(item => item.chatId === 'oc_project');
+    const target = core.listSessions(firstTask.id).find(s => s.role === 'dev');
+    handled = core.createDecision({ taskId: firstTask.id, question: '选择方案？',
+      options: ['甲', '乙'], recommendation: '建议甲', targetSessionId: target.id }).id;
+    const forDecision = id => cards('decision_resolve').filter(i => buttonValues(i)[0].decisionId === id);
+    await until(() => forDecision(handled).length === 3, '项目群、管理群与主人私聊收到决策');
+    const sent = forDecision(handled);
+    assert.deepEqual(new Set(sent.map(i => i.chatId)), new Set(['oc_project', 'oc_admin', 'oc_dm']));
+    handledCard = sent.find(i => i.chatId === 'oc_project');
     originalCount = launched.length;
     assert.match(click(handledCard, 'evt_member_resolve', { author: 'ou_staff' }).toast.content, /仅限管理员\/主人/);
     assert.equal(core.getDecision(handled).status, 'pending');
-    assert.equal(click(handledCard, 'evt_resolve').toast.type, 'success');
-    assert.equal(click(handledCard, 'evt_resolve').toast.content, '此操作已收到。');
+    assert.deepEqual([click(handledCard, 'evt_resolve').toast.type, click(handledCard, 'evt_resolve').toast.content],
+      ['success', '此操作已收到。']);
     assert.match(click(handledCard, 'evt_repeat').toast.content, /已处理/);
-    assert.equal(core.getDecision(handled).status, 'resolved');
+    assert.deepEqual([core.getDecision(handled).status, core.getTaskContext(firstTask.id).version, launched.length],
+      ['resolved', 1, originalCount + 1]);
     assert.match(core.getDecision(handled).decision_note, /ou_owner/);
-    assert.equal(core.getTaskContext(firstTask.id).version, 1);
-    assert.equal(launched.length, originalCount + 1);
-    await until(() => patches.some(item => item.messageId === handledCard.id && item.card.header.title.content.includes('处理结果')), '原地 PATCH 卡片');
-    assert.ok(!patches.findLast(item => item.messageId === handledCard.id).card.elements.some(e => e.tag === 'action'));
+    await until(() => patches.some(i => i.messageId === handledCard.id && i.card.header.title.content.includes('处理结果')), '原地 PATCH 卡片');
+    assert.ok(!patches.findLast(i => i.messageId === handledCard.id).card.elements.some(e => e.tag === 'action'));
     await until(() => core.getHandoff(core.getDecision(handled).handoff_id).status === 'delivered', '公共续办流程保存回执');
 
     unused = core.createDecision({ taskId: adminTask.id, question: '管理群自发决策', options: ['是', '否'] }).id;
-    await until(() => cards('decision_resolve').some(item => buttonValues(item)[0].decisionId === unused && item.chatId === 'oc_dm'), '管理群原地收到决策并同步主人');
-    assert.deepEqual(cards('decision_resolve').filter(item => buttonValues(item)[0].decisionId === unused).map(item => item.chatId).sort(), ['oc_admin', 'oc_dm']);
-    await inMessage('om_pending_admin', '待决', { chatId: 'oc_admin' });
-    assert.match(messages.at(-1).content.text, /管理群自发决策/);
+    await until(() => forDecision(unused).some(i => i.chatId === 'oc_dm'), '管理群原地收到决策并同步主人');
+    assert.deepEqual(forDecision(unused).map(i => i.chatId).sort(), ['oc_admin', 'oc_dm']);
+    assert.match(await say('om_pending_admin', '待决', { chatId: 'oc_admin' }), /管理群自发决策/);
   });
 
   await scenario('方案拍板与交付验收卡使用同一自动接力；异常抄送管理群', async () => {
@@ -637,51 +578,44 @@ try {
     core.emitTaskActivity(event);
     core.emitTaskActivity(event);
     await until(() => cards('plan_gate').length === 3, '拍板卡分发');
-    const planCard = cards('plan_gate').find(item => item.chatId === 'oc_project');
-    assert.equal(planCard.root, undefined, '桌面任务发送新消息');
+    const planCard = cards('plan_gate').find(i => i.chatId === 'oc_project');
+    assert.deepEqual([planCard.root, core.getFeishuThread('oc_project', [planCard.id]).task_id], [undefined, planned.id]);
     assert.match(planCard.content.elements[0].text.content, /补充文档/);
-    assert.equal(core.getFeishuThread('oc_project', [planCard.id]).task_id, planned.id);
     assert.match(click(planCard, 'evt_plan_member', { author: 'ou_staff' }).toast.content, /仅限管理员\/主人/);
-    const route = '/api/feishu/bindings/oc_project';
-    assert.equal((await http('PUT', route, { allow_member_admin_actions: true })).status, 200);
+    assert.equal((await putBinding('oc_project', { allow_member_admin_actions: true })).status, 200);
     assert.equal(click(planCard, 'evt_plan', { author: 'ou_staff' }).toast.type, 'success');
-    assert.equal((await http('PUT', route, { allow_member_admin_actions: false })).status, 200);
+    assert.equal((await putBinding('oc_project', { allow_member_admin_actions: false })).status, 200);
     await until(() => core.getTask(planned.id).status === 'doing' && !autopilot.busy(planned.id)
       && !core.openTurnsForTask(planned.id).length, '拍板进入开发');
     // 下面手工登记交付产物，模拟真实 record() 落盘时清理执行阶段。
     autopilot.stop(planned.id);
-    assert.equal(launched.filter(item => core.getSession(item.sessionId).task_id === planned.id).length, 1);
-    assert.equal(click(planCard, 'evt_old_plan').toast.type, 'warning');
-    assert.equal(cards('plan_gate').length, 3);
+    assert.deepEqual([
+      launched.filter(i => core.getSession(i.sessionId).task_id === planned.id).length,
+      click(planCard, 'evt_old_plan').toast.type, cards('plan_gate').length
+    ], [1, 'warning', 3]);
 
     const ctx = core.getTaskContext(planned.id);
-    const dev = core.listSessions(planned.id).find(session => session.role === 'dev');
+    const dev = core.listSessions(planned.id).find(s => s.role === 'dev');
     const devTurn = core.listTurns(dev.id, 1)[0];
-    const diff = artifact(planned, 'diff', 'ready.diff',
-      { context_version: ctx.version, requirement_hash: ctx.requirement_hash }, devTurn.id);
-    const policy = core.createReviewPolicy({
-      taskId: planned.id, acceptanceItems: ['按交付标准验收'], requireDiff: true, requireTest: false
-    });
-    const review = core.createReviewCase({ taskId: planned.id, policyId: policy.id,
-      contextVersion: ctx.version, requirementHash: ctx.requirement_hash });
-    const deliveryMeta = { state: 'ready', review_id: review.id, context_version: ctx.version,
-      diff_id: diff.id, rounds: 1, dev_session_id: dev.id };
+    const diff = artifact(planned, 'diff', 'ready.diff', { context_version: ctx.version, requirement_hash: ctx.requirement_hash }, devTurn.id);
+    const policy = core.createReviewPolicy({ taskId: planned.id, acceptanceItems: ['按交付标准验收'], requireDiff: true, requireTest: false });
+    const review = core.createReviewCase({ taskId: planned.id, policyId: policy.id, contextVersion: ctx.version, requirementHash: ctx.requirement_hash });
+    const deliveryMeta = { state: 'ready', review_id: review.id, context_version: ctx.version, diff_id: diff.id, rounds: 1, dev_session_id: dev.id };
     const delivery = artifact(planned, 'delivery', 'delivery.json', deliveryMeta, devTurn.id);
     const delivered = { type: 'deliveryRecorded', taskId: planned.id, artifactId: delivery.id, details: deliveryMeta };
     core.emitTaskActivity(delivered);
     core.emitTaskActivity(delivered);
     await until(() => cards('delivery_sign_off').length === 2, '交付验收卡分发');
-    const signCard = cards('delivery_sign_off').find(item => item.chatId === 'oc_project');
-    assert.equal(signCard.chatId, 'oc_project');
-    assert.equal(signCard.id, planCard.id, '验收原地更新拍板卡');
-    assert.equal(cards('delivery_sign_off').length, 2);
-    assert.equal(cards('delivery_sign_off').find(item => item.chatId === 'oc_dm').id, cards('plan_gate').find(item => item.chatId === 'oc_dm').id);
+    const signCard = cards('delivery_sign_off').find(i => i.chatId === 'oc_project');
+    assert.deepEqual([signCard.chatId, signCard.id, cards('delivery_sign_off').length,
+      cards('delivery_sign_off').find(i => i.chatId === 'oc_dm').id],
+      ['oc_project', planCard.id, 2, cards('plan_gate').find(i => i.chatId === 'oc_dm').id]);
     assert.match(click(signCard, 'evt_sign_member', { author: 'ou_staff' }).toast.content, /仅限管理员\/主人/);
     assert.equal(core.getTask(planned.id).status, 'doing');
     assert.match(click(signCard, 'evt_sign_pending').toast.content, /逐项验收/);
     assert.equal(core.getTask(planned.id).status, 'doing');
-    core.updateReviewCase(review.id, { usage:{autopilot:true}, acceptanceChecks:{
-      a1:{mode:'manual',diff_id:diff.id,diff_sha256:diff.sha256,context_version:ctx.version}
+    core.updateReviewCase(review.id, { usage: { autopilot: true }, acceptanceChecks: {
+      a1: { mode: 'manual', diff_id: diff.id, diff_sha256: diff.sha256, context_version: ctx.version }
     } });
     const signed = click(signCard, 'evt_sign');
     assert.equal(signed.toast.type, 'success', signed.toast.content);
@@ -699,8 +633,7 @@ try {
     await until(() => cards('delivery_rework').length === 3, '测试失败抄送管理群');
     const [issueCard, copy] = cards('delivery_rework');
     assert.notEqual(issueCard.chatId, copy.chatId);
-    assert.equal(click(issueCard, 'evt_rework').toast.type, 'success');
-    assert.equal(click(copy, 'evt_rework_again').toast.type, 'warning');
+    assert.deepEqual([click(issueCard, 'evt_rework').toast.type, click(copy, 'evt_rework_again').toast.type], ['success', 'warning']);
     await until(() => core.listTurns(session.id).length === 2, '原开发会话恢复');
     assert.match(launched.at(-1).text, /ou_owner/);
     await tick();
@@ -711,12 +644,12 @@ try {
     const originalAdmin = core.getFeishuBinding('oc_admin');
     const originalDm = core.getFeishuBinding('oc_dm');
     const testTask = () => core.add({ title: '重要事项路由测试', project_id: project.id });
-    const byTask = (task, kind) => cards(kind).filter(item => buttonValues(item).some(value => value.taskId === task.id));
+    const byTask = (task, kind) => cards(kind).filter(i => buttonValues(i).some(v => v.taskId === task.id));
     const decision = task => core.createDecision({ taskId: task.id, question: '主人选择？', options: ['甲', '乙'] });
     try {
-      await http('PUT', '/api/feishu/bindings/oc_admin', { notify_enabled: false });
+      await putBinding('oc_admin', { notify_enabled: false });
       const task = testTask();
-      await http('POST', '/api/settings', { feishu: { notify_level: 'all' } });
+      await setFeishu({ notify_level: 'all' });
       const before = messages.length;
       core.emitTaskActivity({ type: 'progress', taskId: task.id, text: '普通执行进度' });
       await until(() => messages.slice(before).some(m => m.chatId === 'oc_project'), '普通进度只发项目群');
@@ -724,7 +657,7 @@ try {
       assert.ok(!messages.slice(before).some(m => m.chatId === 'oc_dm'));
       const d = decision(task);
       await until(() => byTask(task, 'decision_resolve').length === 2, '重要决策同步主人');
-      assert.deepEqual(new Set(byTask(task, 'decision_resolve').map(m => m.chatId)), new Set(['oc_project','oc_dm']));
+      assert.deepEqual(new Set(byTask(task, 'decision_resolve').map(m => m.chatId)), new Set(['oc_project', 'oc_dm']));
       const dmCard = byTask(task, 'decision_resolve').find(m => m.chatId === 'oc_dm');
       assert.equal(click(dmCard, 'evt_other_owner_dm', { author: 'ou_staff' }).toast.type, 'error');
       core.emitTaskActivity({ type: 'decisionCreated', taskId: task.id, decision: d });
@@ -732,7 +665,8 @@ try {
       assert.equal(byTask(task, 'decision_resolve').length, 2, '重复决策不新发或更新');
       const blocker = { type: 'blocked', taskId: task.id, notificationId: 'blocker-1', text: '需人工排查的阻塞' };
       const textStart = messages.length;
-      core.emitTaskActivity(blocker); core.emitTaskActivity(blocker);
+      core.emitTaskActivity(blocker);
+      core.emitTaskActivity(blocker);
       await until(() => messages.slice(textStart).some(m => m.chatId === 'oc_dm'), '保留待决卡，另发阻塞文字');
       await tick();
       assert.equal(messages.slice(textStart).filter(m => m.chatId === 'oc_dm' && m.msgType === 'text').length, 1);
@@ -741,51 +675,43 @@ try {
         '独立发生的同文案阻塞仍发私聊');
       assert.ok(!patches.some(p => p.messageId === dmCard.id && p.card.header.title.content.includes('已阻塞')));
 
-      const dmOrigin = core.add({ title: '私聊项目任务', project_id: project.id,
-        payload: { source: { chat_id: 'oc_dm' } } });
+      const dmOrigin = core.add({ title: '私聊项目任务', project_id: project.id, payload: { source: { chat_id: 'oc_dm' } } });
       core.bindFeishuThread({ taskId: dmOrigin.id, chatId: 'oc_dm', keys: ['om_private_origin'], rootMessageId: 'om_private_origin' });
       parents.set('om_private_origin', 'oc_dm');
       decision(dmOrigin);
       await until(() => byTask(dmOrigin, 'decision_resolve').length === 2, '私聊来源与重要事项镜像去重');
       assert.equal(byTask(dmOrigin, 'decision_resolve').filter(m => m.chatId === 'oc_dm').length, 1);
 
+      const assertOnlyProject = async reason => {
+        const t = testTask();
+        decision(t);
+        await until(() => byTask(t, 'decision_resolve').length === 1, reason);
+        await tick();
+        assert.deepEqual(byTask(t, 'decision_resolve').map(m => m.chatId), ['oc_project']);
+      };
       core.saveFeishuBinding('oc_dm', { notify_enabled: false });
-      const disabled = testTask();
-      decision(disabled);
-      await until(() => byTask(disabled, 'decision_resolve').length === 1, '关闭私聊仍发原项目群');
-      await tick();
-      assert.deepEqual(byTask(disabled, 'decision_resolve').map(m => m.chatId), ['oc_project']);
+      await assertOnlyProject('关闭私聊仍发原项目群');
       const noGroup = core.add({ title: '未绑定项目私聊关闭', project_id: other.id });
       decision(noGroup); await tick(); await tick();
       assert.equal(byTask(noGroup, 'decision_resolve').length, 0, '不能绕过关闭，用 open_id 发主人');
       core.saveFeishuBinding('oc_dm', { notify_enabled: true });
-      await http('POST', '/api/settings', { feishu: { dm_enabled: false } });
-      const dmOff = testTask();
-      decision(dmOff);
-      await until(() => byTask(dmOff, 'decision_resolve').length === 1, '全局私聊关闭');
-      await tick();
-      assert.deepEqual(byTask(dmOff, 'decision_resolve').map(m => m.chatId), ['oc_project']);
-      await http('POST', '/api/settings', { feishu: { dm_enabled: true, allowed_open_ids: ['ou_staff'] } });
-      const privilegedOff = testTask();
-      decision(privilegedOff);
-      await until(() => byTask(privilegedOff, 'decision_resolve').length === 1, '主人不在白名单则不私聊');
-      await tick();
-      assert.deepEqual(byTask(privilegedOff, 'decision_resolve').map(m => m.chatId), ['oc_project']);
-      await http('POST', '/api/settings', { feishu: { allowed_open_ids: [], notify_level: 'off' } });
+      await setFeishu({ dm_enabled: false });
+      await assertOnlyProject('全局私聊关闭');
+      await setFeishu({ dm_enabled: true, allowed_open_ids: ['ou_staff'] });
+      await assertOnlyProject('主人不在白名单则不私聊');
+      await setFeishu({ allowed_open_ids: [], notify_level: 'off' });
       const globallyOff = testTask();
       decision(globallyOff); await tick(); await tick();
       assert.equal(byTask(globallyOff, 'decision_resolve').length, 0);
 
-      await http('POST', '/api/settings', { feishu: { notify_level: 'action' } });
+      await setFeishu({ notify_level: 'action' });
       const queued = testTask();
       core.emitTaskActivity({ type: 'blocked', taskId: queued.id, text: '初始阻塞' });
       const qCard = await until(() => messages.find(m => m.chatId === 'oc_dm' && m.content.header?.title.content.includes(queued.no)), '阻塞私聊卡');
-      const tr = created.at(-1);
-      const patchCard = tr.patchCard;
-      let release, entered = false;
-      const gate = new Promise(resolve => { release = resolve; });
+      const tr = created.at(-1), patchCard = tr.patchCard, gate = makeGate();
+      let entered = false;
       tr.patchCard = async input => {
-        if (input.messageId === qCard.id) { entered = true; await gate; }
+        if (input.messageId === qCard.id) { entered = true; await gate.promise; }
         return patchCard.call(tr, input);
       };
       try {
@@ -794,15 +720,15 @@ try {
         core.emitTaskActivity({ type: 'blocked', taskId: queued.id, text: '排队更新' });
         await tick();
         core.saveFeishuBinding('oc_dm', { notify_enabled: false });
-        release();
+        gate.release();
         await until(() => patches.some(p => p.messageId === qCard.id && p.card.elements[0].text.content.includes('首个更新')), '发送中的更新完成');
         await tick(); await tick();
         assert.ok(!patches.some(p => p.messageId === qCard.id && p.card.elements[0].text.content.includes('排队更新')), '排队期间权限撤销不得推送');
-      } finally { release(); tr.patchCard = patchCard; }
+      } finally { gate.release(); tr.patchCard = patchCard; }
     } finally {
       core.saveFeishuBinding('oc_dm', { notify_enabled: originalDm.notify_enabled });
-      await http('PUT', '/api/feishu/bindings/oc_admin', { notify_enabled: originalAdmin.notify_enabled });
-      await http('POST', '/api/settings', { feishu: { dm_enabled: true, allowed_open_ids: [], notify_level: originalLevel } });
+      await putBinding('oc_admin', { notify_enabled: originalAdmin.notify_enabled });
+      await setFeishu({ dm_enabled: true, allowed_open_ids: [], notify_level: originalLevel });
     }
   });
 
@@ -810,16 +736,15 @@ try {
     const req = task => requirementHash(task, core.getProject(task.project_id));
     const oldTask = core.add({ title: '旧需求', text: '第一版', project_id: project.id });
     stale = core.createDecision({ taskId: oldTask.id, question: '旧卡', options: ['甲', '乙'], requirementHash: req(oldTask) }).id;
-    const oldCard = await until(() => cards('decision_resolve').find(item => buttonValues(item)[0].decisionId === stale), '旧需求卡已发');
+    const oldCard = await until(() => cards('decision_resolve').find(i => buttonValues(i)[0].decisionId === stale), '旧需求卡已发');
     core.patch(oldTask.id, { payload: { ...oldTask.payload, text: '第二版' } });
     assert.notEqual(req(core.getTask(oldTask.id)), req(oldTask));
     const desktopTask = core.add({ title: '桌面决定', project_id: project.id });
     const desktop = core.createDecision({ taskId: desktopTask.id, question: '桌面决策', options: ['甲', '乙'] });
-    const desktopCard = await until(() => cards('decision_resolve').find(item => buttonValues(item)[0].decisionId === desktop.id), '桌面决策卡已发');
+    const desktopCard = await until(() => cards('decision_resolve').find(i => buttonValues(i)[0].decisionId === desktop.id), '桌面决策卡已发');
     assert.equal((await http('POST', '/api/decisions/' + desktop.id + '/resolve', { optionId: 'o2' })).status, 200);
     core.conn().run("INSERT INTO feishu_events VALUES('msg:om_expired','message',NULL,'2000-01-01T00:00:00Z')");
-    const count = core.count();
-    const previous = created.at(-1);
+    const count = core.count(), previous = created.at(-1);
     await bridge.stop();
     assert.equal(previous.stops, 1);
     autopilot.close();
@@ -828,23 +753,18 @@ try {
     await until(() => bridge.status().state === 'connected', '重启后上连');
     const sent = messages.length;
     await inMessage('om_project_root', '重推旧消息', { threadId: 'omt_project' });
-    assert.equal(core.count(), count);
-    assert.equal(messages.length, sent);
-    assert.equal(click(handledCard, 'evt_resolve').toast.content, '此操作已收到。');
-    assert.equal(core.getTaskContext(firstTask.id).version, 1);
-    assert.equal(click(oldCard, 'evt_stale').toast.type, 'warning');
-    assert.equal(core.getDecision(stale).selected_option_id, null);
-    assert.equal(core.getDecision(stale).status, 'superseded');
+    assert.deepEqual([
+      core.count(), messages.length, click(handledCard, 'evt_resolve').toast.content,
+      core.getTaskContext(firstTask.id).version, click(oldCard, 'evt_stale').toast.type,
+      core.getDecision(stale).selected_option_id, core.getDecision(stale).status
+    ], [count, sent, '此操作已收到。', 1, 'warning', null, 'superseded']);
     assert.match(click(desktopCard, 'evt_desktop').toast.content, /已处理/);
-    await until(() => patches.some(item => item.messageId === desktopCard.id), '桌面已决卡也原地刷新');
-    assert.match(patches.find(item => item.messageId === desktopCard.id).card.elements[0].text.content, /已选：乙/);
+    await until(() => patches.some(i => i.messageId === desktopCard.id), '桌面已决卡也原地刷新');
+    assert.match(patches.find(i => i.messageId === desktopCard.id).card.elements[0].text.content, /已选：乙/);
     assert.equal(core.conn().get("SELECT * FROM feishu_events WHERE event_key = 'msg:om_expired'"), null);
   });
 
-  await scenario('v28 数据迁移两次保留绑定、任务关联与会话字段', async () => {
-    const dir = path.join(tmp, 'migration-v28');
-    const legacy = createCore(dir);
-    legacy.init();
+  await scenario('v28 数据迁移两次保留绑定、任务关联与会话字段', () => withMigrationCore('migration-v28', (legacy, reopen) => {
     const task = legacy.add({ title: '升级前任务' });
     legacy.saveFeishuBinding('oc_legacy', { role: 'admin' });
     legacy.bindFeishuThread({ taskId: task.id, chatId: 'oc_legacy', keys: ['om_legacy'], rootMessageId: 'om_legacy' });
@@ -852,145 +772,105 @@ try {
       legacy.conn().exec('ALTER TABLE feishu_bindings DROP COLUMN ' + name);
     }
     legacy.conn().exec('ALTER TABLE feishu_threads DROP COLUMN card_message_id');
-    legacy.conn().run("UPDATE meta SET value = '28' WHERE key = 'schema_version'");
-    legacy.close();
-    const upgraded = createCore(dir);
-    upgraded.init();
-    const row = upgraded.getFeishuBinding('oc_legacy');
-    assert.equal(row.last_cursor_ms, 0);
-    assert.equal(row.chat_agent, '');
-    assert.equal(row.chat_model, '');
-    assert.equal(row.chat_effort, '');
-    assert.equal(row.session_seeded_at, null);
-    assert.equal(upgraded.getFeishuThread('oc_legacy', ['om_legacy']).card_message_id, '');
-    assert.equal(upgraded.saveFeishuSession(row, 'codex', 'legacy-thread', 1234), true);
-    upgraded.setFeishuTaskCard('oc_legacy', task.id, 'om_legacy');
-    upgraded.conn().run("UPDATE meta SET value = '28' WHERE key = 'schema_version'");
-    upgraded.close();
-    upgraded.init();
-    assert.equal(upgraded.getFeishuBinding('oc_legacy').external_session_id, '');
-    assert.equal(upgraded.getFeishuBinding('oc_legacy').last_cursor_ms, 1234);
-    assert.equal(upgraded.getFeishuThread('oc_legacy', ['om_legacy']).card_message_id, 'om_legacy');
-    assert.equal(upgraded.conn().get("SELECT value FROM meta WHERE key = 'schema_version'").value, String(SCHEMA_VERSION));
-    upgraded.close();
-  });
+    reopen(28);
+    const row = legacy.getFeishuBinding('oc_legacy');
+    assert.deepEqual([row.last_cursor_ms, row.chat_agent, row.chat_model, row.chat_effort, row.session_seeded_at,
+      legacy.getFeishuThread('oc_legacy', ['om_legacy']).card_message_id], [0, '', '', '', null, '']);
+    assert.equal(legacy.saveFeishuSession(row, 'codex', 'legacy-thread', 1234), true);
+    legacy.setFeishuTaskCard('oc_legacy', task.id, 'om_legacy');
+    reopen(28);
+    const kept = legacy.getFeishuBinding('oc_legacy');
+    assert.deepEqual([kept.external_session_id, kept.last_cursor_ms,
+      legacy.getFeishuThread('oc_legacy', ['om_legacy']).card_message_id], ['', 1234, 'om_legacy']);
+  }));
 
-  await scenario('v29 安全字段迁移幂等，旧会话不带入隔离前的上下文', async () => {
-    const legacy = createCore(path.join(tmp, 'migration-v29'));
-    legacy.init();
-    try {
-      const p = legacy.addProject('旧项目');
-      legacy.saveFeishuBinding('oc_v29_admin', { role: 'admin', restrict_to_allowlist: false });
-      const bound = legacy.saveFeishuBinding('oc_v29_project', { role: 'project', project_id: p.id, chat_agent: 'opencode' });
-      assert.equal(legacy.saveFeishuSession(bound, 'opencode', 'old-unisolated-session', 1234), true);
-      for (const name of ['allow_repo_read', 'restrict_to_allowlist', 'allow_member_admin_actions', 'agents_md_hash']) {
-        legacy.conn().exec('ALTER TABLE feishu_bindings DROP COLUMN ' + name);
-      }
-      const reopenV29 = () => {
-        legacy.conn().run("UPDATE meta SET value = '29' WHERE key = 'schema_version'");
-        legacy.close();
-        legacy.init();
-        assert.equal(legacy.conn().get("SELECT value FROM meta WHERE key = 'schema_version'").value, String(SCHEMA_VERSION));
-      };
-      reopenV29();
-      const admin = legacy.getFeishuBinding('oc_v29_admin');
-      const group = legacy.getFeishuBinding('oc_v29_project');
-      assert.deepEqual([admin.restrict_to_allowlist, admin.allow_repo_read], [true, false]);
-      assert.deepEqual([group.restrict_to_allowlist, group.allow_repo_read, group.allow_member_admin_actions], [false, true, false]);
-      assert.deepEqual([group.external_session_id, group.session_agent, group.session_seeded_at, group.last_cursor_ms, group.agents_md_hash],
-        ['', '', null, 1234, '']);
-      legacy.saveFeishuBinding(admin.chat_id, { restrict_to_allowlist: false });
-      legacy.saveFeishuBinding(group.chat_id, { allow_repo_read: false, allow_member_admin_actions: true });
-      assert.equal(legacy.saveFeishuSession(legacy.getFeishuBinding(group.chat_id), 'opencode', 'isolated-session', 2345), true);
-      reopenV29();
-      assert.equal(legacy.getFeishuBinding(admin.chat_id).restrict_to_allowlist, false);
-      const kept = legacy.getFeishuBinding(group.chat_id);
-      assert.deepEqual([kept.allow_repo_read, kept.allow_member_admin_actions, kept.external_session_id], [false, true, '']);
-    } finally { legacy.close(); }
-  });
+  await scenario('v29 安全字段迁移幂等，旧会话不带入隔离前的上下文', () => withMigrationCore('migration-v29', (legacy, reopen) => {
+    const p = legacy.addProject('旧项目');
+    legacy.saveFeishuBinding('oc_v29_admin', { role: 'admin', restrict_to_allowlist: false });
+    const bound = legacy.saveFeishuBinding('oc_v29_project', { role: 'project', project_id: p.id, chat_agent: 'opencode' });
+    assert.equal(legacy.saveFeishuSession(bound, 'opencode', 'old-unisolated-session', 1234), true);
+    for (const name of ['allow_repo_read', 'restrict_to_allowlist', 'allow_member_admin_actions', 'agents_md_hash']) {
+      legacy.conn().exec('ALTER TABLE feishu_bindings DROP COLUMN ' + name);
+    }
+    reopen(29);
+    const admin = legacy.getFeishuBinding('oc_v29_admin');
+    const group = legacy.getFeishuBinding('oc_v29_project');
+    assert.deepEqual([admin.restrict_to_allowlist, admin.allow_repo_read], [true, false]);
+    assert.deepEqual([group.restrict_to_allowlist, group.allow_repo_read, group.allow_member_admin_actions], [false, true, false]);
+    assert.deepEqual([group.external_session_id, group.session_agent, group.session_seeded_at, group.last_cursor_ms, group.agents_md_hash],
+      ['', '', null, 1234, '']);
+    legacy.saveFeishuBinding(admin.chat_id, { restrict_to_allowlist: false });
+    legacy.saveFeishuBinding(group.chat_id, { allow_repo_read: false, allow_member_admin_actions: true });
+    assert.equal(legacy.saveFeishuSession(legacy.getFeishuBinding(group.chat_id), 'opencode', 'isolated-session', 2345), true);
+    reopen(29);
+    const kept = legacy.getFeishuBinding(group.chat_id);
+    assert.deepEqual([legacy.getFeishuBinding(admin.chat_id).restrict_to_allowlist,
+      kept.allow_repo_read, kept.allow_member_admin_actions, kept.external_session_id], [false, false, true, '']);
+  }));
 
   await scenario('私聊持久对话不建卡，普通群与话题群各走正确的回复方式', async () => {
-    const size = core.count();
-    await http('PUT', '/api/feishu/bindings/oc_dm', { chat_agent: 'opencode', chat_model: 'test/dm', chat_effort: 'low' });
-    const dm = { dm: true, chatId: 'oc_dm', mention: '', author: 'ou_owner' };
-    await inMessage('om_dm_smalltalk', '测试', dm);
+    const size = core.count(), dm = dmOpts();
+    await putBinding('oc_dm', { chat_agent: 'opencode', chat_model: 'test/dm', chat_effort: 'low' });
+    assert.match(await say('om_dm_smalltalk', '测试', dm), /自然回复：测试/);
     const first = turns.at(-1);
-    assert.equal(first.session.working_directory, sessionDir('dm_oc_dm'));
-    assert.equal(first.session.model, 'test/dm');
-    assert.equal(first.session.effort, 'low');
-    assert.match(first.text, /你是 Cabinet 飞书助手/);
-    assert.match(first.text, /系统红线 > 会话 AGENTS\.md > 聊天风格偏好 STYLE\.md/);
-    assert.match(first.text, /默认禁止联网.*「会话归属」.*可直接用 websearch 搜索公开信息/);
-    assert.equal(lastAllowWebSearch, false);
-    assert.match(first.text, /^【会话归属】.* · 禁止联网$/m);
-    assert.match(first.text, /像群里普通成员一样自然、简短说人话.*不主动介绍功能清单/);
-    assert.match(first.text, /结构化回复可使用 Markdown.*自动渲染为飞书卡片/);
-    assert.match(first.text, /【负责人】私聊姓名.*@私聊姓名/);
-    assert.match(first.text, /^发言人：负责人本人$/m);
+    assert.deepEqual([first.session.working_directory, first.session.model, first.session.effort, lastAllowWebSearch, messages.at(-1).replyInThread],
+      [sessionDir('dm_oc_dm'), 'test/dm', 'low', false, false]);
+    for (const pat of [
+      /你是 Cabinet 飞书助手/, /系统红线 > 会话 AGENTS\.md > 聊天风格偏好 STYLE\.md/,
+      /默认禁止联网.*「会话归属」.*可直接用 websearch 搜索公开信息/, /^【会话归属】.* · 禁止联网$/m,
+      /像群里普通成员一样自然、简短说人话.*不主动介绍功能清单/, /结构化回复可使用 Markdown.*自动渲染为飞书卡片/,
+      /【负责人】私聊姓名.*@私聊姓名/, /^发言人：负责人本人$/m
+    ]) assert.match(first.text, pat);
     assert.doesNotMatch(first.text, /ou_/);
-    assert.equal(messages.at(-1).replyInThread, false);
-    assert.match(messages.at(-1).content.text, /自然回复：测试/);
 
     await inMessage('om_dm_lookup', '还有多少任务', dm);
     const second = turns.at(-1);
-    assert.equal(second.session.external_session_id, first.externalSessionId);
-    assert.doesNotMatch(second.text, /你是 Cabinet 飞书助手/);
-    assert.doesNotMatch(second.text, /【负责人】/);
+    assert.deepEqual([second.session.external_session_id, messages.at(-1).root], [first.externalSessionId, 'om_dm_lookup']);
+    assert.doesNotMatch(second.text, /你是 Cabinet 飞书助手|【负责人】/);
     assert.match(second.text, /^发言人：负责人本人$/m);
     assert.match(second.text, /【后台参考台账（仅在用户问及任务\/进度时引用，闲聊时不要主动播报）】/);
-    assert.equal(messages.at(-1).root, 'om_dm_lookup');
 
     await inMessage('om_admin_talk', '现在有多少任务', { chatId: 'oc_admin' });
-    assert.equal(turns.at(-1).session.working_directory, sessionDir('chat_oc_admin'));
-    assert.equal(messages.at(-1).replyInThread, false);
+    assert.deepEqual([turns.at(-1).session.working_directory, messages.at(-1).replyInThread], [sessionDir('chat_oc_admin'), false]);
     await inMessage('om_project_talk', '聊下方案');
-    assert.equal(turns.at(-1).session.working_directory, sessionDir('chat_oc_project'));
-    assert.equal(messages.at(-1).replyInThread, true);
-    assert.equal(core.count(), size);
+    assert.deepEqual([turns.at(-1).session.working_directory, messages.at(-1).replyInThread, core.count()],
+      [sessionDir('chat_oc_project'), true, size]);
 
     await binding(remoteGroups[2], 'project', { project_id: other.id });
     await inMessage('om_empty_project', '看看项目', { chatId: 'oc_second' });
     assert.equal(turns.at(-1).session.working_directory, sessionDir('chat_oc_second'));
     assert.match(turns.at(-1).text, /无项目源码/);
-    await http('DELETE', '/api/feishu/bindings/oc_second');
+    await delBinding('oc_second');
   });
 
   await scenario('私聊、项目群和管理群可切换联网搜索，续聊立即使用新权限', async () => {
     for (const chatId of ['oc_dm', 'oc_project', 'oc_admin']) {
-      const route = '/api/feishu/bindings/' + chatId;
       const original = core.getFeishuBinding(chatId);
       assert.equal(original.allow_web_search, false);
       assert.ok(original.external_session_id);
       for (const allow_web_search of [true, false]) {
-        const res = await http('PUT', route, { allow_web_search });
-        assert.equal(res.status, 200);
-        assert.equal(res.body.binding.allow_web_search, allow_web_search);
-        assert.equal(res.body.binding.external_session_id, original.external_session_id);
-        assert.equal(res.body.binding.agents_md_hash, original.agents_md_hash);
+        const res = await putBinding(chatId, { allow_web_search });
         const status = (await http('GET', '/api/feishu/status')).body;
-        assert.equal(status.bindings.find(row => row.chat_id === chatId).allow_web_search, allow_web_search);
+        assert.deepEqual([
+          res.status, res.body.binding.allow_web_search, res.body.binding.external_session_id,
+          res.body.binding.agents_md_hash, status.bindings.find(r => r.chat_id === chatId).allow_web_search
+        ], [200, allow_web_search, original.external_session_id, original.agents_md_hash, allow_web_search]);
         const authors = chatId === 'oc_project' && allow_web_search ? ['ou_owner', 'ou_staff'] : ['ou_owner'];
         for (const author of authors) {
-          const messageId = `om_web_search_${chatId}_${allow_web_search}_${author}`;
-          const dm = chatId === 'oc_dm';
-          await inMessage(messageId, '请查一下 Node.js 的官方文档', { chatId, author, dm, mention: dm ? '' : bot.open_id });
-          assert.equal(messages.at(-1).root, messageId);
-          assert.equal(turns.at(-1).current, '请查一下 Node.js 的官方文档');
-          assert.equal(lastAllowWebSearch, allow_web_search);
-          assert.equal(turns.at(-1).session.external_session_id, original.external_session_id);
+          const id = `om_web_search_${chatId}_${allow_web_search}_${author}`, dm = chatId === 'oc_dm';
+          await inMessage(id, '请查一下 Node.js 的官方文档', { chatId, author, dm, mention: dm ? '' : bot.open_id });
+          assert.deepEqual([messages.at(-1).root, turns.at(-1).current, lastAllowWebSearch, turns.at(-1).session.external_session_id],
+            [id, '请查一下 Node.js 的官方文档', allow_web_search, original.external_session_id]);
           assert.match(turns.at(-1).text, allow_web_search
             ? /^【会话归属】.* · 已开启公开联网搜索（仅 websearch，严禁带入源码\/台账\/群聊隐私）$/m
             : /^【会话归属】.* · 禁止联网$/m);
         }
       }
       assert.throws(() => core.saveFeishuBinding(chatId, { allow_web_search: 'true' }), /无效的飞书安全选项/);
-      assert.equal((await http('PUT', route, { allow_web_search: 2 })).status, 400);
-      assert.equal(core.getFeishuBinding(chatId).allow_web_search, false);
+      assert.deepEqual([(await putBinding(chatId, { allow_web_search: 2 })).status, core.getFeishuBinding(chatId).allow_web_search], [400, false]);
     }
-    const ignored = await binding(remoteGroups[2], 'ignored', { allow_web_search: true });
-    assert.equal(ignored.body.binding.allow_web_search, false);
-    const orphan = await binding(remoteGroups[2], 'project', { project_id: other.id, allow_web_search: true });
-    assert.equal(orphan.body.binding.allow_web_search, true);
+    assert.equal((await binding(remoteGroups[2], 'ignored', { allow_web_search: true })).body.binding.allow_web_search, false);
+    assert.equal((await binding(remoteGroups[2], 'project', { project_id: other.id, allow_web_search: true })).body.binding.allow_web_search, true);
     core.conn().run('UPDATE feishu_bindings SET project_id = NULL WHERE chat_id = ?', [remoteGroups[2].chat_id]);
     const normalized = core.getFeishuBinding(remoteGroups[2].chat_id);
     assert.deepEqual([normalized.role, normalized.allow_web_search], ['ignored', false]);
@@ -998,226 +878,174 @@ try {
   });
 
   await scenario('群历史按毫秒增量，跳过机器人与当前消息，补拉引用与最多两张图片', async () => {
-    const chatId = 'oc_admin';
-    const start = timeline += 10000;
-    const row = (id, offset, content, extra = {}) => ({
-      message_id: id, create_time: String(start + offset), chat_id: chatId,
-      sender: { id: 'ou_owner', sender_name: '测试同事' }, msg_type: 'text',
-      body: { content: JSON.stringify({ text: content }) }, ...extra
+    const chatId = 'oc_admin', start = timeline += 10000;
+    const row = (id, offset, content, extra = {}) => historyRow(chatId, id, start + offset, content, {
+      sender: { id: 'ou_owner', sender_name: '测试同事' }, ...extra
     });
-    const base = Array.from({ length: 20 }, (_, i) => row('history-' + i, i + 1, '上下文-' + i));
-    for (const [index, offset] of [[1, 100], [2, 200], [3, 300]]) {
-      base.push(row('om_hist_img_' + index, offset, '', {
-        msg_type: 'image', body: { content: JSON.stringify({ image_key: 'hist_img_' + index }) }
-      }));
-    }
-    base.push(row('om_hist_bot', 400, '机器人自身正文', { sender: { id: bot.open_id, open_bot_id: bot.open_id } }));
-    base.push(row('om_history1', 500, '当前重复正文'));
+    const base = [
+      ...Array.from({ length: 20 }, (_, i) => row('history-' + i, i + 1, '上下文-' + i)),
+      ...[1, 2, 3].map(i => row('om_hist_img_' + i, i * 100, { image_key: 'hist_img_' + i }, { msg_type: 'image' })),
+      row('om_hist_bot', 400, '机器人自身正文', { sender: { id: bot.open_id, open_bot_id: bot.open_id } }),
+      row('om_history1', 500, '当前重复正文')
+    ];
     groupHistory.set(chatId, base);
     await inMessage('om_history1', '看看这些截图', { chatId, time: start + 500 });
     const first = turns.at(-1).text;
-    assert.match(first, /此前还有更早消息已省略/);
-    assert.match(first, /上下文-19/);
+    assert.match(first, /此前还有更早消息已省略[\s\S]*上下文-19/);
     assert.doesNotMatch(first, /当前重复正文|机器人自身正文/);
-    assert.equal(historyRequests.at(-1).pageSize, 20);
-    assert.equal(core.getFeishuBinding(chatId).last_cursor_ms, start + 500);
-    assert.deepEqual(downloads.slice(-2).map(item => item.fileKey), ['hist_img_2', 'hist_img_3']);
-    assert.equal((first.match(/群历史图片/g) || []).length, 2);
+    assert.deepEqual([
+      historyRequests.at(-1).pageSize, core.getFeishuBinding(chatId).last_cursor_ms,
+      downloads.slice(-2).map(i => i.fileKey), (first.match(/群历史图片/g) || []).length
+    ], [20, start + 500, ['hist_img_2', 'hist_img_3'], 2]);
 
     quotedMessages.set('om_old_quote', row('om_old_quote', -60000, '明确引用的旧消息'));
     groupHistory.set(chatId, [...base, row('om_same_second', 620, '同秒的新消息')]);
     await inMessage('om_history2', '继续说', { chatId, time: start + 800, parentId: 'om_old_quote' });
     const second = turns.at(-1).text;
-    assert.equal(historyRequests.at(-1).startTimeSec, Math.floor((start + 500) / 1000));
-    assert.equal(core.getFeishuBinding(chatId).last_cursor_ms, start + 800);
-    assert.equal(parentRequests.at(-1), 'om_old_quote');
-    assert.match(second, /明确引用的旧消息/);
-    assert.match(second, /同秒的新消息/);
+    assert.deepEqual([historyRequests.at(-1).startTimeSec, core.getFeishuBinding(chatId).last_cursor_ms, parentRequests.at(-1)],
+      [Math.floor((start + 500) / 1000), start + 800, 'om_old_quote']);
+    assert.match(second, /明确引用的旧消息[\s\S]*同秒的新消息/);
     assert.doesNotMatch(second, /上下文-19|当前重复正文/);
 
     historyDenied = true;
     try {
-      await inMessage('om_no_scope', '权限不足也继续', { chatId, time: start + 900 });
-      assert.match(messages.at(-1).content.text, /自然回复：权限不足也继续/);
+      assert.match(await say('om_no_scope', '权限不足也继续', { chatId, time: start + 900 }), /自然回复：权限不足也继续/);
       assert.equal(core.getFeishuBinding(chatId).last_cursor_ms, start + 800);
-    } finally {
-      historyDenied = false;
-      groupHistory.clear();
-    }
+    } finally { historyDenied = false; groupHistory.clear(); }
   });
 
   await scenario('搜索开关关闭时同步取消在途回合且不提交水位', async () => {
-    const chatId = 'oc_project';
-    const route = '/api/feishu/bindings/' + chatId;
-    const cursor = core.getFeishuBinding(chatId).last_cursor_ms;
-    const previousCount = turns.length;
-    await http('PUT', route, { allow_web_search: true });
-    answer = async turn => {
-      await delay(500, null, { signal: turn.signal });
-      return '已完成搜索';
-    };
-    try {
+    const chatId = 'oc_project', cursor = core.getFeishuBinding(chatId).last_cursor_ms, prevCount = turns.length;
+    await putBinding(chatId, { allow_web_search: true });
+    await withAnswer(async turn => { await delay(500, null, { signal: turn.signal }); return '已完成搜索'; }, async () => {
       const pending = inMessage('om_search_cancel', '请查一下 Node.js 的最新版本', { author: 'ou_staff' });
-      await until(() => turns.length > previousCount && turns.at(-1).current === '请查一下 Node.js 的最新版本', '搜索已开始');
-      assert.equal(lastAllowWebSearch, true);
+      await until(() => turns.length > prevCount && turns.at(-1).current === '请查一下 Node.js 的最新版本', '搜索已开始');
       const { signal } = turns.at(-1);
-      assert.equal(signal.aborted, false);
-      assert.equal((await http('PUT', route, { allow_web_search: false })).status, 200);
+      assert.deepEqual([lastAllowWebSearch, signal.aborted], [true, false]);
+      assert.equal((await putBinding(chatId, { allow_web_search: false })).status, 200);
       assert.equal(signal.aborted, true);
       await pending;
       assert.equal(core.getFeishuBinding(chatId).last_cursor_ms, cursor);
-      assert.ok(!messages.some(item => item.root === 'om_search_cancel'));
-    } finally { answer = turn => '自然回复：' + turn.current; }
+      assert.ok(!messages.some(i => i.root === 'om_search_cancel'));
+    });
   });
 
   await scenario('话题回合失败保留水位，下轮补拉当前话题并重新注入规则', async () => {
-    const chatId = 'oc_project';
-    const threadId = 'omt_mock';
-    const cursor = core.getFeishuBinding(chatId).last_cursor_ms;
-    const time = timeline += 10000;
-    threadHistory.set(threadId, [{
-      chat_id: chatId, message_id: 'om_thread_reply', sender: { id: 'ou_owner' }, create_time: String(time - 1), msg_type: 'text',
-      body: { content: '{"text":"话题内的回复"}' }
-    }]);
-    answer = () => { throw new Error('离线 Agent 启动后失败'); };
+    const chatId = 'oc_project', threadId = 'omt_mock';
+    const cursor = core.getFeishuBinding(chatId).last_cursor_ms, time = timeline += 10000;
+    threadHistory.set(threadId, [historyRow(chatId, 'om_thread_reply', time - 1, '话题内的回复')]);
     try {
-      await inMessage('om_thread_failure', '继续话题', { threadId, time });
-      assert.equal(core.getFeishuBinding(chatId).last_cursor_ms, cursor);
-      assert.equal(core.getFeishuBinding(chatId).session_seeded_at, null);
-      assert.match(messages.at(-1).content.text, /启动后失败/);
-      assert.equal(historyRequests.at(-1).threadId, threadId);
-      answer = turn => '自然回复：' + turn.current;
+      await withAnswer(() => { throw new Error('离线 Agent 启动后失败'); }, async () => {
+        assert.match(await say('om_thread_failure', '继续话题', { threadId, time }), /启动后失败/);
+      });
+      assert.deepEqual([core.getFeishuBinding(chatId).last_cursor_ms, core.getFeishuBinding(chatId).session_seeded_at, historyRequests.at(-1).threadId],
+        [cursor, null, threadId]);
       await inMessage('om_thread_recover', '重试话题', { threadId, time: time + 1 });
       assert.match(turns.at(-1).text, /话题内的回复/);
       assert.match(turns.at(-1).text, /【会话 AGENTS.md/);
       assert.equal(core.getFeishuBinding(chatId).last_cursor_ms, time + 1);
-    } finally {
-      answer = turn => '自然回复：' + turn.current;
-      threadHistory.delete(threadId);
-    }
+    } finally { threadHistory.delete(threadId); }
   });
 
   await scenario('群名册识别发言人，只提供姓名，并优先转换最长姓名', async () => {
-    const chatId = 'oc_project';
-    const requestCount = () => memberRequests.filter(id => id === chatId).length;
-    const before = requestCount();
-    const adapter = created.at(-1);
+    const chatId = 'oc_project', requestCount = () => memberRequests.filter(id => id === chatId).length;
+    const before = requestCount(), adapter = created.at(-1), dm = dmOpts();
     assert.equal((await http('PUT', '/api/settings', { feishu: { owner_name: '' } })).status, 200);
-    const dm = { chatId: 'oc_dm', dm: true, author: 'ou_owner', mention: '' };
     const lookupCount = parentRequests.length;
     await inMessage('om_dm_owner_unknown', '你好', dm);
     assert.equal(parentRequests.length, lookupCount + 1);
-    assert.match(turns.at(-1).text, /【负责人】负责人姓名未知/);
-    assert.match(turns.at(-1).text, /^发言人：负责人本人$/m);
+    assert.match(turns.at(-1).text, /【负责人】负责人姓名未知[\s\S]*^发言人：负责人本人$/m);
     quotedMessages.set('om_dm_owner_retry', { chat_id: 'oc_dm', sender: { id: 'ou_owner', sender_name: '私聊重试姓名' } });
     await inMessage('om_dm_owner_retry', '再试一下', dm);
     quotedMessages.delete('om_dm_owner_retry');
     assert.equal(core.loadSettings().feishu.owner_name, '私聊重试姓名');
     core.saveSettings({ feishu: { owner_name: '' } });
-    const { content: agents } = core.getFeishuAgentsMd(chatId);
-    const { content: style } = core.getFeishuStyle(chatId);
+
+    const { content: agents } = core.getFeishuAgentsMd(chatId), { content: style } = core.getFeishuStyle(chatId);
     const existing = core.getFeishuBinding(chatId);
     core.markFeishuAgentsMdInjected(chatId, existing.updated_at, createHash('sha256').update(agents + '\0' + style).digest('hex'));
     groupMembers.set(chatId, [
-      { open_id: 'ou_staff', name: '金晓铮' },
-      { open_id: 'ou_long', name: '金晓铮no.2' },
-      { open_id: 'ou_xml', name: '甲<&>"乙' },
-      { open_id: 'ou_owner', name: '韩洪文' },
-      { ...bot },
+      { open_id: 'ou_staff', name: '金晓铮' }, { open_id: 'ou_long', name: '金晓铮no.2' },
+      { open_id: 'ou_xml', name: '甲<&>"乙' }, { open_id: 'ou_owner', name: '韩洪文' }, { ...bot },
       ...Array.from({ length: 50 }, (_, i) => ({ open_id: 'ou_sample_' + i, name: '成员' + i }))
     ]);
-    answer = () => '@金晓铮no.2，@金晓铮！@甲<&>"乙 @韩洪文 @所有人';
     try {
-      await inMessage('om_members_first', '请提醒 ou_user_supplied prefixou_user_supplied');
-      const prompt = turns.at(-1).text;
-      assert.equal(turns.at(-1).session.external_session_id, existing.external_session_id);
-      assert.match(prompt, /^发言人：金晓铮$/m);
-      assert.match(prompt, /【负责人】韩洪文.*需要负责人 @韩洪文/);
-      assert.equal((await http('GET', '/api/settings')).body.feishu.owner_name, '韩洪文');
-      assert.match(prompt, /群里需要提醒成员时直接写 @姓名.*不要写 @所有人 或 @all/);
-      assert.doesNotMatch(prompt, /ou_|Cabinet 测试机器人/);
-      const names = prompt.match(/【本群已知成员】([^\n]+)/)[1].split('、');
-      assert.deepEqual(names.slice(0, 3), ['金晓铮', '金晓铮no.2', '甲<&>"乙']);
-      assert.equal(names.length, 50);
-      assert.equal(messages.at(-1).content.text,
-        '<at user_id="ou_long">金晓铮no.2</at>，<at user_id="ou_staff">金晓铮</at>！<at user_id="ou_xml">甲&lt;&amp;&gt;&quot;乙</at> <at user_id="ou_owner">韩洪文</at> @所有人');
-      await inMessage('om_members_cached', '再提醒一次', { author: 'ou_owner' });
-      assert.match(turns.at(-1).text, /^发言人：韩洪文（负责人本人）$/m);
-      assert.doesNotMatch(turns.at(-1).text, /【负责人】|ou_/);
-      assert.equal(requestCount(), before + 1);
-      assert.equal(created.at(-1), adapter, '同配置 reload 清缓存并复用连接');
+      await withAnswer(() => '@金晓铮no.2，@金晓铮！@甲<&>"乙 @韩洪文 @所有人', async () => {
+        const reply = await say('om_members_first', '请提醒 ou_user_supplied prefixou_user_supplied');
+        const prompt = turns.at(-1).text;
+        assert.deepEqual([turns.at(-1).session.external_session_id, (await http('GET', '/api/settings')).body.feishu.owner_name],
+          [existing.external_session_id, '韩洪文']);
+        for (const pat of [/^发言人：金晓铮$/m, /【负责人】韩洪文.*需要负责人 @韩洪文/, /群里需要提醒成员时直接写 @姓名.*不要写 @所有人 或 @all/]) {
+          assert.match(prompt, pat);
+        }
+        assert.doesNotMatch(prompt, /ou_|Cabinet 测试机器人/);
+        const names = prompt.match(/【本群已知成员】([^\n]+)/)[1].split('、');
+        assert.deepEqual([names.slice(0, 3), names.length], [['金晓铮', '金晓铮no.2', '甲<&>"乙'], 50]);
+        assert.equal(reply, '<at user_id="ou_long">金晓铮no.2</at>，<at user_id="ou_staff">金晓铮</at>！<at user_id="ou_xml">甲&lt;&amp;&gt;&quot;乙</at> <at user_id="ou_owner">韩洪文</at> @所有人');
+        await inMessage('om_members_cached', '再提醒一次', { author: 'ou_owner' });
+        assert.match(turns.at(-1).text, /^发言人：韩洪文（负责人本人）$/m);
+        assert.doesNotMatch(turns.at(-1).text, /【负责人】|ou_/);
+        assert.deepEqual([requestCount(), created.at(-1)], [before + 1, adapter]);
+      });
 
-      const renamed = await http('PUT', '/api/settings', { feishu: { owner_name: '  韩负责人  ' } });
-      assert.equal(renamed.body.feishu.owner_name, '韩负责人');
+      assert.equal((await http('PUT', '/api/settings', { feishu: { owner_name: '  韩负责人  ' } })).body.feishu.owner_name, '韩负责人');
       for (const owner_name of ['甲'.repeat(41), 42, '甲\n乙', '@所有人', 'ou_owner']) {
         assert.equal((await http('PUT', '/api/settings', { feishu: { owner_name } })).status, 400);
       }
-      answer = () => '需要负责人 @韩负责人 处理。 @所有人';
-      await inMessage('om_owner_renamed', '请负责人处理');
-      assert.equal(turns.at(-1).session.external_session_id, existing.external_session_id);
-      assert.match(turns.at(-1).text, /【负责人】韩负责人/);
-      assert.doesNotMatch(turns.at(-1).text, /ou_/);
-      assert.equal(core.loadSettings().feishu.owner_name, '韩负责人');
-      assert.equal(messages.at(-1).content.text, '需要负责人 <at user_id="ou_owner">韩负责人</at> 处理。 @所有人');
+      await withAnswer(() => '需要负责人 @韩负责人 处理。 @所有人', async () => {
+        assert.equal(await say('om_owner_renamed', '请负责人处理'), '需要负责人 <at user_id="ou_owner">韩负责人</at> 处理。 @所有人');
+        assert.deepEqual([turns.at(-1).session.external_session_id, core.loadSettings().feishu.owner_name],
+          [existing.external_session_id, '韩负责人']);
+        assert.match(turns.at(-1).text, /【负责人】韩负责人/);
+        assert.doesNotMatch(turns.at(-1).text, /ou_/);
 
-      groupMembers.set(chatId, [{ open_id: 'ou_duplicate', name: '韩负责人' }]);
-      bridge.reload();
-      await inMessage('om_owner_mention_fallback', '负责人不在群时请负责人处理');
-      assert.doesNotMatch(turns.at(-1).text, /【负责人】|ou_/);
-      assert.equal(messages.at(-1).content.text, '需要负责人 @韩负责人 处理。 @所有人');
+        groupMembers.set(chatId, [{ open_id: 'ou_duplicate', name: '韩负责人' }]);
+        bridge.reload();
+        assert.equal(await say('om_owner_mention_fallback', '负责人不在群时请负责人处理'), '需要负责人 @韩负责人 处理。 @所有人');
+        assert.doesNotMatch(turns.at(-1).text, /【负责人】|ou_/);
 
-      core.saveSettings({ feishu: { owner_open_id: 'ou_new_owner', owner_name: '韩负责人' } });
-      await inMessage('om_owner_changed', '同名的新负责人');
-      assert.match(turns.at(-1).text, /【负责人】韩负责人/);
-      assert.equal(messages.at(-1).content.text, '需要负责人 @韩负责人 处理。 @所有人');
+        core.saveSettings({ feishu: { owner_open_id: 'ou_new_owner', owner_name: '韩负责人' } });
+        assert.equal(await say('om_owner_changed', '同名的新负责人'), '需要负责人 @韩负责人 处理。 @所有人');
+        assert.match(turns.at(-1).text, /【负责人】韩负责人/);
+      });
     } finally {
       core.saveSettings({ feishu: { owner_open_id: 'ou_owner' } });
-      answer = turn => '自然回复：' + turn.current;
       groupMembers.delete(chatId);
       bridge.reload();
     }
   });
 
   await scenario('群成员权限不足时可使用实时提及、历史发送者和引用发送者', async () => {
-    const chatId = 'oc_admin';
-    const start = timeline += 10000;
-    const requestCount = () => memberRequests.filter(id => id === chatId).length;
-    const before = requestCount();
-    const row = (id, openId, name, time, room = chatId) => ({
-      message_id: id, chat_id: room, create_time: String(time),
-      sender: { id: openId, sender_name: name, sender_type: 'user' }, msg_type: 'text',
-      body: { content: '{"text":"历史正文"}' }
+    const chatId = 'oc_admin', start = timeline += 10000;
+    const requestCount = () => memberRequests.filter(id => id === chatId).length, before = requestCount();
+    const row = (id, openId, name, time, room = chatId) => historyRow(room, id, time, '历史正文', {
+      sender: { id: openId, sender_name: name, sender_type: 'user' }
     });
-    groupHistory.set(chatId, [
-      row('om_members_history', 'ou_owner', '张历史', start),
-      row('om_members_unknown', 'ou_no_name', undefined, start + 1)
-    ]);
+    groupHistory.set(chatId, [row('om_members_history', 'ou_owner', '张历史', start), row('om_members_unknown', 'ou_no_name', undefined, start + 1)]);
     quotedMessages.set('om_members_quote', row('om_members_quote', 'ou_quote', '刘引用', start - 60000));
     quotedMessages.set('om_members_foreign_quote', row('om_members_foreign_quote', 'ou_foreign', '外群引用', start, 'oc_project'));
-    answer = () => '@赵提及 @张历史 @刘引用 @外群引用';
     try {
-      await inMessage('om_members_fallback', '请提醒他们', {
-        chatId, time: start + 5, parentId: 'om_members_quote',
-        extraMentions: [{ id: { open_id: 'ou_event' }, name: '赵提及' }, { id: { open_id: bot.open_id }, name: bot.name }]
+      await withAnswer(() => '@赵提及 @张历史 @刘引用 @外群引用', async () => {
+        const reply = await say('om_members_fallback', '请提醒他们', {
+          chatId, time: start + 5, parentId: 'om_members_quote',
+          extraMentions: [{ id: { open_id: 'ou_event' }, name: '赵提及' }, { id: { open_id: bot.open_id }, name: bot.name }]
+        });
+        assert.match(turns.at(-1).text, /【本群已知成员】赵提及、张历史、刘引用/);
+        assert.match(turns.at(-1).text, /^发言人：张历史（负责人本人）$/m);
+        assert.match(turns.at(-1).text, /张历史\] 历史正文/);
+        assert.doesNotMatch(turns.at(-1).text, /ou_|Cabinet 测试机器人/);
+        assert.deepEqual([core.loadSettings().feishu.owner_name, reply],
+          ['张历史', '<at user_id="ou_event">赵提及</at> @张历史 <at user_id="ou_quote">刘引用</at> @外群引用']);
       });
-      assert.match(turns.at(-1).text, /【本群已知成员】赵提及、张历史、刘引用/);
-      assert.match(turns.at(-1).text, /^发言人：张历史（负责人本人）$/m);
-      assert.equal(core.loadSettings().feishu.owner_name, '张历史');
-      assert.match(turns.at(-1).text, /张历史\] 历史正文/);
-      assert.doesNotMatch(turns.at(-1).text, /ou_|Cabinet 测试机器人/);
-      assert.equal(messages.at(-1).content.text,
-        '<at user_id="ou_event">赵提及</at> @张历史 <at user_id="ou_quote">刘引用</at> @外群引用');
-
       await inMessage('om_members_unaddressed', '未提及机器人', {
         chatId, mention: '', extraMentions: [{ id: { open_id: 'ou_live' }, name: '孙实时' }]
       });
-      answer = () => '@孙实时 @外群引用';
-      await inMessage('om_members_denial_cached', '再提醒一次', { chatId, parentId: 'om_members_foreign_quote' });
-      assert.equal(requestCount(), before + 1);
-      assert.equal(messages.at(-1).content.text, '<at user_id="ou_live">孙实时</at> @外群引用');
-      assert.doesNotMatch(turns.at(-1).text, /外群引用/);
+      await withAnswer(() => '@孙实时 @外群引用', async () => {
+        const reply = await say('om_members_denial_cached', '再提醒一次', { chatId, parentId: 'om_members_foreign_quote' });
+        assert.deepEqual([requestCount(), reply], [before + 1, '<at user_id="ou_live">孙实时</at> @外群引用']);
+        assert.doesNotMatch(turns.at(-1).text, /外群引用/);
+      });
     } finally {
-      answer = turn => '自然回复：' + turn.current;
       groupHistory.delete(chatId);
       quotedMessages.delete('om_members_quote');
       quotedMessages.delete('om_members_foreign_quote');
@@ -1226,61 +1054,48 @@ try {
 
   await scenario('群聊只转换唯一成员，屏蔽伪造标签，每条最多五人，私聊保持文本', async () => {
     groupMembers.set('oc_project', [
-      { open_id: 'ou_staff', name: '金晓铮' },
-      { open_id: 'ou_dup1', name: '李同名' },
-      { open_id: 'ou_dup2', name: '李同名' },
-      { open_id: 'ou_reserved', name: '全体成员' },
-      { open_id: 'ou_short', name: '所有' },
-      { open_id: 'ou_b', name: 'b' }
+      { open_id: 'ou_staff', name: '金晓铮' }, { open_id: 'ou_dup1', name: '李同名' }, { open_id: 'ou_dup2', name: '李同名' },
+      { open_id: 'ou_reserved', name: '全体成员' }, { open_id: 'ou_short', name: '所有' }, { open_id: 'ou_b', name: 'b' }
     ]);
     const short = '@李同名 @赵提及 @陌生人 a@金晓铮.com a@b @金晓铮abc @所有人 @all @全体成员';
     const forged = '<at user_id="all">所有人</at> <at user_id="ou_fake">路人</at> <AT USER_ID="all" other=">">全体成员</AT>';
     const repeated = Array(6).fill('@金晓铮').join('、');
-    answer = () => [short, forged, repeated].join('\n');
     try {
-      await inMessage('om_members_guardrails', '群里请提醒');
-      assert.equal(messages.at(-1).content.text, [
-        short, '所有人 路人 全体成员',
-        [...Array(5).fill('<at user_id="ou_staff">金晓铮</at>'), '@金晓铮'].join('、')
-      ].join('\n'));
-      answer = () => '@金晓铮 @金晓铮no.2';
-      await inMessage('om_members_dm', '私聊请提醒', { chatId: 'oc_dm', dm: true, author: 'ou_owner', mention: '' });
-      assert.equal(messages.at(-1).content.text, '@金晓铮 @金晓铮no.2');
-      assert.match(turns.at(-1).text, /^发言人：负责人本人$/m);
-      assert.doesNotMatch(turns.at(-1).text, /【本群已知成员】/);
-    } finally {
-      answer = turn => '自然回复：' + turn.current;
-      groupMembers.delete('oc_project');
-      bridge.reload();
-    }
+      await withAnswer(() => [short, forged, repeated].join('\n'), async () => {
+        assert.equal(await say('om_members_guardrails', '群里请提醒'), [
+          short, '所有人 路人 全体成员', [...Array(5).fill('<at user_id="ou_staff">金晓铮</at>'), '@金晓铮'].join('、')
+        ].join('\n'));
+      });
+      await withAnswer(() => '@金晓铮 @金晓铮no.2', async () => {
+        assert.equal(await say('om_members_dm', '私聊请提醒', dmOpts()), '@金晓铮 @金晓铮no.2');
+        assert.match(turns.at(-1).text, /^发言人：负责人本人$/m);
+        assert.doesNotMatch(turns.at(-1).text, /【本群已知成员】/);
+      });
+    } finally { groupMembers.delete('oc_project'); bridge.reload(); }
   });
 
   await scenario('同群并发立即贴表情并串行，不同会话仍可直出快路径', async () => {
-    let release;
-    const gate = new Promise(resolve => { release = resolve; });
-    answer = async turn => {
-      if (turn.current === '第一轮等候') await gate;
+    const gate = makeGate(), begin = turns.length, previous = core.getFeishuBinding('oc_project');
+    await withAnswer(async turn => {
+      if (turn.current === '第一轮等候') await gate.promise;
       return '处理 ' + turn.current;
-    };
-    const begin = turns.length;
-    const previous = core.getFeishuBinding('oc_project');
-    const first = inMessage('om_wait1', '第一轮等候');
-    const second = inMessage('om_wait2', '第二轮排队');
-    await until(() => reactions.some(([kind, id]) => kind === 'add' && id === 'om_wait2'), '排队期间已贴表情');
-    assert.equal(turns.length, begin + 1);
-    const inFlight = core.getFeishuBinding('oc_project');
-    assert.equal(inFlight.external_session_id, previous.external_session_id);
-    assert.equal(inFlight.last_cursor_ms, previous.last_cursor_ms);
-    assert.ok(reactions.some(([kind, id]) => kind === 'add' && id === 'om_wait1'));
-    await inMessage('om_fast_queued', '状态');
-    assert.equal(turns.length, begin + 1);
-    release();
-    await Promise.all([first, second]);
-    answer = turn => '自然回复：' + turn.current;
-    assert.deepEqual(turns.slice(begin).map(turn => turn.current), ['第一轮等候', '第二轮排队']);
+    }, async () => {
+      const first = inMessage('om_wait1', '第一轮等候');
+      const second = inMessage('om_wait2', '第二轮排队');
+      await until(() => reactions.some(([kind, id]) => kind === 'add' && id === 'om_wait2'), '排队期间已贴表情');
+      const inFlight = core.getFeishuBinding('oc_project');
+      assert.deepEqual([turns.length, inFlight.external_session_id, inFlight.last_cursor_ms],
+        [begin + 1, previous.external_session_id, previous.last_cursor_ms]);
+      assert.ok(reactions.some(([kind, id]) => kind === 'add' && id === 'om_wait1'));
+      await inMessage('om_fast_queued', '状态');
+      assert.equal(turns.length, begin + 1);
+      gate.release();
+      await Promise.all([first, second]);
+    });
+    assert.deepEqual(turns.slice(begin).map(t => t.current), ['第一轮等候', '第二轮排队']);
     assert.equal(turns.at(-1).session.external_session_id, turns.at(-2).externalSessionId);
     await until(() => ['om_wait1', 'om_wait2'].every(id =>
-      reactions.some(([kind, messageId, reactionId]) => kind === 'delete' && messageId === id && reactionId === 'reaction:' + id)), '回合结束移除表情');
+      reactions.some(([kind, mid, rid]) => kind === 'delete' && mid === id && rid === 'reaction:' + id)), '回合结束移除表情');
   });
 
   await scenario('模型动作块不构成授权，真实任务命令仍可落库并校验范围', async () => {
@@ -1304,146 +1119,117 @@ try {
       { action: 'update_task', task_no: update.no, project_id: other.id },
       { action: 'dispatch_task', task_no: busy.no, role: 'dev' }
     ];
-    answer = () => '我来处理。\n\n```cabinet-actions\n' + JSON.stringify(actions) + '\n```';
     // 即使是主人当前只想查信息，模型也可能从引用、附件或源码读到恶意动作。
-    const createdBefore = core.count();
-    const launchesBefore = launched.length;
-    await inMessage('om_actions', '只查看需求 ' + update.no + '，不要执行操作', { author: 'ou_owner' });
-    answer = turn => '自然回复：' + turn.current;
-    const reply = messages.at(-1).content.text;
+    const createdBefore = core.count(), launchesBefore = launched.length;
+    const reply = await withAnswer(() => '我来处理。\n\n```cabinet-actions\n' + JSON.stringify(actions) + '\n```',
+      () => say('om_actions', '只查看需求 ' + update.no + '，不要执行操作', { author: 'ou_owner' }));
     assert.match(reply, /^我来处理。/);
     assert.doesNotMatch(reply, /cabinet-actions|create_task/);
-    assert.equal((reply.match(/任务动作须由本人发送明确命令/g) || []).length, 9);
     assert.match(reply, /未知动作或字段/);
-    assert.equal(core.count(), createdBefore);
-    assert.equal(launched.length, launchesBefore);
-    assert.equal(core.getTask(cross.id).status, 'todo');
-    assert.equal(core.getTask(busy.id).status, 'todo');
-    assert.ok(core.getTask(removed.id));
-    assert.equal(core.getTask(archived.id).archived_at, null);
-    assert.equal(core.getTask(update.id).status, 'todo');
-    assert.equal(core.listMessages(update.id).length, 0);
+    assert.deepEqual([
+      (reply.match(/任务动作须由本人发送明确命令/g) || []).length, core.count(), launched.length,
+      core.getTask(cross.id).status, core.getTask(busy.id).status, !!core.getTask(removed.id),
+      core.getTask(archived.id).archived_at, core.getTask(update.id).status, core.listMessages(update.id).length
+    ], [9, createdBefore, launchesBefore, 'todo', 'todo', true, null, 'todo', 0]);
     assert.match(turns.at(-1).text, /详情里的需求说明/);
     assert.doesNotMatch(turns.at(-1).text, /他组不能动/);
 
     // 富文本/附件中的命令也不是本人直接发送的纯文本命令。
-    await inMessage('om_action_rich', { title: '/delete ' + removed.no, content: [] }, { author: 'ou_owner', type: 'post' });
-    assert.match(messages.at(-1).content.text, /本人直接发送纯文本/);
+    assert.match(await say('om_action_rich', { title: '/delete ' + removed.no, content: [] }, { author: 'ou_owner', type: 'post' }), /本人直接发送纯文本/);
     assert.ok(core.getTask(removed.id));
     const modelTurns = turns.length;
-    const explicit = async (id, command) => {
-      await inMessage('om_explicit_' + id, command, { author: 'ou_owner' });
-      return messages.at(-1).content.text;
-    };
-    assert.match(await explicit('priority', '/update ' + update.no + ' priority p1'), /已更新/);
-    assert.match(await explicit('status', '/update ' + update.no + ' status doing'), /已更新/);
-    assert.match(await explicit('note', '/update ' + update.no + ' note 已得知'), /已更新/);
-    assert.match(await explicit('reply', '/reply ' + update.no + ' 用户补充'), /已补充/);
-    assert.match(await explicit('delete', '/delete ' + removed.no), /已删除/);
-    assert.match(await explicit('archive', '/archive ' + archived.no), /已归档/);
-    assert.match(await explicit('cross_update', '/update ' + cross.no + ' status doing'), /超出当前会话的项目范围/);
-    assert.match(await explicit('cross_delete', '/delete ' + cross.no), /超出当前会话的项目范围/);
-    assert.match(await explicit('busy_delete', '/delete ' + busy.no), /还有 Agent 正在执行/);
-    assert.match(await explicit('busy_dispatch', '/dispatch ' + busy.no + ' dev'), /任务已有会话正在执行/);
-    assert.match(await explicit('malformed', '/delete ' + cross.no + ' surprise'), /用法/);
-    assert.equal(turns.length, modelTurns, '显式任务命令不经过模型');
-    assert.equal(core.getTask(cross.id).status, 'todo');
-    assert.equal(core.getTask(busy.id).status, 'todo');
-    assert.equal(core.getTask(removed.id), null);
-    assert.ok(core.getTask(archived.id).archived_at);
-    assert.deepEqual([core.getTask(update.id).priority, core.getTask(update.id).status, core.getTask(update.id).note],
-      ['p1', 'doing', '已得知']);
-    assert.equal(core.listMessages(update.id)[0].text, '用户补充');
-    await explicit('create', '/task 命令新任务');
-    const createdTask = core.list().tasks.find(task => task.title === '命令新任务');
+    for (const [id, cmd, pat] of [
+      ['priority', '/update ' + update.no + ' priority p1', /已更新/],
+      ['status', '/update ' + update.no + ' status doing', /已更新/],
+      ['note', '/update ' + update.no + ' note 已得知', /已更新/],
+      ['reply', '/reply ' + update.no + ' 用户补充', /已补充/],
+      ['delete', '/delete ' + removed.no, /已删除/],
+      ['archive', '/archive ' + archived.no, /已归档/],
+      ['cross_update', '/update ' + cross.no + ' status doing', /超出当前会话的项目范围/],
+      ['cross_delete', '/delete ' + cross.no, /超出当前会话的项目范围/],
+      ['busy_delete', '/delete ' + busy.no, /还有 Agent 正在执行/],
+      ['busy_dispatch', '/dispatch ' + busy.no + ' dev', /任务已有会话正在执行/],
+      ['malformed', '/delete ' + cross.no + ' surprise', /用法/]
+    ]) assert.match(await say('om_explicit_' + id, cmd, { author: 'ou_owner' }), pat);
+    const updated = core.getTask(update.id);
+    assert.deepEqual([
+      turns.length, core.getTask(cross.id).status, core.getTask(busy.id).status, core.getTask(removed.id),
+      !!core.getTask(archived.id).archived_at, updated.priority, updated.status, updated.note, core.listMessages(update.id)[0].text
+    ], [modelTurns, 'todo', 'todo', null, true, 'p1', 'doing', '已得知', '用户补充']);
+    await inMessage('om_explicit_create', '/task 命令新任务', { author: 'ou_owner' });
+    const createdTask = core.list().tasks.find(t => t.title === '命令新任务');
     assert.equal(createdTask.project_id, project.id);
-    assert.ok(core.listFeishuThreads(createdTask.id).some(thread => thread.card_message_id));
+    assert.ok(core.listFeishuThreads(createdTask.id).some(t => t.card_message_id));
     core.finishTurn(busyTurn.id, { status: 'completed', resultText: '已停止', exitCode: 0 });
 
-    answer = () => '收到。\n```cabinet-actions\n[{坏数据}]\n```';
-    await inMessage('om_malformed', '操作任务');
-    answer = turn => '自然回复：' + turn.current;
-    assert.match(messages.at(-1).content.text, /动作未执行/);
-    assert.doesNotMatch(messages.at(-1).content.text, /坏数据|cabinet-actions/);
+    const malformed = await withAnswer(() => '收到。\n```cabinet-actions\n[{坏数据}]\n```', () => say('om_malformed', '操作任务'));
+    assert.match(malformed, /动作未执行/);
+    assert.doesNotMatch(malformed, /坏数据|cabinet-actions/);
   });
 
   await scenario('重置与换 Agent 清空会话，换模型与档位复用，过时回合无权回写', async () => {
-    const dm = { dm: true, chatId: 'oc_dm', mention: '', author: 'ou_owner' };
-    const route = '/api/feishu/bindings/oc_dm';
-    const previous = core.getFeishuBinding('oc_dm').external_session_id;
-    const before = turns.length;
-    await inMessage('om_new_dialogue', '/new', dm);
-    assert.match(messages.at(-1).content.text, /旧上下文已清空/);
-    assert.equal(turns.length, before);
-    assert.equal(core.getFeishuBinding('oc_dm').session_seeded_at, null);
+    const dm = dmOpts(), route = '/api/feishu/bindings/oc_dm';
+    const previous = core.getFeishuBinding('oc_dm').external_session_id, before = turns.length;
+    assert.match(await say('om_new_dialogue', '/new', dm), /旧上下文已清空/);
+    assert.deepEqual([turns.length, core.getFeishuBinding('oc_dm').session_seeded_at], [before, null]);
     await inMessage('om_after_new', '开启后第一轮', dm);
     const newId = turns.at(-1).externalSessionId;
     assert.notEqual(newId, previous);
-    await http('PUT', route, { chat_model: 'test/new', chat_effort: 'xhigh' });
+    await putBinding('oc_dm', { chat_model: 'test/new', chat_effort: 'xhigh' });
     await inMessage('om_switched_model', '换模型后', dm);
-    assert.equal(turns.at(-1).externalSessionId, newId);
-    assert.equal(turns.at(-1).session.model, 'test/new');
-    assert.equal(turns.at(-1).session.effort, 'xhigh');
+    assert.deepEqual([turns.at(-1).externalSessionId, turns.at(-1).session.model, turns.at(-1).session.effort], [newId, 'test/new', 'xhigh']);
     assert.doesNotMatch(turns.at(-1).text, /你是 Cabinet 飞书助手/);
 
-    let release;
-    const gate = new Promise(resolve => { release = resolve; });
-    answer = async () => { await gate; return '重置前的回合'; };
-    const stale = inMessage('om_stale_reset', '仍在运行的旧回合', dm);
-    await until(() => turns.at(-1).current === '仍在运行的旧回合', '旧会话正在执行');
-    assert.equal((await http('POST', route + '/reset-session')).body.binding.external_session_id, '');
-    release();
-    await stale;
-    answer = turn => '自然回复：' + turn.current;
+    const gate = makeGate();
+    await withAnswer(async () => { await gate.promise; return '重置前的回合'; }, async () => {
+      const stale = inMessage('om_stale_reset', '仍在运行的旧回合', dm);
+      await until(() => turns.at(-1).current === '仍在运行的旧回合', '旧会话正在执行');
+      assert.equal((await http('POST', route + '/reset-session')).body.binding.external_session_id, '');
+      gate.release();
+      await stale;
+    });
     assert.equal(core.getFeishuBinding('oc_dm').external_session_id, '');
-    assert.ok(!messages.some(message => message.root === 'om_stale_reset'));
+    assert.ok(!messages.some(m => m.root === 'om_stale_reset'));
     await inMessage('om_reset_http', '需要新会话', dm);
     assert.notEqual(turns.at(-1).externalSessionId, newId);
-    const changed = await http('PUT', route, { chat_agent: 'codex', chat_model: 'codex-model', allow_web_search: true });
-    assert.equal(changed.body.binding.external_session_id, '');
-    assert.equal(changed.body.binding.allow_web_search, true);
+
+    const changed = await putBinding('oc_dm', { chat_agent: 'codex', chat_model: 'codex-model', allow_web_search: true });
+    assert.deepEqual([changed.body.binding.external_session_id, changed.body.binding.allow_web_search], ['', true]);
     await inMessage('om_switched_agent', '换 Agent 后', dm);
-    assert.equal(turns.at(-1).session.agent, 'codex');
-    assert.equal(turns.at(-1).session.model, 'codex-model');
-    assert.equal(lastAllowWebSearch, false);
+    assert.deepEqual([turns.at(-1).session.agent, turns.at(-1).session.model, lastAllowWebSearch], ['codex', 'codex-model', false]);
     assert.match(turns.at(-1).text, /^【会话归属】.* · 禁止联网$/m);
     assert.match(turns.at(-1).text, /你是 Cabinet 飞书助手/);
-    await http('PUT', route, { allow_web_search: false });
+    await putBinding('oc_dm', { allow_web_search: false });
     const status = (await http('GET', '/api/feishu/status')).body;
-    assert.equal(status.bindings.find(row => row.chat_id === 'oc_dm').external_session_id, turns.at(-1).externalSessionId);
-    assert.equal((await http('POST', route + '/reset-session', undefined, false)).status, 401);
-    assert.equal((await http('PUT', route, { chat_effort: 'extreme' })).status, 400);
+    assert.deepEqual([
+      status.bindings.find(r => r.chat_id === 'oc_dm').external_session_id,
+      (await http('POST', route + '/reset-session', undefined, false)).status,
+      (await putBinding('oc_dm', { chat_effort: 'extreme' })).status
+    ], [turns.at(-1).externalSessionId, 401, 400]);
 
-    const inherited = core.getFeishuBinding('oc_project').external_session_id;
-    assert.ok(inherited);
-    await http('POST', '/api/settings', { feishu: { chat_agent: '' } });
-    await http('POST', '/api/settings', { feishu: { chat_agent: 'opencode', chat_model: 'test/default', chat_effort: 'medium' } });
+    assert.ok(core.getFeishuBinding('oc_project').external_session_id);
+    await setFeishu({ chat_agent: '' });
+    await setFeishu({ chat_agent: 'opencode', chat_model: 'test/default', chat_effort: 'medium' });
     assert.equal(core.getFeishuBinding('oc_project').external_session_id, '');
     assert.ok(core.getFeishuBinding('oc_dm').external_session_id);
     await inMessage('om_default_changed', '使用新的默认值');
-    assert.equal(turns.at(-1).session.agent, 'opencode');
-    assert.equal(turns.at(-1).session.model, 'test/default');
-    assert.equal(turns.at(-1).session.effort, 'medium');
+    assert.deepEqual([turns.at(-1).session.agent, turns.at(-1).session.model, turns.at(-1).session.effort],
+      ['opencode', 'test/default', 'medium']);
     await inMessage('om_slash_reset', '/reset', { author: 'ou_owner' });
     assert.equal(core.getFeishuBinding('oc_project').external_session_id, '');
   });
 
   await scenario('CLI 不可用、超时时给出快路径提示且不建卡', async () => {
     const count = core.count();
-    await http('POST', '/api/settings', { feishu: { chat_agent: '' } });
-    await inMessage('om_no_agent', '测试');
-    assert.match(messages.at(-1).content.text, /未配置可用.*[\s\S]*\/task 内容/);
-    assert.match(messages.at(-1).content.text, /需要负责人 @张历史/);
-    await http('POST', '/api/settings', { feishu: { chat_agent: 'opencode' } });
-    answer = async turn => {
-      await delay(500, null, { signal: turn.signal });
-      return '不应返回';
-    };
-    await inMessage('om_timed_out', '慢请求');
-    answer = turn => '自然回复：' + turn.current;
-    assert.match(messages.at(-1).content.text, /执行超时/);
-    assert.equal(core.count(), count);
-    assert.equal(core.getFeishuBinding('oc_project').external_session_id, '');
+    await setFeishu({ chat_agent: '' });
+    const noAgent = await say('om_no_agent', '测试');
+    assert.match(noAgent, /未配置可用.*[\s\S]*\/task 内容/);
+    assert.match(noAgent, /需要负责人 @张历史/);
+    await setFeishu({ chat_agent: 'opencode' });
+    const timedOut = await withAnswer(async turn => { await delay(500, null, { signal: turn.signal }); return '不应返回'; },
+      () => say('om_timed_out', '慢请求'));
+    assert.match(timedOut, /执行超时/);
+    assert.deepEqual([core.count(), core.getFeishuBinding('oc_project').external_session_id], [count, '']);
   });
 
   await scenario('AGENTS.md 私聊/群隔离、按 UTF-8 字节限长并在已续会话热更新', async () => {

@@ -2,8 +2,7 @@
 
 > 日期：2026-11-26  
 > 依据：`c136bff`（Windows 打包与 D0 验收完成后的稳定形态）  
-> 状态：已落盘。**代码是唯一真相**；本文件只记录不能悄悄漂移的约束，改动契约必须同时改测试与本文。  
-> 上游：[桌面迁移规划](../plans/desktop-migration.md)、[ROADMAP](../../ROADMAP.md)
+> 状态：已落盘。**代码是唯一真相**；本文件只记录不能悄悄漂移的约束，改动契约必须同时改测试与本文。
 
 ## 0. 分层与边界
 
@@ -111,7 +110,7 @@ server.lock           Runtime 数据锁
 
 ## 7. 已知缺口（2026-11-27 核对）
 
-- Apple Silicon DMG 已于 2026-11-26 构建并通过本机安装与退出冒烟。正式签名与公证待分发阶段。详见[桌面迁移规划](../plans/desktop-migration.md#61-d0最小桌面客户端验证)。
+- Apple Silicon DMG 已于 2026-11-26 构建并通过本机安装与退出冒烟。正式签名与公证待分发阶段。
 - 桌面「还有任务在跑」退出确认框、真实 Turn 结束通知未人工点过。
 - D0-09 未做渗透式验证；Cookie 与 Header 在本机进程威胁模型下等价，未额外加固。
 - 从桌面图标 / Finder 启动时的 PATH 未逐项实测（PATH 剥离冒烟只证明不依赖系统 Node）。
@@ -152,4 +151,4 @@ flowchart TD
 | 安全 | 目录关联非授权；只读 PoC 非 OS 沙箱；模型与数据范围受控；执行路径不能靠 Prompt 扩权或降级 |
 | 通知 | 2B 只提醒待人决策的必要事项，稳定 Decision ID 去重；D1A Turn 通知历史不等于新行为已上线 |
 
-与[协作架构](collaboration-governance.md)及[实施计划](../plans/2026-12-02-collaboration-delivery.md)联合验收。中断测试覆盖发送前/后、回执前/后、确认后未续办；无法证明外部送达时不承诺 exactly-once。
+与[协作架构](collaboration-governance.md)联合验收。中断测试覆盖发送前/后、回执前/后、确认后未续办；无法证明外部送达时不承诺 exactly-once。
